@@ -33,20 +33,26 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle & sync Capacitor Android
         run: |
           npm run build
-          if [ ! -d "android" ]; then
+          if [ ! -f "android/gradle/wrapper/gradle-wrapper.jar" ] || [ ! -f "android/app/src/main/res/mipmap-mdpi/ic_launcher.png" ]; then
+            echo "Restoring clean Capacitor Android project with wrapper jar and icons..."
+            rm -rf android
             npx cap add android
+            sed -i 's/android:allowBackup="true"/android:allowBackup="true"\n        android:hardwareAccelerated="true"/' android/app/src/main/AndroidManifest.xml
           fi
           npx cap sync android
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
       - name: Assemble Debug APK
         run: |
           chmod +x android/gradlew
-          cd android && ./gradlew assembleDebug
+          cd android
+          ./gradlew assembleDebug --no-daemon
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
