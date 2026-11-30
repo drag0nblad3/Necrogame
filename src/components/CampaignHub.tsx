@@ -1,0 +1,2573 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Archive,
+  ArrowRightLeft,
+  Award,
+  BookmarkPlus,
+  BookOpen,
+  Dices,
+  FlaskConical,
+  HeartPulse,
+  Lock,
+  Map as MapIcon,
+  Shield,
+  ShieldAlert,
+  ShoppingBag,
+  Sparkles,
+  Swords,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import {
+  EQUIPMENT_SOURCE_LABELS,
+  fighterCanAccessMarketSource,
+  getItemMarketSource,
+  getRequiredTradeScore,
+  getSpyrerRigForWeapon,
+  inferFighterSpyrerRig,
+  SPYRER_RIG_LIST,
+} from '../data/equipmentLists';
+import { HOUSE_LIST, HOUSES } from '../data/houses';
+import { BOOK_MISSIONS } from '../data/missions';
+import { canRoleEquipWeapon, ROLE_RESTRICTIONS } from '../data/rules';
+import { SKILL_CATALOG, SKILL_LIST } from '../data/skills';
+import {
+  BIONICS_CATALOG,
+  BIONICS_LIST,
+  ESCHER_CHEMS,
+  EXOTIC_BEASTS,
+  EXOTIC_BEAST_LIST,
+  HANGERS_ON_CATALOG,
+  HANGERS_ON_LIST,
+  LEGENDARY_NAMES,
+  LEGENDARY_NAME_LIST,
+  SQUAT_ANCESTRY_LIST,
+  WARGEAR_CATALOG,
+  WARGEAR_LIST,
+  WEAPON_ATTACHMENTS,
+  WEAPON_ATTACHMENT_LIST,
+} from '../data/wargear';
+import { ARMOR_CATALOG, TRADING_POST_WEAPONS, WEAPON_CATALOG } from '../data/weapons';
+import {
+  applyEscherChem,
+  applyGoliathGeneSmith,
+  assignOrlockLegendaryName,
+  buyArmorForFighter,
+  buyAttachmentForFighter,
+  buyExoticBeastForFighter,
+  buySkillWithXp,
+  buyWargearForFighter,
+  buyWeaponForFighter,
+  canPromoteJuve,
+  canSpyrerEvolve,
+  claimDowntimeMilestone,
+  claimSpyrerRigEvolution,
+  computeGangRating,
+  equipSpyrerRigSetInCampaign,
+  equipWeaponFromStash,
+  exportActiveCampaignGangToSaved,
+  getActiveCampaignPlayer,
+  getCampaignPlayers,
+  getEffectiveItemCost,
+  getJuveDiscount,
+  getRogueDocCost,
+  getStarterWeaponForRole,
+  getTradingPostDiscount,
+  grantGenestealerThirdArm,
+  healFighterAtDoc,
+  hireHangerOnOrMerc,
+  installBionicForFighter,
+  isHotSeatCampaign,
+  payRansomForCapturedFighter,
+  promoteJuveToSpecialist,
+  recruitNewFighter,
+  rollRareTradeAction,
+  sellWeaponFromStash,
+  setActiveCampaignPlayer,
+  setSquatAncestry,
+  spendXpAdvancement,
+  toggleGangAlignment,
+  triggerCorpseGrinderFeast,
+  unequipWeaponToStash,
+} from '../game/campaignLogic';
+import {
+  BoardStyle,
+  CampaignState,
+  CapturedFighterRecord,
+  EquipmentSource,
+  FighterRole,
+  SkillId,
+  Territory,
+} from '../types/game';
+import { AppNavMenuButton } from './AppNavMenu';
+import { HouseCrest } from './HouseCrest';
+import { LongPressRule } from './RuleReminderProvider';
+import { RulesReferenceModal } from './RulesReferenceModal';
+import {
+  getArmorReminder,
+  getAttachmentReminder,
+  getBeastReminder,
+  getBionicReminder,
+  getChemReminder,
+  getHangerOnReminder,
+  getHouseRuleReminder,
+  getLegendaryNameReminder,
+  getSkillReminder,
+  getSpyrerRigReminder,
+  getSquatAncestryReminder,
+  getStatusReminder,
+  getWargearReminder,
+  getWeaponReminder,
+} from '../data/ruleReminders';
+
+interface CampaignHubProps {
+  campaign: CampaignState;
+  onUpdateCampaign: (next: CampaignState) => void;
+  onLaunchTerritoryBattle: (
+    territory: Territory,
+    options?: { boardStyle?: BoardStyle; defenderPlayerId?: string | null }
+  ) => void;
+  onLaunchRescueBattle?: (record: CapturedFighterRecord) => void;
+  onStartNewCampaign: () => void;
+  onReturnHome: () => void;
+  onOpenMenu?: () => void;
+  requestedTab?: { tab: HubTab; seq: number } | null;
+  onActiveTabChange?: (tab: HubTab) => void;
+}
+
+type HubTab = 'map' | 'gang' | 'market' | 'houses';
+
+export function CampaignHub({
+  campaign,
+  onUpdateCampaign,
+  onLaunchTerritoryBattle,
+  onLaunchRescueBattle,
+  onStartNewCampaign,
+  onReturnHome,
+  onOpenMenu,
+  requestedTab,
+  onActiveTabChange,
+}: CampaignHubProps) {
+  const [activeTab, setActiveTab] = useState<HubTab>(requestedTab?.tab || 'map');
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
+  useEffect(() => {
+    onActiveTabChange?.(activeTab);
+  }, [activeTab, onActiveTabChange]);
+  const [selectedTerritoryId, setSelectedTerritoryId] = useState<string>('sump_crossing');
+  const [boardStyleOverride, setBoardStyleOverride] = useState<BoardStyle | null>(null);
+  const [hotseatOpponentOverride, setHotseatOpponentOverride] = useState<string>('auto');
+  const [selectedFighterId, setSelectedFighterId] = useState<string>(campaign.roster[0]?.id || '');
+  const [marketSubtab, setMarketSubtab] = useState<
+    'weapons' | 'armor' | 'wargear' | 'extras' | 'bionics' | 'camp' | 'recruit'
+  >('weapons');
+  const [marketSource, setMarketSource] = useState<EquipmentSource>('house_list');
+  const [weaponFilter, setWeaponFilter] = useState<
+    'All' | 'Ranged' | 'Heavy' | 'Pistol' | 'Melee' | 'Grenade'
+  >('All');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [showRulesModal, setShowRulesModal] = useState(false);
+
+  const hotSeat = isHotSeatCampaign(campaign);
+  const players = useMemo(() => getCampaignPlayers(campaign), [campaign]);
+  const activePlayer = useMemo(() => getActiveCampaignPlayer(campaign), [campaign]);
+  const activePlayerIdx = campaign.activePlayerIndex ?? 0;
+  const otherHumanPlayers = useMemo(
+    () => players.filter((p) => p.id !== activePlayer.id),
+    [players, activePlayer.id]
+  );
+
+  const playerHouse = HOUSES[activePlayer.houseId];
+  const gangRating = useMemo(() => computeGangRating(activePlayer.roster), [activePlayer.roster]);
+  const ownedTerritories = useMemo(
+    () => campaign.territories.filter((t) => t.ownerId === activePlayer.id),
+    [campaign.territories, activePlayer.id]
+  );
+  const cycleIncome = useMemo(
+    () => ownedTerritories.reduce((sum, t) => sum + t.incomeCredits, 0),
+    [ownedTerritories]
+  );
+
+  const selectedTerritory =
+    campaign.territories.find((t) => t.id === selectedTerritoryId) || campaign.territories[0];
+
+  const selectedFighter =
+    activePlayer.roster.find((f) => f.id === selectedFighterId) || activePlayer.roster[0];
+
+  const tradingDiscount = useMemo(
+    () => getTradingPostDiscount(campaign, activePlayer.id),
+    [campaign, activePlayer.id]
+  );
+  const rogueDocCost = useMemo(
+    () => getRogueDocCost(campaign, activePlayer.id),
+    [campaign, activePlayer.id]
+  );
+  const juveDiscount = useMemo(
+    () => getJuveDiscount(campaign, activePlayer.id),
+    [campaign, activePlayer.id]
+  );
+  const capturedList = activePlayer.capturedFighters || [];
+  const stashWeapons = activePlayer.stashWeapons || [];
+  const rareTradeScore = activePlayer.rareTradeRoll ?? 9;
+  const campHangersOn = activePlayer.hangersOn || [];
+
+  const getOwnerInfo = (ownerId: string | null) => {
+    const human = players.find((p) => p.id === ownerId);
+    if (human) {
+      return {
+        label: human.name,
+        color:
+          human.id === activePlayer.id
+            ? '#e89b2d'
+            : HOUSES[human.houseId].primaryColor,
+        houseId: human.houseId,
+        isHuman: true,
+        isActivePlayer: human.id === activePlayer.id,
+      };
+    }
+    const rival = campaign.rivals.find((r) => r.id === ownerId);
+    if (rival) {
+      return {
+        label: rival.name,
+        color: HOUSES[rival.houseId].primaryColor,
+        houseId: rival.houseId,
+        isHuman: false,
+        isActivePlayer: false,
+      };
+    }
+    return {
+      label: 'Unclaimed Turf',
+      color: '#475569',
+      houseId: null,
+      isHuman: false,
+      isActivePlayer: false,
+    };
+  };
+
+  const recommendedTerritory = useMemo(() => {
+    if (selectedTerritory && selectedTerritory.ownerId !== activePlayer.id) return selectedTerritory;
+    return (
+      campaign.territories.find((t) => t.ownerId !== activePlayer.id) || campaign.territories[0]
+    );
+  }, [campaign.territories, selectedTerritory, activePlayer.id]);
+
+  const activeAlignment = activePlayer.alignment || 'law_abiding';
+
+  const marketSourceAccess = useMemo(() => {
+    if (!selectedFighter) return { allowed: true };
+    return fighterCanAccessMarketSource(selectedFighter, marketSource, 'campaign');
+  }, [selectedFighter, marketSource]);
+
+  const filteredWeapons = useMemo(() => {
+    return TRADING_POST_WEAPONS.filter((w) => {
+      if (weaponFilter !== 'All' && w.category !== weaponFilter) return false;
+      return getItemMarketSource(activePlayer.houseId, 'weapon', w.id) === marketSource;
+    });
+  }, [weaponFilter, activePlayer.houseId, marketSource]);
+
+  const availableArmor = useMemo(() => {
+    return Object.values(ARMOR_CATALOG).filter((a) => {
+      if (a.cost <= 0 || a.id === 'hunting_rig') return false;
+      return getItemMarketSource(activePlayer.houseId, 'armor', a.id) === marketSource;
+    });
+  }, [activePlayer.houseId, marketSource]);
+
+  const filteredWargear = useMemo(() => {
+    return WARGEAR_LIST.filter(
+      (g) => getItemMarketSource(activePlayer.houseId, 'wargear', g.id) === marketSource
+    );
+  }, [activePlayer.houseId, marketSource]);
+
+  const filteredAttachments = useMemo(() => {
+    return WEAPON_ATTACHMENT_LIST.filter(
+      (att) => getItemMarketSource(activePlayer.houseId, 'attachment', att.id) === marketSource
+    );
+  }, [activePlayer.houseId, marketSource]);
+
+  const filteredBeasts = useMemo(() => {
+    return EXOTIC_BEAST_LIST.filter(
+      (b) => getItemMarketSource(activePlayer.houseId, 'beast', b.id) === marketSource
+    );
+  }, [activePlayer.houseId, marketSource]);
+
+  const filteredBionics = useMemo(() => {
+    return BIONICS_LIST.filter(
+      (b) => getItemMarketSource(activePlayer.houseId, 'bionic', b.id) === marketSource
+    );
+  }, [activePlayer.houseId, marketSource]);
+
+  const handleSwitchPlayer = (nextIdx: number) => {
+    const next = setActiveCampaignPlayer(campaign, nextIdx);
+    onUpdateCampaign(next);
+    const nextGang = getActiveCampaignPlayer(next);
+    setSelectedFighterId(nextGang.roster[0]?.id || '');
+    setHotseatOpponentOverride('auto');
+  };
+
+  const handleSaveGangSnapshot = () => {
+    const saved = exportActiveCampaignGangToSaved(campaign);
+    setExportNotice(`Saved "${saved.name}" to Custom Gangs`);
+    window.setTimeout(() => setExportNotice(null), 2600);
+  };
+
+  const resolveDefenderChoice = (territory: Territory): string | null | undefined => {
+    if (!hotSeat) return undefined;
+    // If another human owns this territory, always challenge them in Hot-Seat PvP!
+    const humanOwner = players.find((p) => p.id === territory.ownerId && p.id !== activePlayer.id);
+    if (humanOwner) return humanOwner.id;
+    // If territory is unclaimed or active player's own, use explicit Hot-Seat opponent selector
+    if (hotseatOpponentOverride === 'ai') return null;
+    if (hotseatOpponentOverride !== 'auto') return hotseatOpponentOverride;
+    // Default in hot-seat: face the next human player in turn order!
+    return otherHumanPlayers[0]?.id ?? null;
+  };
+
+  const navItems: { id: HubTab; label: string; icon: typeof MapIcon }[] = [
+    { id: 'map', label: 'Sector Map', icon: MapIcon },
+    { id: 'gang', label: 'Gang Roster', icon: Users },
+    { id: 'market', label: 'Trading Post', icon: ShoppingBag },
+    { id: 'houses', label: 'Houses', icon: Shield },
+  ];
+
+  return (
+    <div className="min-h-dvh flex flex-col bg-[#0e1114] text-[#e6eaee]">
+      {/* Top Navigation Bar (Strict 3-zone contract) */}
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 sm:gap-6 px-3.5 sm:px-6 h-12 bg-[#0e1114]/95 border-b border-[#232c36]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {onOpenMenu && <AppNavMenuButton onOpen={onOpenMenu} />}
+          <button
+            onClick={onReturnHome}
+            className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0 hover:text-[#e89b2d] transition-colors truncate"
+          >
+            Underhive Dominion
+          </button>
+        </div>
+
+        <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-[#94a3b8]">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id)}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === item.id
+                  ? 'border-[#e89b2d] text-white'
+                  : 'border-transparent hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => setShowRulesModal(true)}
+            className="min-h-[36px] px-2.5 rounded-lg bg-[#161c24] hover:bg-[#1f2833] border border-[#252f3b] text-[#cbd5e1] hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#e89b2d]" />
+            <span className="hidden sm:inline">Rules</span>
+          </button>
+          <button
+            onClick={() =>
+              onLaunchTerritoryBattle(recommendedTerritory, {
+                defenderPlayerId: resolveDefenderChoice(recommendedTerritory),
+              })
+            }
+            className="min-h-[36px] px-3.5 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            Fight Skirmish
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-6 py-3 pb-20 md:pb-5 space-y-3.5">
+        {/* HOT-SEAT CAMPAIGN PLAYER TURN SWITCHER BAR */}
+        {hotSeat && (
+          <section className="p-2 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto">
+              {players.map((p, idx) => {
+                const isCurrent = idx === activePlayerIdx;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => handleSwitchPlayer(idx)}
+                    className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                      isCurrent
+                        ? 'bg-[#222c38] border-[#e89b2d] text-white'
+                        : 'bg-[#0e1114] border-[#232c36] text-[#94a3b8] hover:text-white'
+                    }`}
+                  >
+                    <HouseCrest houseId={p.houseId} size={18} className="shrink-0" />
+                    <span>
+                      P{idx + 1}: {p.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              onClick={() => handleSwitchPlayer(activePlayerIdx + 1)}
+              className="min-h-[34px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#263241] border border-[#2a3440] text-xs font-semibold text-white flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5 text-[#e89b2d]" />
+              <span>Pass to P{((activePlayerIdx + 1) % players.length) + 1}</span>
+            </button>
+          </section>
+        )}
+
+        {/* Compact Campaign Summary Strip */}
+        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-[#232c36]">
+          <div className="flex items-center gap-3 min-w-0">
+            <HouseCrest houseId={activePlayer.houseId} size={36} className="shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate leading-tight">
+                  {activePlayer.name}
+                </h1>
+                <button
+                  onClick={() => onUpdateCampaign(toggleGangAlignment(campaign))}
+                  disabled={(activePlayer.alignment || 'law_abiding') === 'outlaw' && activePlayer.credits < 40}
+                  title={
+                    (activePlayer.alignment || 'law_abiding') === 'outlaw'
+                      ? 'Outlaw (-15% Rare/Black Market & +2 Trade Roll). Click to pay 40 Cr for Guild Pardon.'
+                      : 'Law-Abiding (+20 Cr victory bounty). Click to go Outlaw for free (-15% Rare & +2 Trade Roll).'
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-40 ${
+                    (activePlayer.alignment || 'law_abiding') === 'outlaw'
+                      ? 'bg-[#2a1518] hover:bg-[#3a1f24] border-[#b91c1c] text-[#fca5a5]'
+                      : 'bg-[#122634] hover:bg-[#193549] border-[#0284c7] text-[#7dd3fc]'
+                  }`}
+                >
+                  {(activePlayer.alignment || 'law_abiding') === 'outlaw'
+                    ? 'Outlaw · Pardon (40Cr)'
+                    : 'Law-Abiding · Go Outlaw'}
+                </button>
+              </div>
+              <p className="text-[11px] text-[#94a3b8] truncate">
+                {hotSeat ? `Player ${activePlayerIdx + 1} · ` : ''}
+                {playerHouse.name} · Cycle {campaign.cycle}/6 · {campaign.phase} Phase
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-3 sm:gap-5 text-left shrink-0">
+            <div>
+              <div className="text-[10px] text-[#7c8c9e]">Stash</div>
+              <div className="font-mono-tabular text-sm sm:text-base font-bold text-[#e89b2d]">
+                {activePlayer.credits} Cr
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-[#7c8c9e]">Rating</div>
+              <div className="font-mono-tabular text-sm sm:text-base font-bold text-white">
+                {gangRating}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-[#7c8c9e]">Turf</div>
+              <div className="font-mono-tabular text-sm sm:text-base font-bold text-white">
+                {ownedTerritories.length}/12
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] text-[#7c8c9e]">Rep</div>
+              <div className="font-mono-tabular text-sm sm:text-base font-bold text-[#38bdf8]">
+                {activePlayer.reputation}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Cycle 4 Downtime Milestone Banner (only visible when active) */}
+        {campaign.phase === 'Downtime' && !campaign.downtimeClaimed && (
+          <section className="px-3.5 py-2.5 rounded-xl bg-[#221a10] border border-[#b45309] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="text-xs text-[#fde68a]">
+              <span className="font-display font-bold text-white mr-1.5">Cycle 4 Downtime Milestone:</span>
+              Claim +100 Cr (+50 Cr trailing bonus), instant Recovery healing for all gangs, and free Settlement Juve before Takeover Phase.
+            </div>
+            <button
+              onClick={() => onUpdateCampaign(claimDowntimeMilestone(campaign))}
+              className="min-h-[38px] px-4 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] text-xs font-bold whitespace-nowrap shrink-0"
+            >
+              Claim Downtime & Enter Takeover
+            </button>
+          </section>
+        )}
+
+        {/* Captured Fighter Alert Strip (only visible when a gang member is held prisoner) */}
+        {capturedList.length > 0 && (
+          <section className="px-3.5 py-2 rounded-xl bg-[#241417] border border-[#7f1d1d] space-y-1.5">
+            {capturedList.map((rec) => (
+              <div
+                key={rec.fighter.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2 text-[#fca5a5] min-w-0">
+                  <ShieldAlert className="w-4 h-4 text-[#ef4444] shrink-0" />
+                  <span className="truncate">
+                    <span className="font-semibold text-white">{rec.fighter.name}</span> held captive by{' '}
+                    <span className="text-white">{rec.capturedByName}</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    disabled={activePlayer.credits < rec.ransomCost}
+                    onClick={() =>
+                      onUpdateCampaign(payRansomForCapturedFighter(campaign, rec.fighter.id))
+                    }
+                    className="min-h-[34px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#2a3440] disabled:opacity-40 border border-[#3a4859] text-white text-[11px] font-semibold whitespace-nowrap"
+                  >
+                    Pay Ransom ({rec.ransomCost} Cr)
+                  </button>
+                  {onLaunchRescueBattle && (
+                    <button
+                      onClick={() => onLaunchRescueBattle(rec)}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#dc2626] hover:bg-[#ef4444] text-white text-[11px] font-semibold whitespace-nowrap"
+                    >
+                      Rescue Raid (3D)
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* TAB 1: DOMINION SECTOR MAP */}
+        {activeTab === 'map' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Interactive Hive Primus Territory Network SVG */}
+            <div className="lg:col-span-7 rounded-2xl bg-[#131820] border border-[#252f3b] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-sm sm:text-base font-bold text-white">
+                    Hive Primus Sector Map
+                  </h2>
+                  <p className="text-[11px] text-[#8c9baa]">
+                    Tap a territory node to inspect boons and launch a 3D skirmish
+                  </p>
+                </div>
+                <div className="text-xs font-mono-tabular text-[#e89b2d] shrink-0">
+                  +{cycleIncome} Cr/cycle
+                </div>
+              </div>
+
+              <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] lg:max-h-[410px] rounded-xl bg-[#0c1015] border border-[#1f2833] overflow-hidden">
+                <svg
+                  viewBox="0 0 100 100"
+                  className="w-full h-full"
+                  role="img"
+                  aria-label="Hive Primus Dominion Territory Map"
+                >
+                  {[20, 40, 60, 80].map((v) => (
+                    <g key={v} stroke="#1a222c" strokeWidth="0.3">
+                      <line x1={v} y1={0} x2={v} y2={100} />
+                      <line x1={0} y1={v} x2={100} y2={v} />
+                    </g>
+                  ))}
+
+                  {campaign.territories.map((t) =>
+                    t.connections.map((targetId) => {
+                      if (t.id > targetId) return null;
+                      const other = campaign.territories.find((x) => x.id === targetId);
+                      if (!other) return null;
+                      const bothOwned =
+                        t.ownerId === activePlayer.id && other.ownerId === activePlayer.id;
+                      return (
+                        <line
+                          key={`${t.id}-${other.id}`}
+                          x1={t.mapX}
+                          y1={t.mapY}
+                          x2={other.mapX}
+                          y2={other.mapY}
+                          stroke={bothOwned ? '#e89b2d' : '#2d3a49'}
+                          strokeWidth={bothOwned ? '0.8' : '0.45'}
+                          strokeDasharray={bothOwned ? undefined : '1.4 1.2'}
+                        />
+                      );
+                    })
+                  )}
+
+                  {campaign.territories.map((t) => {
+                    const owner = getOwnerInfo(t.ownerId);
+                    const isSelected = t.id === selectedTerritory.id;
+                    return (
+                      <g
+                        key={t.id}
+                        onClick={() => {
+                          setSelectedTerritoryId(t.id);
+                          setBoardStyleOverride(null);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        {isSelected && (
+                          <circle
+                            cx={t.mapX}
+                            cy={t.mapY}
+                            r="5.6"
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth="0.7"
+                          />
+                        )}
+                        <circle
+                          cx={t.mapX}
+                          cy={t.mapY}
+                          r="3.8"
+                          fill="#12171d"
+                          stroke={owner.color}
+                          strokeWidth={owner.isActivePlayer ? '1.3' : '0.9'}
+                        />
+                        <circle cx={t.mapX} cy={t.mapY} r="1.5" fill={owner.color} />
+                        <text
+                          x={t.mapX}
+                          y={t.mapY + 7.2}
+                          textAnchor="middle"
+                          fill={isSelected ? '#ffffff' : '#9fb0c2'}
+                          fontSize="2.7"
+                          fontWeight={isSelected ? '700' : '500'}
+                          fontFamily="Plus Jakarta Sans, sans-serif"
+                        >
+                          {t.name.split(' ').slice(0, 2).join(' ')}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+
+              {/* Clean unboxed legend */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#94a3b8]">
+                <span className="text-[#e89b2d] font-medium">
+                  Amber: {hotSeat ? `${activePlayer.name}` : 'Your Turf'}
+                </span>
+                <span>·</span>
+                <span className="text-[#cbd5e1]">
+                  Colored: {hotSeat ? 'Other Players / Rivals' : 'Rival Houses'}
+                </span>
+                <span>·</span>
+                <span className="text-[#64748b]">Slate: Unclaimed</span>
+              </div>
+            </div>
+
+            {/* Selected Territory Dossier & Launch Skirmish */}
+            <div className="lg:col-span-5 space-y-3">
+              {selectedTerritory && (() => {
+                const mission = BOOK_MISSIONS[selectedTerritory.missionId || 'stand_off'];
+                const activeStyle: BoardStyle =
+                  boardStyleOverride || selectedTerritory.preferredStyle || mission.defaultStyle;
+                const ownerInfo = getOwnerInfo(selectedTerritory.ownerId);
+                const ownedByOtherHuman = ownerInfo.isHuman && !ownerInfo.isActivePlayer;
+                const chosenDefenderId = resolveDefenderChoice(selectedTerritory);
+
+                return (
+                  <div className="rounded-2xl bg-[#131820] border border-[#252f3b] p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-mono-tabular text-[#8c9baa] truncate">
+                          {selectedTerritory.sector} · {mission.name} ({mission.bookRef})
+                        </div>
+                        <h3 className="font-display text-lg font-bold text-white leading-tight">
+                          {selectedTerritory.name}
+                        </h3>
+                      </div>
+                      {ownerInfo.houseId && (
+                        <HouseCrest
+                          houseId={ownerInfo.houseId}
+                          size={32}
+                          className="shrink-0"
+                        />
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 py-2 border-y border-[#232c36] text-xs">
+                      <div>
+                        <div className="text-[10px] text-[#7c8c9e]">Controlled By</div>
+                        <div className="font-semibold text-white truncate">{ownerInfo.label}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[#7c8c9e]">Cycle Income</div>
+                        <div className="font-mono-tabular font-semibold text-[#e89b2d]">
+                          +{selectedTerritory.incomeCredits} Cr · +{selectedTerritory.reputationBonus} Rep
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-[#94a3b8] leading-snug">
+                      <span className="font-semibold text-white">Boon ({selectedTerritory.boonTitle}): </span>
+                      {selectedTerritory.boonDesc}
+                    </div>
+
+                    {/* Board Mode Toggle */}
+                    <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
+                      <button
+                        onClick={() => setBoardStyleOverride('sector_mechanicus')}
+                        className={`min-h-[34px] px-2 rounded-md text-xs font-semibold transition-colors ${
+                          activeStyle === 'sector_mechanicus'
+                            ? 'bg-[#222c38] text-white border border-[#e89b2d]'
+                            : 'text-[#8c9baa] hover:text-white'
+                        }`}
+                      >
+                        Sector Mechanicus
+                      </button>
+                      <button
+                        onClick={() => setBoardStyleOverride('zone_mortalis')}
+                        className={`min-h-[34px] px-2 rounded-md text-xs font-semibold transition-colors ${
+                          activeStyle === 'zone_mortalis'
+                            ? 'bg-[#222c38] text-white border border-[#e89b2d]'
+                            : 'text-[#8c9baa] hover:text-white'
+                        }`}
+                      >
+                        Zone Mortalis
+                      </button>
+                    </div>
+
+                    {/* Hot-Seat Opponent Selector when territory isn't owned by another human */}
+                    {hotSeat && !ownedByOtherHuman && (
+                      <select
+                        value={hotseatOpponentOverride}
+                        onChange={(e) => setHotseatOpponentOverride(e.target.value)}
+                        className="w-full h-9 px-2.5 rounded-lg bg-[#0e1114] border border-[#2a3440] text-xs text-white focus:outline-none focus:border-[#e89b2d]"
+                      >
+                        {otherHumanPlayers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            Hot-Seat PvP vs {p.name} ({HOUSES[p.houseId].shortName})
+                          </option>
+                        ))}
+                        {campaign.rivals.length > 0 && (
+                          <option value="ai">Solo vs AI Rival House</option>
+                        )}
+                      </select>
+                    )}
+
+                    <button
+                      onClick={() =>
+                        onLaunchTerritoryBattle(selectedTerritory, {
+                          boardStyle: activeStyle,
+                          defenderPlayerId: chosenDefenderId,
+                        })
+                      }
+                      className="w-full min-h-[42px] rounded-xl bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Swords className="w-4 h-4" />
+                      <span>
+                        {ownedByOtherHuman
+                          ? `Challenge ${ownerInfo.label} (Hot-Seat)`
+                          : hotSeat && chosenDefenderId
+                          ? 'Fight Hot-Seat 3D Skirmish'
+                          : ownerInfo.isActivePlayer
+                          ? 'Defend Territory in 3D'
+                          : selectedTerritory.ownerId
+                          ? 'Challenge Rival in 3D'
+                          : 'Stake Claim in 3D'}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Compact Campaign Chronicle */}
+              <div className="rounded-2xl bg-[#131820] border border-[#252f3b] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-xs font-bold text-white">Campaign Log</h3>
+                  <span className="text-[11px] font-mono-tabular text-[#7c8c9e]">
+                    {activePlayer.battlesWon}W - {activePlayer.battlesFought - activePlayer.battlesWon}L
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                  {campaign.history.map((h, i) => (
+                    <div
+                      key={i}
+                      className="text-[11px] pb-1.5 border-b border-[#1d2530] last:border-0 text-[#cbd5e1]"
+                    >
+                      <span className="font-mono-tabular text-[#7c8c9e] mr-1.5">C{h.cycle}</span>
+                      {h.summary}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: GANG ROSTER & XP ADVANCEMENTS */}
+        {activeTab === 'gang' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#94a3b8]">
+                <span>
+                  Managing <span className="text-white font-semibold">{activePlayer.name}</span> ({activePlayer.roster.length} fighters)
+                </span>
+                {campHangersOn.length > 0 && (
+                  <span className="text-[11px] text-[#4ade80]">
+                    · Camp: {campHangersOn.map((id) => HANGERS_ON_CATALOG[id]?.name || id).join(', ')}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5">
+                {exportNotice && (
+                  <span className="text-xs font-medium text-[#4ade80]">{exportNotice}</span>
+                )}
+                <button
+                  onClick={handleSaveGangSnapshot}
+                  className="min-h-[34px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#263241] border border-[#2a3440] text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5 text-[#e89b2d]" />
+                  <span>Save to Custom Gangs</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Fighter List */}
+              <div className="lg:col-span-5 divide-y divide-[#232c36] rounded-2xl bg-[#131820] border border-[#252f3b] overflow-hidden max-h-[520px] overflow-y-auto">
+                {activePlayer.roster.map((f) => {
+                  const active = f.id === selectedFighter?.id;
+                  return (
+                    <button
+                      key={f.id}
+                      onClick={() => setSelectedFighterId(f.id)}
+                      className={`w-full text-left px-3.5 py-2 flex items-center justify-between gap-2.5 transition-colors min-h-[48px] ${
+                        active ? 'bg-[#1c2430]' : 'hover:bg-[#171e27]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-display font-bold text-xs sm:text-sm text-white truncate">
+                            {f.name}
+                          </span>
+                          {f.inRecovery && (
+                            <span className="text-[10px] font-medium text-[#f87171]">Recovery</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#8c9baa] truncate">
+                          {playerHouse.roleTitles[f.role]} ·{' '}
+                          {f.weapons.map((w) => WEAPON_CATALOG[w]?.name).filter(Boolean).join(', ')}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono-tabular shrink-0">
+                        <div className="text-[11px] font-semibold text-[#e89b2d]">{f.xp} XP</div>
+                        <div className="text-[10px] text-[#7c8c9e]">{f.cost} Cr</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Selected Fighter Profile Card */}
+              {selectedFighter && (
+                <div className="lg:col-span-7 rounded-2xl bg-[#131820] border border-[#252f3b] p-4 space-y-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-[11px] text-[#94a3b8]">
+                        {playerHouse.roleTitles[selectedFighter.role]} · {selectedFighter.kills} Takedowns · {selectedFighter.advances} Advances
+                      </div>
+                      <h2 className="font-display text-xl font-bold text-white leading-tight">
+                        {selectedFighter.name}
+                      </h2>
+                    </div>
+                    <div className="text-right font-mono-tabular">
+                      <div className="text-base font-bold text-[#e89b2d]">{selectedFighter.xp} XP</div>
+                      <div className="text-[11px] text-[#8c9baa]">{selectedFighter.cost} Cr</div>
+                    </div>
+                  </div>
+
+                  {/* Authentic Necromunda Statline Table */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-center font-mono-tabular text-xs border-collapse">
+                      <thead>
+                        <tr className="text-[#7c8c9e] border-b border-[#232c36]">
+                          {['M', 'WS', 'BS', 'S', 'T', 'W', 'I', 'A', 'Ld', 'Cl', 'Sv'].map((col) => (
+                            <th key={col} className="py-1 px-1 font-medium text-[11px]">
+                              {col}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr className="text-white font-bold text-xs sm:text-sm">
+                          <td className="py-1.5">{selectedFighter.stats.m * 2}"</td>
+                          <td className="py-1.5">{selectedFighter.stats.ws}+</td>
+                          <td className="py-1.5">{selectedFighter.stats.bs}+</td>
+                          <td className="py-1.5">{selectedFighter.stats.s}</td>
+                          <td className="py-1.5">{selectedFighter.stats.t}</td>
+                          <td className="py-1.5">{selectedFighter.stats.w}</td>
+                          <td className="py-1.5">{selectedFighter.stats.i}+</td>
+                          <td className="py-1.5">{selectedFighter.stats.a}</td>
+                          <td className="py-1.5">{selectedFighter.stats.ld}+</td>
+                          <td className="py-1.5">{selectedFighter.stats.cl}+</td>
+                          <td className="py-1.5">
+                            {selectedFighter.stats.sv <= 6 ? `${selectedFighter.stats.sv}+` : '-'}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Equipped Loadout (with Unequip to Stash) */}
+                  <div className="space-y-1.5 pt-2 border-t border-[#232c36]">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-[#94a3b8]">
+                        Equipped Armory ({selectedFighter.weapons.length}/3) · <span className="font-normal text-[#64748b]">Hold any item for rules</span>
+                      </span>
+                      {selectedFighter.skills.length > 0 && (
+                        <span className="text-[#38bdf8] font-medium truncate ml-2">
+                          Skills:{' '}
+                          {selectedFighter.skills.map((sk, idx) => (
+                            <span key={sk}>
+                              {idx > 0 ? ', ' : ''}
+                              <LongPressRule
+                                reminder={getSkillReminder(sk)}
+                                className="underline decoration-dotted decoration-[#38bdf8]/50 cursor-help"
+                              >
+                                {SKILL_CATALOG[sk as SkillId]?.name || sk}
+                              </LongPressRule>
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+                    <div className="divide-y divide-[#1d2530] rounded-xl bg-[#0f141a] border border-[#232c36]">
+                      {selectedFighter.weapons.map((wid) => {
+                        const w = WEAPON_CATALOG[wid];
+                        if (!w) return null;
+                        return (
+                          <LongPressRule
+                            key={wid}
+                            as="div"
+                            reminder={getWeaponReminder(w, selectedFighter.attachments)}
+                            className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs cursor-help"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-semibold text-white">{w.name}</span>
+                              <span className="text-[11px] text-[#8c9baa] ml-2">
+                                {w.traits.join(' · ') || w.category}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono-tabular text-[11px] text-[#cbd5e1] whitespace-nowrap">
+                                {w.longRange * 2}" · S{w.strength} · AP{w.ap} · D{w.damage}
+                              </span>
+                              {selectedFighter.weapons.length > 1 && (
+                                <button
+                                  onClick={() =>
+                                    onUpdateCampaign(
+                                      unequipWeaponToStash(campaign, selectedFighter.id, wid)
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded bg-[#1a222c] hover:bg-[#263241] border border-[#2a3440] text-[10px] font-medium text-[#cbd5e1]"
+                                >
+                                  Stash
+                                </button>
+                              )}
+                            </div>
+                          </LongPressRule>
+                        );
+                      })}
+                      <LongPressRule
+                        as="div"
+                        reminder={getArmorReminder(selectedFighter.armorId)}
+                        className="px-3 py-1.5 flex items-center justify-between text-xs cursor-help"
+                      >
+                        <span className="font-semibold text-white">
+                          {ARMOR_CATALOG[selectedFighter.armorId]?.name || 'Flak Armor'}
+                        </span>
+                        <span className="font-mono-tabular text-[11px] text-[#94a3b8]">
+                          Save {selectedFighter.stats.sv <= 6 ? `${selectedFighter.stats.sv}+` : 'None'}
+                        </span>
+                      </LongPressRule>
+                      {((selectedFighter.wargear && selectedFighter.wargear.length > 0) ||
+                        (selectedFighter.attachments && selectedFighter.attachments.length > 0) ||
+                        (selectedFighter.bionics && selectedFighter.bionics.length > 0) ||
+                        selectedFighter.exoticBeast ||
+                        selectedFighter.legendaryName ||
+                        selectedFighter.thirdArm ||
+                        selectedFighter.chemElixir ||
+                        selectedFighter.geneSmith) && (
+                        <div className="px-3 py-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {(selectedFighter.wargear || []).map((gid) => (
+                            <LongPressRule
+                              key={gid}
+                              reminder={getWargearReminder(gid)}
+                              className="px-2 py-0.5 rounded bg-[#1a2430] border border-[#2d3e52] text-[#e89b2d] font-medium cursor-help"
+                            >
+                              {WARGEAR_CATALOG[gid]?.name || gid}
+                            </LongPressRule>
+                          ))}
+                          {selectedFighter.exoticBeast && (
+                            <LongPressRule
+                              reminder={getBeastReminder(selectedFighter.exoticBeast)}
+                              className="px-2 py-0.5 rounded bg-[#11271c] border border-[#15803d] text-[#86efac] font-medium cursor-help"
+                            >
+                              Pet: {EXOTIC_BEASTS[selectedFighter.exoticBeast]?.name}
+                            </LongPressRule>
+                          )}
+                          {(selectedFighter.attachments || []).map((aid) => (
+                            <LongPressRule
+                              key={aid}
+                              reminder={getAttachmentReminder(aid)}
+                              className="px-2 py-0.5 rounded bg-[#2a1d11] border border-[#b45309] text-[#fed7aa] font-medium cursor-help"
+                            >
+                              {WEAPON_ATTACHMENTS[aid]?.name}
+                            </LongPressRule>
+                          ))}
+                          {(selectedFighter.bionics || []).map((bid) => (
+                            <LongPressRule
+                              key={bid}
+                              reminder={getBionicReminder(bid)}
+                              className="px-2 py-0.5 rounded bg-[#0f2630] border border-[#0891b2] text-[#67e8f9] font-medium cursor-help"
+                            >
+                              {BIONICS_CATALOG[bid]?.name}
+                            </LongPressRule>
+                          ))}
+                          {selectedFighter.legendaryName && (
+                            <LongPressRule
+                              reminder={getLegendaryNameReminder(selectedFighter.legendaryName)}
+                              className="px-2 py-0.5 rounded bg-[#2b2010] border border-[#d97706] text-[#fde68a] font-medium cursor-help"
+                            >
+                              "{LEGENDARY_NAMES[selectedFighter.legendaryName]?.name}"
+                            </LongPressRule>
+                          )}
+                          {selectedFighter.thirdArm && (
+                            <LongPressRule
+                              reminder={getStatusReminder('third_arm')}
+                              className="px-2 py-0.5 rounded bg-[#27162e] border border-[#9333ea] text-[#e9d5ff] font-medium cursor-help"
+                            >
+                              Extra Third Arm (+1A, No Unwieldy)
+                            </LongPressRule>
+                          )}
+                          {selectedFighter.chemElixir && (
+                            <LongPressRule
+                              reminder={getChemReminder(selectedFighter.chemElixir)}
+                              className="px-2 py-0.5 rounded bg-[#27162e] border border-[#7e22ce] text-[#e9d5ff] font-medium cursor-help"
+                            >
+                              Chem: {ESCHER_CHEMS.find((c) => c.id === selectedFighter.chemElixir)?.name}
+                            </LongPressRule>
+                          )}
+                          {selectedFighter.geneSmith && (
+                            <LongPressRule
+                              reminder={getStatusReminder(selectedFighter.geneSmith === 'natborn' ? 'gene_natborn' : 'gene_vatborn')}
+                              className="px-2 py-0.5 rounded bg-[#291714] border border-[#b91c1c] text-[#fca5a5] font-medium cursor-help"
+                            >
+                              Gene-Smith: {selectedFighter.geneSmith === 'natborn' ? 'Natborn' : 'Vatborn'}
+                            </LongPressRule>
+                          )}
+                        </div>
+                      )}
+                      {selectedFighter.injuries.length > 0 && (
+                        <div className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#1e1214]">
+                          <span className="text-[#fca5a5] truncate">
+                            Injuries: {selectedFighter.injuries.map((i) => i.name).join(', ')}
+                          </span>
+                          <button
+                            onClick={() => {
+                              setActiveTab('market');
+                              setMarketSubtab('bionics');
+                            }}
+                            className="text-[10px] font-semibold text-[#67e8f9] hover:underline whitespace-nowrap shrink-0"
+                          >
+                            Cure via Bionics →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Juve -> Specialist Promotion Banner */}
+                  {canPromoteJuve(selectedFighter) && (
+                    <div className="p-2.5 rounded-xl bg-[#13251a] border border-[#15803d] flex items-center justify-between gap-2.5">
+                      <div className="text-xs text-[#bbf7d0]">
+                        <span className="font-semibold text-white">Veteran Juve Ready: </span>
+                        Promote to Specialist for +1 BS/WS and Heavy weapon access.
+                      </div>
+                      <button
+                        onClick={() =>
+                          onUpdateCampaign(promoteJuveToSpecialist(campaign, selectedFighter.id))
+                        }
+                        className="min-h-[36px] px-3 rounded-lg bg-[#22c55e] hover:bg-[#4ade80] text-[#0e1114] text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <Award className="w-3.5 h-3.5" />
+                        <span>Promote (Free)</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Faction-Specific Campaign Upgrades (Escher Chem-Alchemy, Goliath Gene-Smithing, Spyrer Rig Evolution) */}
+                  {activePlayer.houseId === 'escher' && (
+                    <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[#e9d5ff] flex items-center gap-1.5">
+                        <FlaskConical className="w-3.5 h-3.5 text-[#c084fc]" />
+                        <span>House Escher Chem-Alchemy (25 Cr)</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        {ESCHER_CHEMS.map((chem) => {
+                          const equipped = selectedFighter.chemElixir === chem.id;
+                          return (
+                            <LongPressRule key={chem.id} as="div" reminder={getChemReminder(chem.id)}>
+                              <button
+                                disabled={equipped || activePlayer.credits < chem.cost}
+                                onClick={() =>
+                                  onUpdateCampaign(
+                                    applyEscherChem(campaign, selectedFighter.id, chem.id)
+                                  )
+                                }
+                                className={`w-full p-2 rounded-lg border text-left transition-colors disabled:pointer-events-none ${
+                                  equipped
+                                    ? 'bg-[#2a1835] border-[#c084fc] text-white'
+                                    : 'bg-[#0f141a] hover:bg-[#1b2230] disabled:opacity-40 border-[#252f3b] text-[#cbd5e1]'
+                                }`}
+                              >
+                                <div className="text-[11px] font-semibold truncate">
+                                  {equipped ? '✓ ' : ''}
+                                  {chem.name}
+                                </div>
+                                <div className="text-[10px] text-[#94a3b8] line-clamp-1">{chem.effect}</div>
+                              </button>
+                            </LongPressRule>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {activePlayer.houseId === 'goliath' && (
+                    <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[#fca5a5]">
+                        <span className="font-semibold text-white">Goliath Gene-Smithing: </span>
+                        {selectedFighter.geneSmith
+                          ? `${selectedFighter.geneSmith === 'natborn' ? 'Natborn (+WS/Cl/Ld)' : 'Vatborn (+S/T)'} applied`
+                          : 'Permanent genetic template (1 per fighter)'}
+                      </div>
+                      {!selectedFighter.geneSmith && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            disabled={activePlayer.credits < 25}
+                            onClick={() =>
+                              onUpdateCampaign(
+                                applyGoliathGeneSmith(campaign, selectedFighter.id, 'natborn')
+                              )
+                            }
+                            className="min-h-[34px] px-2.5 rounded-lg bg-[#241618] hover:bg-[#3a2024] disabled:opacity-40 border border-[#b91c1c] text-white text-[11px] font-semibold whitespace-nowrap"
+                          >
+                            Natborn (+WS/Cl/Ld · 25 Cr)
+                          </button>
+                          <button
+                            disabled={activePlayer.credits < 20}
+                            onClick={() =>
+                              onUpdateCampaign(
+                                applyGoliathGeneSmith(campaign, selectedFighter.id, 'vatborn')
+                              )
+                            }
+                            className="min-h-[34px] px-2.5 rounded-lg bg-[#241618] hover:bg-[#3a2024] disabled:opacity-40 border border-[#b91c1c] text-white text-[11px] font-semibold whitespace-nowrap"
+                          >
+                            Vatborn (+S/T · 20 Cr)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activePlayer.houseId === 'spyrers' && (
+                    <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[#7dd3fc]">
+                        <span className="font-semibold text-white">Spyrer Hunting Rig Evolution: </span>
+                        {canSpyrerEvolve(selectedFighter)
+                          ? 'Kill threshold met! Claim free suit evolution:'
+                          : `${selectedFighter.kills % 2}/2 kills toward next free evolution (${selectedFighter.rigUpgrades || 0} claimed)`}
+                      </div>
+                      {canSpyrerEvolve(selectedFighter) && (
+                        <div className="flex items-center gap-1.5">
+                          {(['w', 'a', 'sv'] as const).map((upg) => (
+                            <button
+                              key={upg}
+                              onClick={() =>
+                                onUpdateCampaign(
+                                  claimSpyrerRigEvolution(campaign, selectedFighter.id, upg)
+                                )
+                              }
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#0f344c] hover:bg-[#0284c7] border border-[#38bdf8] text-white text-[11px] font-bold whitespace-nowrap"
+                            >
+                              +1 {upg.toUpperCase()}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {activePlayer.houseId === 'orlock' &&
+                    (selectedFighter.role === 'Leader' || selectedFighter.role === 'Champion') && (
+                      <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[#fde68a]">
+                          House Orlock Legendary Names (Leader / Champion)
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          {LEGENDARY_NAME_LIST.map((ln) => {
+                            const equipped = selectedFighter.legendaryName === ln.id;
+                            return (
+                              <LongPressRule key={ln.id} as="div" reminder={getLegendaryNameReminder(ln.id)}>
+                                <button
+                                  disabled={equipped || activePlayer.credits < ln.cost}
+                                  onClick={() =>
+                                    onUpdateCampaign(
+                                      assignOrlockLegendaryName(campaign, selectedFighter.id, ln.id)
+                                    )
+                                  }
+                                  className={`w-full p-2 rounded-lg border text-left transition-colors disabled:pointer-events-none ${
+                                    equipped
+                                      ? 'bg-[#2b2010] border-[#f59e0b] text-white'
+                                      : 'bg-[#0f141a] hover:bg-[#1b2230] disabled:opacity-40 border-[#252f3b] text-[#cbd5e1]'
+                                  }`}
+                                >
+                                  <div className="text-[11px] font-semibold truncate">
+                                    {equipped ? '✓ ' : ''}
+                                    {ln.name} ({ln.cost}Cr)
+                                  </div>
+                                  <div className="text-[10px] text-[#94a3b8] line-clamp-1">{ln.perk}</div>
+                                </button>
+                              </LongPressRule>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                  {activePlayer.houseId === 'corpsegrinder' && (
+                    <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[#fca5a5]">
+                        <span className="font-semibold text-white">Corpse Grinder Meat Stash: </span>
+                        {activePlayer.meatStash || 0} Meat harvested from kills
+                        {activePlayer.bloodFeastReady
+                          ? ' · BLOOD FEAST ACTIVE (+1 S / +1 A next battle!)'
+                          : ' (Spend 2 Meat for Blood Feast)'}
+                      </div>
+                      <button
+                        disabled={(activePlayer.meatStash || 0) < 2 || Boolean(activePlayer.bloodFeastReady)}
+                        onClick={() => onUpdateCampaign(triggerCorpseGrinderFeast(campaign))}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#7f1d1d] hover:bg-[#b91c1c] disabled:opacity-40 border border-[#ef4444] text-white text-[11px] font-bold whitespace-nowrap"
+                      >
+                        {activePlayer.bloodFeastReady ? 'Feast Ready!' : 'Blood Feast (2 Meat)'}
+                      </button>
+                    </div>
+                  )}
+
+                  {activePlayer.houseId === 'squats' && (
+                    <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[#fed7aa]">
+                        Ironhead Squat Charter Ancestry (Active Gang Doctrine)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        {SQUAT_ANCESTRY_LIST.map((anc) => {
+                          const active = (activePlayer.squatAncestry || 'vartijan') === anc.id;
+                          return (
+                            <LongPressRule key={anc.id} as="div" reminder={getSquatAncestryReminder(anc.id)}>
+                              <button
+                                onClick={() => onUpdateCampaign(setSquatAncestry(campaign, anc.id))}
+                                className={`w-full p-2 rounded-lg border text-left transition-colors ${
+                                  active
+                                    ? 'bg-[#2a1f12] border-[#e89b2d] text-white'
+                                    : 'bg-[#0f141a] hover:bg-[#1b2230] border-[#252f3b] text-[#cbd5e1]'
+                                }`}
+                              >
+                                <div className="text-[11px] font-semibold truncate">
+                                  {active ? '✓ ' : ''}
+                                  {anc.name}
+                                </div>
+                                <div className="text-[10px] text-[#94a3b8] line-clamp-1">{anc.summary}</div>
+                              </button>
+                            </LongPressRule>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {activePlayer.houseId === 'genestealer' && (
+                    <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[#e9d5ff]">
+                        <span className="font-semibold text-white">Genestealer Mutation: </span>
+                        {selectedFighter.thirdArm
+                          ? 'Extra Third Arm active (+1 Melee Attack & ignores Unwieldy).'
+                          : 'Mutate an Extra Third Arm (+1 A & fire Unwieldy weapons for 1 AP).'}
+                      </div>
+                      {!selectedFighter.thirdArm && (
+                        <button
+                          disabled={activePlayer.credits < 20}
+                          onClick={() =>
+                            onUpdateCampaign(grantGenestealerThirdArm(campaign, selectedFighter.id))
+                          }
+                          className="min-h-[34px] px-3 rounded-lg bg-[#3b0764] hover:bg-[#581c87] disabled:opacity-40 border border-[#a855f7] text-white text-[11px] font-bold whitespace-nowrap"
+                        >
+                          Mutate Third Arm (20 Cr)
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {activePlayer.houseId === 'vansaar' && (
+                    <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[#67e8f9]">
+                        <span className="font-semibold text-white">Van Saar Cyberteknika: </span>
+                        Install Ocular, Cranial, Motive, or Torsonic Cyberteknika & Rad-Phage gear.
+                      </div>
+                      <button
+                        onClick={() => {
+                          setActiveTab('market');
+                          setMarketSubtab('bionics');
+                        }}
+                        className="min-h-[32px] px-2.5 rounded-lg bg-[#0f2630] hover:bg-[#164e63] border border-[#06b6d4] text-[#cffafe] text-[11px] font-semibold whitespace-nowrap"
+                      >
+                        Open Cyberteknika →
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Gang Armory Stash (Equip onto selected fighter or Sell 50%) */}
+                  {stashWeapons.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-[#232c36]">
+                      <div className="text-[11px] font-semibold text-[#94a3b8] flex items-center gap-1.5">
+                        <Archive className="w-3.5 h-3.5 text-[#e89b2d]" />
+                        <span>Gang Armory Stash ({stashWeapons.length})</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {stashWeapons.map((wid, idx) => {
+                          const w = WEAPON_CATALOG[wid];
+                          if (!w) return null;
+                          const roleAccess = canRoleEquipWeapon(
+                            activePlayer.houseId,
+                            selectedFighter.role,
+                            w
+                          );
+                          const stashSrc = getItemMarketSource(activePlayer.houseId, 'weapon', wid);
+                          const srcAccess =
+                            stashSrc === 'restricted'
+                              ? { allowed: false, reason: 'Exclusive to another House' }
+                              : fighterCanAccessMarketSource(selectedFighter, stashSrc, 'campaign');
+                          const canEquip =
+                            roleAccess.allowed &&
+                            srcAccess.allowed &&
+                            selectedFighter.weapons.length < 3 &&
+                            !selectedFighter.weapons.includes(wid);
+                          const sellVal = Math.max(5, Math.floor(w.cost * 0.5));
+                          return (
+                            <LongPressRule
+                              key={`${wid}_${idx}`}
+                              as="div"
+                              reminder={getWeaponReminder(w)}
+                              className="px-2 py-1 rounded-lg bg-[#0f141a] border border-[#252f3b] flex items-center gap-2 text-[11px]"
+                            >
+                              <span className="text-white font-medium">{w.name}</span>
+                              {stashSrc !== 'house_list' && stashSrc !== 'restricted' && (
+                                <span className="text-[9px] font-semibold text-[#7dd3fc]">
+                                  [{EQUIPMENT_SOURCE_LABELS[stashSrc].shortTag}]
+                                </span>
+                              )}
+                              <button
+                                disabled={!canEquip}
+                                onClick={() =>
+                                  onUpdateCampaign(
+                                    equipWeaponFromStash(campaign, selectedFighter.id, idx)
+                                  )
+                                }
+                                title={
+                                  roleAccess.reason ||
+                                  srcAccess.reason ||
+                                  'Equip onto selected fighter'
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#222c38] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-35 text-[10px] font-semibold text-white"
+                              >
+                                Equip
+                              </button>
+                              <button
+                                onClick={() => onUpdateCampaign(sellWeaponFromStash(campaign, idx))}
+                                className="px-1.5 py-0.5 rounded bg-[#1a222c] hover:bg-[#2a3440] text-[10px] font-mono-tabular text-[#e89b2d]"
+                              >
+                                +{sellVal}Cr
+                              </button>
+                            </LongPressRule>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Recovery Rogue Doc Action (Dynamic Territory Boon Pricing) */}
+                  {selectedFighter.inRecovery && (
+                    <div className="p-2.5 rounded-xl bg-[#241416] border border-[#5c2228] flex items-center justify-between gap-3">
+                      <div className="text-xs">
+                        <span className="font-semibold text-[#fca5a5]">In Recovery: </span>
+                        <span className="text-[#cbd5e1]">
+                          Misses next battle unless treated.
+                          {rogueDocCost > 0
+                            ? ' (Street Doc has 1-in-6 Malpractice risk — hire Camp Rogue Doc for safe free heals.)'
+                            : ' (Camp Clinic provides safe free healing.)'}
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => onUpdateCampaign(healFighterAtDoc(campaign, selectedFighter.id))}
+                        disabled={activePlayer.credits < rogueDocCost}
+                        className="min-h-[38px] px-3 rounded-lg bg-[#e89b2d] disabled:opacity-40 text-[#0e1114] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                      >
+                        <HeartPulse className="w-3.5 h-3.5" />
+                        <span>
+                          {rogueDocCost === 0 ? 'Free Clinic Heal' : `Heal (${rogueDocCost} Cr)`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Spend 6 XP on Stat Advancements or Necromunda Skills */}
+                  <div className="space-y-2 pt-2 border-t border-[#232c36]">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-white flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-[#e89b2d]" />
+                        <span>Spend 6 XP on Stat Advance or Skill</span>
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-[#8c9baa]">
+                        Available: {selectedFighter.xp} XP
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {(
+                        [
+                          { key: 'bs', label: '+1 BS', disabled: selectedFighter.stats.bs <= 2 },
+                          { key: 'ws', label: '+1 WS', disabled: selectedFighter.stats.ws <= 2 },
+                          { key: 'w', label: '+1 W', disabled: selectedFighter.stats.w >= 4 },
+                          { key: 't', label: '+1 T', disabled: selectedFighter.stats.t >= 5 },
+                          { key: 'm', label: '+2" M', disabled: selectedFighter.stats.m >= 5 },
+                        ] as const
+                      ).map((adv) => (
+                        <button
+                          key={adv.key}
+                          disabled={selectedFighter.xp < 6 || adv.disabled}
+                          onClick={() =>
+                            onUpdateCampaign(spendXpAdvancement(campaign, selectedFighter.id, adv.key))
+                          }
+                          className="min-h-[36px] px-1.5 rounded-lg bg-[#1a222c] hover:bg-[#24303e] disabled:opacity-35 border border-[#2a3440] text-xs font-semibold text-white transition-colors"
+                        >
+                          {adv.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {SKILL_LIST.map((sk) => {
+                        const owned = selectedFighter.skills.includes(sk.id);
+                        return (
+                          <LongPressRule key={sk.id} reminder={getSkillReminder(sk.id)}>
+                            <button
+                              disabled={owned || selectedFighter.xp < 6}
+                              onClick={() =>
+                                onUpdateCampaign(buySkillWithXp(campaign, selectedFighter.id, sk.id))
+                              }
+                              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:pointer-events-none ${
+                                owned
+                                  ? 'bg-[#132535] border-[#38bdf8] text-[#7dd3fc]'
+                                  : 'bg-[#0f141a] hover:bg-[#1c2633] disabled:opacity-35 border-[#252f3b] text-[#cbd5e1]'
+                              }`}
+                            >
+                              {owned ? `✓ ${sk.name}` : `+ ${sk.name}`}
+                            </button>
+                          </LongPressRule>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: HOUSE EQUIPMENT LIST, TRADING POST & BLACK MARKET */}
+        {activeTab === 'market' && (
+          <div className="space-y-3">
+            {/* Compact Combined Market Source + Category + Fighter Selector Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* Separate Supply Source Switcher: House List vs Trading Post vs Black Market */}
+                {marketSubtab !== 'camp' && marketSubtab !== 'recruit' && (
+                  <div className="flex items-center gap-0.5 p-0.5 bg-[#0b0e12] border border-[#252f3b] rounded-lg">
+                    {(['house_list', 'trading_post', 'black_market'] as EquipmentSource[]).map((src) => {
+                      const active = marketSource === src;
+                      const acc = selectedFighter
+                        ? fighterCanAccessMarketSource(selectedFighter, src, 'campaign')
+                        : { allowed: true };
+                      return (
+                        <button
+                          key={src}
+                          onClick={() => setMarketSource(src)}
+                          title={acc.allowed ? EQUIPMENT_SOURCE_LABELS[src].desc : acc.reason}
+                          className={`min-h-[32px] px-2.5 text-[11px] font-bold rounded-md flex items-center gap-1 transition-colors whitespace-nowrap ${
+                            active
+                              ? src === 'house_list'
+                                ? 'bg-[#22c55e] text-[#0b130e]'
+                                : src === 'trading_post'
+                                ? 'bg-[#38bdf8] text-[#091521]'
+                                : 'bg-[#f43f5e] text-white'
+                              : 'text-[#94a3b8] hover:text-white'
+                          }`}
+                        >
+                          {!acc.allowed && <Lock className="w-3 h-3 shrink-0" />}
+                          <span>
+                            {src === 'house_list'
+                              ? `${playerHouse.shortName} List`
+                              : EQUIPMENT_SOURCE_LABELS[src].label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1 p-0.5 bg-[#131820] border border-[#252f3b] rounded-lg overflow-x-auto">
+                  {(
+                    [
+                      { id: 'weapons', label: 'Weapons' },
+                      { id: 'armor', label: 'Armor' },
+                      { id: 'wargear', label: 'Wargear' },
+                      { id: 'extras', label: 'Sights & Pets' },
+                      { id: 'bionics', label: activePlayer.houseId === 'vansaar' ? 'Cyberteknika' : 'Bionics' },
+                      { id: 'camp', label: 'Camp & Mercs' },
+                      { id: 'recruit', label: 'Recruit' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => setMarketSubtab(t.id)}
+                      className={`min-h-[32px] px-2.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        marketSubtab === t.id
+                          ? 'bg-[#e89b2d] text-[#0e1114]'
+                          : 'text-[#94a3b8] hover:text-white'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {tradingDiscount > 0 && marketSubtab !== 'recruit' && marketSubtab !== 'camp' && (
+                  <span className="text-[11px] font-semibold text-[#4ade80] whitespace-nowrap">
+                    -{Math.round(tradingDiscount * 100)}% Charter
+                  </span>
+                )}
+                {activeAlignment === 'outlaw' &&
+                  marketSource === 'black_market' &&
+                  marketSubtab !== 'recruit' &&
+                  marketSubtab !== 'camp' && (
+                    <span className="text-[11px] font-semibold text-[#fca5a5] whitespace-nowrap">
+                      -15% Outlaw BM
+                    </span>
+                  )}
+
+                {(marketSubtab === 'weapons' ||
+                  marketSubtab === 'armor' ||
+                  marketSubtab === 'wargear' ||
+                  marketSubtab === 'extras' ||
+                  marketSubtab === 'bionics') && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-[#8c9baa] whitespace-nowrap">Equip:</span>
+                    <select
+                      value={selectedFighter?.id || ''}
+                      onChange={(e) => setSelectedFighterId(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg bg-[#131820] border border-[#2a3440] text-white text-xs focus:outline-none focus:border-[#e89b2d]"
+                    >
+                      {activePlayer.roster.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name} ({playerHouse.roleTitles[f.role]})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Supply Source Status Strip (House List = No Trade Roll; Trading Post / Black Market = Trade Roll + Role Access) */}
+            {(marketSubtab === 'weapons' ||
+              marketSubtab === 'armor' ||
+              marketSubtab === 'wargear' ||
+              marketSubtab === 'extras' ||
+              marketSubtab === 'bionics') && (
+              <div className="px-3 py-2 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-wrap items-center justify-between gap-2 text-xs">
+                {marketSource === 'house_list' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+                    <span className="text-[#cbd5e1]">
+                      <span className="font-semibold text-[#86efac]">
+                        {playerHouse.shortName} House Equipment List:
+                      </span>{' '}
+                      Always stocked · No Rare Trade Roll required · Usable by all permitted roles.
+                    </span>
+                    {marketSubtab === 'weapons' && (
+                      <div className="flex items-center gap-1 overflow-x-auto">
+                        {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
+                          <button
+                            key={cat}
+                            onClick={() => setWeaponFilter(cat)}
+                            className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
+                              weaponFilter === cat
+                                ? 'bg-[#222c38] border-[#e89b2d] text-white'
+                                : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:text-white'
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Dices className="w-4 h-4 text-[#e89b2d] shrink-0" />
+                      <span className="text-[#cbd5e1]">
+                        <span className="font-semibold text-white">
+                          {marketSource === 'black_market' ? 'Black Market' : 'Trading Post'} · Trade Score: {rareTradeScore}
+                        </span>
+                        {activeAlignment === 'outlaw' ? ' (+2 Outlaw)' : ''}
+                        {' · '}
+                        {rareTradeScore >= 10 ? (
+                          <span className="text-[#4ade80]">Rare Stock Unlocked (≥ 10)</span>
+                        ) : marketSource === 'black_market' && activeAlignment === 'outlaw' ? (
+                          <span className="text-[#fbbf24]">Outlaws get Common contraband; need 10+ for Rare</span>
+                        ) : (
+                          <span className="text-[#fbbf24]">Need Trade 10+ for Rare items</span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {marketSubtab === 'weapons' && (
+                        <div className="hidden sm:flex items-center gap-1">
+                          {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
+                            <button
+                              key={cat}
+                              onClick={() => setWeaponFilter(cat)}
+                              className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
+                                weaponFilter === cat
+                                  ? 'bg-[#222c38] border-[#e89b2d] text-white'
+                                  : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:text-white'
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        disabled={activePlayer.credits < 10}
+                        onClick={() => onUpdateCampaign(rollRareTradeAction(campaign))}
+                        className="min-h-[32px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 border border-[#2a3440] text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
+                      >
+                        Scout Market (2D6 + Rep · 10 Cr)
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Fighter Market Access Restriction Banner (e.g., Ganger/Juve browsing Trading Post or Black Market) */}
+            {marketSubtab !== 'camp' &&
+              marketSubtab !== 'recruit' &&
+              !marketSourceAccess.allowed && (
+                <div className="px-3 py-2 rounded-xl bg-[#221a10] border border-[#78350f] text-xs text-[#fde68a] flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-[#f59e0b] shrink-0" />
+                  <span>
+                    <span className="font-semibold text-white">{selectedFighter?.name}:</span>{' '}
+                    {marketSourceAccess.reason}
+                  </span>
+                </div>
+              )}
+
+            {/* SPYRER HUNTING RIG GEAR SETS (Campaign Refit Panel on House List Weapons / Armor) */}
+            {activePlayer.houseId === 'spyrers' &&
+              marketSource === 'house_list' &&
+              (marketSubtab === 'weapons' || marketSubtab === 'armor') &&
+              selectedFighter && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-display font-bold text-white">
+                      Spyrer Hunting Rig Gear Sets — Choose Armor + Bundled Gear + Weapon Option
+                    </span>
+                    <span className="text-[11px] text-[#94a3b8]">
+                      Refitting {selectedFighter.name} swaps rig armor, bundled wargear & chosen arm module
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {SPYRER_RIG_LIST.map((rig) => {
+                      const activeRigId = inferFighterSpyrerRig(selectedFighter);
+                      const isWorn =
+                        selectedFighter.armorId === rig.armorId ||
+                        (selectedFighter.armorId === 'hunting_rig' && activeRigId === rig.id);
+                      return (
+                        <div
+                          key={rig.id}
+                          className={`p-3 rounded-xl border flex flex-col justify-between gap-2 ${
+                            isWorn
+                              ? 'bg-[#1a222e] border-[#e89b2d]'
+                              : 'bg-[#131820] border-[#252f3b]'
+                          }`}
+                        >
+                          <LongPressRule
+                            as="div"
+                            reminder={getSpyrerRigReminder(rig.id)}
+                            className="space-y-1.5 cursor-help"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-display font-bold text-xs text-white flex items-center gap-1.5 truncate">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: rig.accentColor }}
+                                />
+                                <span className="truncate">{rig.name}</span>
+                              </span>
+                              <span className="font-mono-tabular text-[10px] text-[#e89b2d] shrink-0">
+                                {rig.saveLabel}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#8c9baa]">{rig.roleTag}</div>
+                            <div className="text-[10px] text-[#cbd5e1] bg-[#0e1114] px-2 py-1 rounded border border-[#1f2833]">
+                              <span className="text-[#4ade80] font-semibold">Comes Together: </span>
+                              {rig.bundledWeapons.map((wid) => WEAPON_CATALOG[wid]?.name).filter(Boolean).join(' + ')}
+                              {rig.bundledWeapons.length > 0 && rig.bundledWargear.length > 0 ? ' + ' : ''}
+                              {rig.bundledWargear
+                                .map((gid) =>
+                                  gid === 'assault_shield'
+                                    ? 'Mirror Shield'
+                                    : gid === 'photo_goggles'
+                                    ? 'Chameleoline Optics'
+                                    : WARGEAR_CATALOG[gid]?.name
+                                )
+                                .filter(Boolean)
+                                .join(' + ')}
+                            </div>
+                          </LongPressRule>
+
+                          <div className="space-y-1">
+                            <div className="text-[9px] font-semibold uppercase tracking-wide text-[#94a3b8]">
+                              {rig.choicePrompt}
+                            </div>
+                            <div className="grid grid-cols-1 gap-1">
+                              {rig.choices.map((ch) => {
+                                const alreadyActive =
+                                  isWorn && selectedFighter.weapons.includes(ch.weaponId);
+                                const swapCost = isWorn
+                                  ? alreadyActive
+                                    ? 0
+                                    : Math.max(
+                                        15,
+                                        Math.round((WEAPON_CATALOG[ch.weaponId]?.cost ?? 50) * 0.5)
+                                      )
+                                  : Math.max(
+                                      25,
+                                      Math.round((ARMOR_CATALOG[rig.armorId]?.cost ?? 65) * 0.5)
+                                    );
+                                const canAfford = activePlayer.credits >= swapCost;
+                                return (
+                                  <LongPressRule
+                                    key={ch.id}
+                                    as="div"
+                                    reminder={getWeaponReminder(ch.weaponId)}
+                                  >
+                                    <button
+                                      disabled={alreadyActive || !canAfford}
+                                      onClick={() =>
+                                        onUpdateCampaign(
+                                          equipSpyrerRigSetInCampaign(
+                                            campaign,
+                                            selectedFighter.id,
+                                            rig.id,
+                                            ch.weaponId
+                                          )
+                                        )
+                                      }
+                                      className={`w-full px-2 py-1.5 rounded-lg border text-left transition-colors disabled:opacity-45 disabled:pointer-events-none ${
+                                        alreadyActive
+                                          ? 'bg-[#2a2112] border-[#e89b2d] text-white'
+                                          : 'bg-[#1a222c] hover:border-[#e89b2d] border-[#2a3440] text-white'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
+                                        <span className="truncate">
+                                          {alreadyActive ? '✓ ' : ''}
+                                          {ch.label}
+                                        </span>
+                                        <span className="font-mono-tabular text-[10px] text-[#e89b2d] shrink-0">
+                                          {alreadyActive ? 'Active' : `${swapCost} Cr`}
+                                        </span>
+                                      </div>
+                                      <div className="text-[9px] text-[#94a3b8] truncate">
+                                        {ch.note}
+                                      </div>
+                                    </button>
+                                  </LongPressRule>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+            {marketSubtab === 'weapons' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {filteredWeapons.length === 0 ? (
+                  <div className="col-span-full p-6 rounded-xl bg-[#131820] border border-[#252f3b] text-xs text-[#8c9baa] text-center">
+                    No {weaponFilter === 'All' ? '' : `${weaponFilter} `}weapons stocked in{' '}
+                    {marketSource === 'house_list'
+                      ? `${playerHouse.shortName} List`
+                      : EQUIPMENT_SOURCE_LABELS[marketSource].label}
+                    .
+                  </div>
+                ) : (
+                  filteredWeapons.map((w) => {
+                    const alreadyOwned = selectedFighter?.weapons.includes(w.id);
+                    const effCost = getEffectiveItemCost(
+                      campaign,
+                      activePlayer.id,
+                      w.cost,
+                      marketSource === 'black_market'
+                    );
+                    const canAfford = activePlayer.credits >= effCost;
+                    const reqTrade = getRequiredTradeScore(
+                      activePlayer.houseId,
+                      'weapon',
+                      w.id,
+                      activeAlignment
+                    );
+                    const rareLocked = rareTradeScore < reqTrade;
+                    const roleAccess = selectedFighter
+                      ? canRoleEquipWeapon(activePlayer.houseId, selectedFighter.role, w)
+                      : { allowed: true };
+                    const wepRig =
+                      activePlayer.houseId === 'spyrers' ? getSpyrerRigForWeapon(w.id) : null;
+                    const locked = !marketSourceAccess.allowed || !roleAccess.allowed || rareLocked;
+                    return (
+                      <LongPressRule
+                        key={w.id}
+                        as="div"
+                        reminder={getWeaponReminder(w)}
+                        className={`p-3 rounded-xl bg-[#131820] border flex flex-col justify-between gap-2 ${
+                          locked ? 'border-[#3a2226] opacity-80' : 'border-[#252f3b]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-baseline justify-between gap-1.5">
+                            <span className="font-display font-bold text-xs text-white flex items-center gap-1 truncate">
+                              {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
+                              <span className="truncate">{w.name}</span>
+                            </span>
+                            <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
+                              {effCost} Cr
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono-tabular text-[#94a3b8] mt-0.5 flex items-center justify-between gap-1">
+                            <span>
+                              Rng {w.longRange * 2}" · S{w.strength} · AP{w.ap} · D{w.damage} · Am{w.ammo}+
+                            </span>
+                            {wepRig && (
+                              <span
+                                className="text-[9px] font-sans font-semibold px-1 rounded shrink-0"
+                                style={{
+                                  color: wepRig.accentColor,
+                                  backgroundColor: `${wepRig.accentColor}20`,
+                                }}
+                              >
+                                {wepRig.id.toUpperCase()}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#7dd3fc] truncate mt-0.5">
+                            {marketSource === 'house_list' ? 'House List' : w.rarity} ·{' '}
+                            {w.traits.join(' · ') || w.category}
+                          </div>
+                          {!roleAccess.allowed && roleAccess.reason && (
+                            <div className="text-[10px] text-[#fca5a5] mt-0.5 leading-tight">
+                              {roleAccess.reason}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          disabled={!selectedFighter || alreadyOwned || !canAfford || locked}
+                          onClick={() =>
+                            selectedFighter &&
+                            onUpdateCampaign(buyWeaponForFighter(campaign, selectedFighter.id, w.id))
+                          }
+                          className="w-full min-h-[34px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors"
+                        >
+                          {alreadyOwned
+                            ? 'Equipped'
+                            : !marketSourceAccess.allowed
+                            ? 'House List Only'
+                            : rareLocked
+                            ? `Need Trade ${reqTrade}+`
+                            : !roleAccess.allowed
+                            ? `Restricted (${selectedFighter?.role})`
+                            : canAfford
+                            ? `Buy for ${selectedFighter?.name.split(' ')[0]}`
+                            : 'Need Credits'}
+                        </button>
+                      </LongPressRule>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {marketSubtab === 'armor' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {availableArmor.length === 0 ? (
+                  <div className="col-span-full p-6 rounded-xl bg-[#131820] border border-[#252f3b] text-xs text-[#8c9baa] text-center">
+                    No armor stocked in{' '}
+                    {marketSource === 'house_list'
+                      ? `${playerHouse.shortName} List`
+                      : EQUIPMENT_SOURCE_LABELS[marketSource].label}
+                    .
+                  </div>
+                ) : (
+                  availableArmor.map((a) => {
+                    const equipped = selectedFighter?.armorId === a.id;
+                    const effCost = getEffectiveItemCost(
+                      campaign,
+                      activePlayer.id,
+                      a.cost,
+                      marketSource === 'black_market'
+                    );
+                    const canAfford = activePlayer.credits >= effCost;
+                    const reqTrade = getRequiredTradeScore(
+                      activePlayer.houseId,
+                      'armor',
+                      a.id,
+                      activeAlignment
+                    );
+                    const rareLocked = rareTradeScore < reqTrade;
+                    const locked = !marketSourceAccess.allowed || rareLocked;
+                    return (
+                      <LongPressRule
+                        key={a.id}
+                        as="div"
+                        reminder={getArmorReminder(a.id)}
+                        className={`p-3 rounded-xl bg-[#131820] border flex flex-col justify-between gap-2 ${
+                          locked ? 'border-[#3a2226] opacity-80' : 'border-[#252f3b]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-display font-bold text-xs text-white flex items-center gap-1">
+                              {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
+                              <span>{a.name}</span>
+                            </span>
+                            <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d]">
+                              {effCost} Cr
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{a.description}</p>
+                        </div>
+                        <button
+                          disabled={!selectedFighter || equipped || !canAfford || locked}
+                          onClick={() =>
+                            selectedFighter &&
+                            onUpdateCampaign(buyArmorForFighter(campaign, selectedFighter.id, a.id))
+                          }
+                          className="w-full min-h-[36px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors"
+                        >
+                          {equipped
+                            ? 'Equipped'
+                            : !marketSourceAccess.allowed
+                            ? 'House List Only'
+                            : rareLocked
+                            ? `Need Trade ${reqTrade}+`
+                            : canAfford
+                            ? 'Purchase & Equip'
+                            : 'Need Credits'}
+                        </button>
+                      </LongPressRule>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {marketSubtab === 'wargear' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {filteredWargear.length === 0 ? (
+                  <div className="col-span-full p-6 rounded-xl bg-[#131820] border border-[#252f3b] text-xs text-[#8c9baa] text-center">
+                    No wargear stocked in{' '}
+                    {marketSource === 'house_list'
+                      ? `${playerHouse.shortName} List`
+                      : EQUIPMENT_SOURCE_LABELS[marketSource].label}
+                    .
+                  </div>
+                ) : (
+                  filteredWargear.map((g) => {
+                    const owned = Boolean(selectedFighter?.wargear?.includes(g.id));
+                    const effCost = getEffectiveItemCost(
+                      campaign,
+                      activePlayer.id,
+                      g.cost,
+                      marketSource === 'black_market'
+                    );
+                    const canAfford = activePlayer.credits >= effCost;
+                    const reqTrade = getRequiredTradeScore(
+                      activePlayer.houseId,
+                      'wargear',
+                      g.id,
+                      activeAlignment
+                    );
+                    const rareLocked = rareTradeScore < reqTrade;
+                    const locked = !marketSourceAccess.allowed || rareLocked;
+                    return (
+                      <LongPressRule
+                        key={g.id}
+                        as="div"
+                        reminder={getWargearReminder(g.id)}
+                        className={`p-3 rounded-xl bg-[#131820] border flex flex-col justify-between gap-2 ${
+                          locked ? 'border-[#3a2226] opacity-80' : 'border-[#252f3b]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-baseline justify-between gap-1.5">
+                            <span className="font-display font-bold text-xs text-white flex items-center gap-1 truncate">
+                              {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
+                              <span className="truncate">{g.name}</span>
+                            </span>
+                            <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
+                              {effCost} Cr
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[#7dd3fc] mt-0.5">
+                            {marketSource === 'house_list' ? 'House List' : g.rarity} Wargear
+                          </div>
+                          <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{g.description}</p>
+                        </div>
+                        <button
+                          disabled={!selectedFighter || owned || !canAfford || locked}
+                          onClick={() =>
+                            selectedFighter &&
+                            onUpdateCampaign(buyWargearForFighter(campaign, selectedFighter.id, g.id))
+                          }
+                          className="w-full min-h-[36px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors"
+                        >
+                          {owned
+                            ? 'Equipped'
+                            : !marketSourceAccess.allowed
+                            ? 'House List Only'
+                            : rareLocked
+                            ? `Need Trade ${reqTrade}+`
+                            : canAfford
+                            ? `Buy for ${selectedFighter?.name.split(' ')[0]}`
+                            : 'Need Credits'}
+                        </button>
+                      </LongPressRule>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {marketSubtab === 'extras' && (
+              <div className="space-y-3">
+                <div>
+                  <div className="text-xs font-semibold text-[#fb923c] mb-1.5">
+                    Weapon Sights & Special Ammunition (Max 2 per fighter)
+                  </div>
+                  {filteredAttachments.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-[#131820] border border-[#252f3b] text-xs text-[#8c9baa] text-center">
+                      No sights or special ammo in{' '}
+                      {marketSource === 'house_list'
+                        ? `${playerHouse.shortName} List`
+                        : EQUIPMENT_SOURCE_LABELS[marketSource].label}
+                      .
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                      {filteredAttachments.map((att) => {
+                        const owned = Boolean(selectedFighter?.attachments?.includes(att.id));
+                        const maxed = (selectedFighter?.attachments?.length || 0) >= 2;
+                        const effCost = getEffectiveItemCost(
+                          campaign,
+                          activePlayer.id,
+                          att.cost,
+                          marketSource === 'black_market'
+                        );
+                        const canAfford = activePlayer.credits >= effCost;
+                        const reqTrade = getRequiredTradeScore(
+                          activePlayer.houseId,
+                          'attachment',
+                          att.id,
+                          activeAlignment
+                        );
+                        const rareLocked = rareTradeScore < reqTrade;
+                        const locked = !marketSourceAccess.allowed || rareLocked;
+                        return (
+                          <LongPressRule
+                            key={att.id}
+                            as="div"
+                            reminder={getAttachmentReminder(att.id)}
+                            className={`p-2.5 rounded-xl bg-[#131820] border flex flex-col justify-between gap-2 ${
+                              locked ? 'border-[#3a2226] opacity-80' : 'border-[#252f3b]'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-baseline justify-between gap-1">
+                                <span className="font-display font-bold text-xs text-white truncate flex items-center gap-1">
+                                  {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
+                                  <span className="truncate">{att.name}</span>
+                                </span>
+                                <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
+                                  {effCost} Cr
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-[#7dd3fc]">
+                                {att.shortTag} · {marketSource === 'house_list' ? 'House List' : att.rarity}
+                              </div>
+                              <p className="text-[10px] text-[#94a3b8] mt-1 leading-snug">{att.summary}</p>
+                            </div>
+                            <button
+                              disabled={!selectedFighter || owned || maxed || !canAfford || locked}
+                              onClick={() =>
+                                selectedFighter &&
+                                onUpdateCampaign(buyAttachmentForFighter(campaign, selectedFighter.id, att.id))
+                              }
+                              className="w-full min-h-[34px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors"
+                            >
+                              {owned
+                                ? 'Fitted'
+                                : maxed
+                                ? 'Max 2 Fitted'
+                                : !marketSourceAccess.allowed
+                                ? 'House List Only'
+                                : rareLocked
+                                ? `Trade ${reqTrade}+`
+                                : canAfford
+                                ? 'Fit Gear'
+                                : 'Need Cr'}
+                            </button>
+                          </LongPressRule>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold text-[#4ade80] mb-1.5">
+                    Exotic Beasts (3D Companion Miniatures · 1 per Fighter)
+                  </div>
+                  {filteredBeasts.length === 0 ? (
+                    <div className="p-4 rounded-xl bg-[#131820] border border-[#252f3b] text-xs text-[#8c9baa] text-center">
+                      No exotic beasts stocked in{' '}
+                      {marketSource === 'house_list'
+                        ? `${playerHouse.shortName} List`
+                        : EQUIPMENT_SOURCE_LABELS[marketSource].label}{' '}
+                      (check House List for your faction’s companion beast).
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {filteredBeasts.map((beast) => {
+                        const owned = selectedFighter?.exoticBeast === beast.id;
+                        const effCost = getEffectiveItemCost(
+                          campaign,
+                          activePlayer.id,
+                          beast.cost,
+                          marketSource === 'black_market'
+                        );
+                        const canAfford = activePlayer.credits >= effCost;
+                        const locked = !marketSourceAccess.allowed;
+                        return (
+                          <LongPressRule
+                            key={beast.id}
+                            as="div"
+                            reminder={getBeastReminder(beast.id)}
+                            className={`p-3 rounded-xl bg-[#131820] border flex flex-col justify-between gap-2 ${
+                              locked ? 'border-[#3a2226] opacity-80' : 'border-[#252f3b]'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-baseline justify-between gap-1.5">
+                                <span className="font-display font-bold text-xs text-white truncate">
+                                  {beast.name}
+                                </span>
+                                <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
+                                  {effCost} Cr
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-[#4ade80] mt-0.5">
+                                {beast.houses.length > 0
+                                  ? `${beast.houses.map((hid) => HOUSES[hid].shortName).join(' / ')} Companion`
+                                  : 'Universal Companion'}
+                              </div>
+                              <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{beast.summary}</p>
+                            </div>
+                            <button
+                              disabled={!selectedFighter || owned || !canAfford || locked}
+                              onClick={() =>
+                                selectedFighter &&
+                                onUpdateCampaign(buyExoticBeastForFighter(campaign, selectedFighter.id, beast.id))
+                              }
+                              className="w-full min-h-[36px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors"
+                            >
+                              {owned
+                                ? 'Bonded'
+                                : locked
+                                ? 'House List Only'
+                                : canAfford
+                                ? `Bond to ${selectedFighter?.name.split(' ')[0]}`
+                                : 'Need Credits'}
+                            </button>
+                          </LongPressRule>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {marketSubtab === 'bionics' && (
+              <div className="space-y-2">
+                <div className="text-xs text-[#94a3b8]">
+                  Installing a Bionic or Cyberteknika implant grants permanent combat upgrades and{' '}
+                  <span className="text-[#67e8f9] font-semibold">automatically cures a Lasting Injury</span>
+                  {selectedFighter && selectedFighter.injuries.length > 0
+                    ? ` (${selectedFighter.name} currently has: ${selectedFighter.injuries.map((i) => i.name).join(', ')})`
+                    : ''}.
+                </div>
+                {filteredBionics.length === 0 ? (
+                  <div className="p-5 rounded-xl bg-[#131820] border border-[#252f3b] text-xs text-[#8c9baa] text-center">
+                    {marketSource === 'house_list'
+                      ? 'Universal Bionics are stocked in the Trading Post (Van Saar Cyberteknika is on Van Saar’s House List).'
+                      : `No bionics stocked in ${EQUIPMENT_SOURCE_LABELS[marketSource].label}.`}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {filteredBionics.map((b) => {
+                      const owned = Boolean(selectedFighter?.bionics?.includes(b.id));
+                      const effCost = getEffectiveItemCost(
+                        campaign,
+                        activePlayer.id,
+                        b.cost,
+                        marketSource === 'black_market'
+                      );
+                      const canAfford = activePlayer.credits >= effCost;
+                      const reqTrade = getRequiredTradeScore(
+                        activePlayer.houseId,
+                        'bionic',
+                        b.id,
+                        activeAlignment
+                      );
+                      const rareLocked = rareTradeScore < reqTrade;
+                      const locked = !marketSourceAccess.allowed || rareLocked;
+                      return (
+                        <LongPressRule
+                          key={b.id}
+                          as="div"
+                          reminder={getBionicReminder(b.id)}
+                          className={`p-3 rounded-xl bg-[#131820] border flex flex-col justify-between gap-2 ${
+                            locked ? 'border-[#3a2226] opacity-80' : 'border-[#252f3b]'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-baseline justify-between gap-1.5">
+                              <span className="font-display font-bold text-xs text-white truncate flex items-center gap-1">
+                                {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
+                                <span className="truncate">{b.name}</span>
+                              </span>
+                              <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
+                                {effCost} Cr
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#22d3ee] mt-0.5">
+                              {b.houseExclusive ? 'Van Saar Cyberteknika' : 'Trading Post Bionic'} · {b.shortTag}
+                            </div>
+                            <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{b.summary}</p>
+                          </div>
+                          <button
+                            disabled={!selectedFighter || owned || !canAfford || locked}
+                            onClick={() =>
+                              selectedFighter &&
+                              onUpdateCampaign(installBionicForFighter(campaign, selectedFighter.id, b.id))
+                            }
+                            className="w-full min-h-[36px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors"
+                          >
+                            {owned
+                              ? 'Installed'
+                              : !marketSourceAccess.allowed
+                              ? 'House List Only'
+                              : rareLocked
+                              ? `Need Trade ${reqTrade}+`
+                              : canAfford
+                              ? `Install on ${selectedFighter?.name.split(' ')[0]}`
+                              : 'Need Credits'}
+                          </button>
+                        </LongPressRule>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {marketSubtab === 'camp' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {HANGERS_ON_LIST.map((h) => {
+                  const alreadyHired = h.kind === 'Hanger-On' && campHangersOn.includes(h.id);
+                  const rosterFull = h.kind === 'Hired Gun' && activePlayer.roster.length >= 10;
+                  const canAfford = activePlayer.credits >= h.cost;
+                  return (
+                    <LongPressRule
+                      key={h.id}
+                      as="div"
+                      reminder={getHangerOnReminder(h.id)}
+                      className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col justify-between gap-2.5"
+                    >
+                      <div>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-display font-bold text-sm text-white">{h.name}</span>
+                          <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
+                            {h.cost} Cr
+                          </span>
+                        </div>
+                        <div className="text-[10px] font-semibold text-[#4ade80] mt-0.5">
+                          {h.kind}
+                        </div>
+                        <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{h.summary}</p>
+                      </div>
+                      <button
+                        disabled={alreadyHired || rosterFull || !canAfford}
+                        onClick={() => onUpdateCampaign(hireHangerOnOrMerc(campaign, h.id))}
+                        className="w-full min-h-[38px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-xs font-semibold transition-colors"
+                      >
+                        {alreadyHired
+                          ? 'In Gang Camp'
+                          : rosterFull
+                          ? 'Roster Full (10/10)'
+                          : canAfford
+                          ? `Hire ${h.name}`
+                          : 'Need Credits'}
+                      </button>
+                    </LongPressRule>
+                  );
+                })}
+              </div>
+            )}
+
+            {marketSubtab === 'recruit' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {(['Juve', 'Prospect', 'Ganger', 'Specialist', 'Champion', 'Brute'] as FighterRole[]).map(
+                  (role) => {
+                    const base = playerHouse.baseStats[role];
+                    const starterWep = getStarterWeaponForRole(activePlayer.houseId, role);
+                    const cost = Math.max(
+                      15,
+                      playerHouse.roleCosts[role] +
+                        (WEAPON_CATALOG[starterWep]?.cost ?? 15) -
+                        (role === 'Juve' ? juveDiscount : 0)
+                    );
+                    const bruteCount = activePlayer.roster.filter((f) => f.role === 'Brute').length;
+                    const maxBrutes = Math.max(1, Math.floor((activePlayer.reputation + 4) / 5));
+                    const bruteCapped = role === 'Brute' && bruteCount >= maxBrutes;
+                    const rosterFull = activePlayer.roster.length >= 10;
+                    const canRecruit = activePlayer.credits >= cost && !rosterFull && !bruteCapped;
+                    const roleInfo = ROLE_RESTRICTIONS[role];
+
+                    return (
+                      <div
+                        key={role}
+                        className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col justify-between gap-2.5"
+                      >
+                        <div>
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-display font-bold text-sm text-white">
+                              {playerHouse.roleTitles[role]}
+                            </span>
+                            <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
+                              {cost} Cr
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[#e89b2d] font-medium">
+                            {role} · {roleInfo.category}
+                            {role === 'Brute' ? ` (${bruteCount}/${maxBrutes} @ Rep ${activePlayer.reputation})` : ''}
+                          </div>
+                          <div className="text-[11px] text-[#8c9baa] mt-0.5">
+                            Starts with {WEAPON_CATALOG[starterWep]?.name}
+                          </div>
+                          <div className="font-mono-tabular text-[11px] text-[#cbd5e1] mt-1">
+                            M{base.m * 2}" · WS{base.ws}+ · BS{base.bs}+ · S{base.s} · T{base.t} · W{base.w}
+                          </div>
+                          <p className="text-[10px] text-[#7c8c9e] mt-1 leading-snug">
+                            {roleInfo.summary}
+                          </p>
+                        </div>
+                        <button
+                          disabled={!canRecruit}
+                          onClick={() => onUpdateCampaign(recruitNewFighter(campaign, role))}
+                          className="w-full min-h-[38px] rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-35 text-[#0e1114] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>
+                            {rosterFull
+                              ? 'Roster Full (10/10)'
+                              : bruteCapped
+                              ? `Brute Cap (${bruteCount}/${maxBrutes})`
+                              : activePlayer.credits < cost
+                              ? 'Insufficient Credits'
+                              : `Recruit ${role}`}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  }
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: DOMINION STANDINGS & ALL 12 HOUSES CODEX */}
+        {activeTab === 'houses' && (
+          <div className="space-y-4">
+            {/* Active Campaign Standings */}
+            <div className="rounded-2xl bg-[#131820] border border-[#252f3b] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[#232c36] flex items-center justify-between">
+                <h2 className="font-display text-sm font-bold text-white">
+                  Dominion Campaign Standings {hotSeat ? '(Hot-Seat)' : ''}
+                </h2>
+                <button
+                  onClick={onStartNewCampaign}
+                  className="text-xs font-medium text-[#e89b2d] hover:underline"
+                >
+                  Start New Campaign
+                </button>
+              </div>
+              <div className="divide-y divide-[#1f2833]">
+                {[
+                  ...players.map((p, idx) => ({
+                    id: p.id,
+                    name: p.name,
+                    tag: hotSeat ? `P${idx + 1}` : 'You',
+                    houseId: p.houseId,
+                    turf: campaign.territories.filter((t) => t.ownerId === p.id).length,
+                    rep: p.reputation,
+                    rating: computeGangRating(p.roster),
+                    record: `${p.battlesWon}W-${p.battlesFought - p.battlesWon}L`,
+                  })),
+                  ...campaign.rivals.map((r) => ({
+                    id: r.id,
+                    name: r.name,
+                    tag: 'AI',
+                    houseId: r.houseId,
+                    turf: campaign.territories.filter((t) => t.ownerId === r.id).length,
+                    rep: r.reputation,
+                    rating: r.rating,
+                    record: `${r.wins}W-${r.losses}L`,
+                  })),
+                ]
+                  .sort((a, b) => b.turf - a.turf || b.rep - a.rep)
+                  .map((row, idx) => (
+                    <div
+                      key={row.id}
+                      className="px-4 py-2 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="font-mono-tabular text-xs text-[#7c8c9e] w-4">
+                          0{idx + 1}
+                        </span>
+                        <HouseCrest houseId={row.houseId} size={24} className="shrink-0" />
+                        <div className="min-w-0 flex items-baseline gap-2">
+                          <span className="text-xs sm:text-sm font-semibold text-white truncate">
+                            {row.name} ({row.tag})
+                          </span>
+                          <span className="hidden sm:inline text-[11px] text-[#8c9baa] truncate">
+                            {HOUSES[row.houseId].name} · {row.record}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 font-mono-tabular text-xs shrink-0">
+                        <span className="font-bold text-white">{row.turf} Turf</span>
+                        <span className="text-[#8c9baa]">
+                          Rep {row.rep} · Rtg {row.rating}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            {/* All 12 Necromunda Houses & Factions Codex */}
+            <div>
+              <h3 className="font-display text-sm font-bold text-white mb-2">
+                Houses & Factions of Hive Primus (All 12)
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {HOUSE_LIST.map((h) => (
+                  <LongPressRule
+                    key={h.id}
+                    as="div"
+                    reminder={getHouseRuleReminder(h.id)}
+                    className="p-2.5 rounded-xl bg-[#131820] border border-[#252f3b] space-y-1.5 cursor-help"
+                  >
+                    <div className="flex items-center gap-2">
+                      <HouseCrest houseId={h.id} size={26} className="shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-display font-bold text-xs text-white truncate">
+                          {h.name}
+                        </div>
+                        <div className="text-[10px] text-[#8c9baa] truncate">
+                          {h.category} · {h.houseRuleName}
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-[#94a3b8] leading-snug line-clamp-2">
+                      {h.summary}
+                    </p>
+                    <div className="text-[10px] font-mono-tabular text-[#cbd5e1] pt-1 border-t border-[#1e2630]">
+                      Ldr: M{h.baseStats.Leader.m * 2}" WS{h.baseStats.Leader.ws}+ BS{h.baseStats.Leader.bs}+ T{h.baseStats.Leader.t} Sv{h.baseStats.Leader.sv}+
+                    </div>
+                  </LongPressRule>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (hidden on md+ desktop) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0e1114]/96 border-t border-[#232c36] pb-safe">
+        <div className="grid grid-cols-4 h-15">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-1 transition-colors ${
+                  active ? 'text-[#e89b2d]' : 'text-[#8c9baa]'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] font-medium whitespace-nowrap">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {showRulesModal && (
+        <RulesReferenceModal
+          initialTab="roster"
+          onClose={() => setShowRulesModal(false)}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,2086 @@
+import * as THREE from 'three';
+import { ArenaBlueprint, ArenaTile } from '../types/game';
+import { ProceduralTextureSet } from './textures';
+
+export const TILE_SIZE = 2.0;
+export const ELEVATION_STEP = 1.65;
+export const MOVE_GRID_STEP = 0.25;
+
+export function snapQuarterCoord(v: number): number {
+  return Math.round(v * 4) / 4;
+}
+
+export function tileToWorld(
+  x: number,
+  z: number,
+  elevation: number,
+  arena: ArenaBlueprint,
+  out = new THREE.Vector3()
+): THREE.Vector3 {
+  const halfW = (arena.width - 1) * TILE_SIZE * 0.5;
+  const halfD = (arena.depth - 1) * TILE_SIZE * 0.5;
+  return out.set(x * TILE_SIZE - halfW, elevation * ELEVATION_STEP, z * TILE_SIZE - halfD);
+}
+
+export function worldToTileCoord(
+  worldX: number,
+  worldZ: number,
+  arena: ArenaBlueprint
+): { x: number; z: number } {
+  const halfW = (arena.width - 1) * TILE_SIZE * 0.5;
+  const halfD = (arena.depth - 1) * TILE_SIZE * 0.5;
+  return {
+    x: (worldX + halfW) / TILE_SIZE,
+    z: (worldZ + halfD) / TILE_SIZE,
+  };
+}
+
+export interface SteamPuff {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  phase: number;
+  speed: number;
+}
+
+export interface DoorRig {
+  slab: THREE.Group;
+  lampMat: THREE.MeshStandardMaterial;
+  closedY: number;
+  openY: number;
+  targetClosed: boolean;
+}
+
+export interface GeneratorRig {
+  group: THREE.Group;
+  coreMat: THREE.MeshStandardMaterial;
+  ringMesh: THREE.Mesh;
+}
+
+export interface TerrainBuildResult {
+  terrainGroup: THREE.Group;
+  tileProxies: THREE.Mesh[];
+  inspectProxies: THREE.Mesh[];
+  highlightMeshes: Map<string, THREE.Mesh>;
+  sumpMeshes: THREE.Mesh[];
+  objectiveBeacons: THREE.Mesh[];
+  objectiveMeshes: Map<string, THREE.Object3D>;
+  doorMeshes: Map<string, DoorRig>;
+  barrelMeshes: Map<string, THREE.Object3D>;
+  fragileTileMeshes: Map<string, THREE.Object3D>;
+  generatorRig?: GeneratorRig;
+  spinningFans: THREE.Object3D[];
+  steamPuffs: SteamPuff[];
+  beaconLights: THREE.Mesh[];
+  dispose: () => void;
+}
+
+export function buildArenaTerrain(
+  arena: ArenaBlueprint,
+  textures: ProceduralTextureSet
+): TerrainBuildResult {
+  const terrainGroup = new THREE.Group();
+  const tileProxies: THREE.Mesh[] = [];
+  const inspectProxies: THREE.Mesh[] = [];
+  const highlightMeshes = new Map<string, THREE.Mesh>();
+  const sumpMeshes: THREE.Mesh[] = [];
+  const objectiveBeacons: THREE.Mesh[] = [];
+  const objectiveMeshes = new Map<string, THREE.Object3D>();
+  const doorMeshes = new Map<string, DoorRig>();
+  const barrelMeshes = new Map<string, THREE.Object3D>();
+  const fragileTileMeshes = new Map<string, THREE.Object3D>();
+  let generatorRig: GeneratorRig | undefined;
+  const spinningFans: THREE.Object3D[] = [];
+  const steamPuffs: SteamPuff[] = [];
+  const beaconLights: THREE.Mesh[] = [];
+  const disposables: (THREE.BufferGeometry | THREE.Material)[] = [];
+
+  const track = <T extends THREE.BufferGeometry | THREE.Material>(item: T): T => {
+    disposables.push(item);
+    return item;
+  };
+
+  // --- SHARED PBR MATERIALS (PROCEDURAL ALBEDO + BUMP MAPS) ---
+  const floorMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.floorAlbedo,
+      bumpMap: textures.floorBump,
+      bumpScale: 0.045,
+      roughness: 0.78,
+      metalness: 0.36,
+    })
+  );
+  const gantryMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.gantryAlbedo,
+      bumpMap: textures.gantryBump,
+      bumpScale: 0.04,
+      roughness: 0.54,
+      metalness: 0.68,
+    })
+  );
+  const bulkheadMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.bulkheadAlbedo,
+      bumpMap: textures.bulkheadBump,
+      bumpScale: 0.05,
+      roughness: 0.72,
+      metalness: 0.44,
+    })
+  );
+  const steelMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x45505e,
+      map: textures.metalAlbedo,
+      bumpMap: textures.metalBump,
+      bumpScale: 0.028,
+      roughness: 0.46,
+      metalness: 0.78,
+    })
+  );
+  const darkIronMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x262e38,
+      map: textures.metalAlbedo,
+      bumpMap: textures.metalBump,
+      bumpScale: 0.032,
+      roughness: 0.62,
+      metalness: 0.65,
+    })
+  );
+  const rustMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.pipeAlbedo,
+      bumpMap: textures.pipeBump,
+      bumpScale: 0.04,
+      color: 0x9c6240,
+      roughness: 0.84,
+      metalness: 0.34,
+    })
+  );
+  const copperMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x9c5e3a,
+      map: textures.metalAlbedo,
+      bumpMap: textures.metalBump,
+      bumpScale: 0.025,
+      roughness: 0.48,
+      metalness: 0.76,
+    })
+  );
+  const hazardMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.hazardAlbedo,
+      bumpMap: textures.hazardBump,
+      bumpScale: 0.03,
+      roughness: 0.64,
+      metalness: 0.25,
+    })
+  );
+  const signMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.signageAlbedo,
+      roughness: 0.68,
+      metalness: 0.25,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const crateMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x52614c,
+      map: textures.crateAlbedo,
+      bumpMap: textures.crateBump,
+      bumpScale: 0.045,
+      roughness: 0.74,
+      metalness: 0.22,
+    })
+  );
+  const drumMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x963a2a,
+      map: textures.metalAlbedo,
+      bumpMap: textures.metalBump,
+      bumpScale: 0.03,
+      roughness: 0.6,
+      metalness: 0.45,
+    })
+  );
+  const fuelRedMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      map: textures.metalAlbedo,
+      bumpMap: textures.metalBump,
+      bumpScale: 0.03,
+      emissive: 0x450a0a,
+      emissiveIntensity: 0.45,
+      roughness: 0.42,
+      metalness: 0.52,
+    })
+  );
+  const containerMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.bulkheadAlbedo,
+      bumpMap: textures.bulkheadBump,
+      bumpScale: 0.048,
+      color: 0x6a5342,
+      roughness: 0.74,
+      metalness: 0.42,
+    })
+  );
+  const tarpMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x6b6550,
+      map: textures.fabricAlbedo,
+      bumpMap: textures.fabricBump,
+      bumpScale: 0.055,
+      roughness: 0.92,
+      metalness: 0.04,
+    })
+  );
+  const sandbagMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x857860,
+      map: textures.fabricAlbedo,
+      bumpMap: textures.fabricBump,
+      bumpScale: 0.06,
+      roughness: 0.94,
+      metalness: 0.02,
+    })
+  );
+  const gaugeDialMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xe6dec8,
+      emissive: 0x6b6248,
+      emissiveIntensity: 0.35,
+      roughness: 0.3,
+      metalness: 0.15,
+    })
+  );
+  const sumpMat = track(
+    new THREE.MeshStandardMaterial({
+      map: textures.sumpAlbedo,
+      color: arena.sumpColor,
+      emissive: arena.sumpColor,
+      emissiveIntensity: 0.65,
+      roughness: 0.2,
+      metalness: 0.12,
+    })
+  );
+  const amberLampMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffb347,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.6,
+      roughness: 0.2,
+    })
+  );
+  const redLampMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xf87171,
+      emissive: 0xef4444,
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
+    })
+  );
+  const greenLedMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x4ade80,
+      emissive: 0x22c55e,
+      emissiveIntensity: 1.7,
+      roughness: 0.2,
+    })
+  );
+  const steamMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x8fa3b0,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+    })
+  );
+
+  // --- 1. DEEP UNDERHIVE CHASM, SUB-DECK SUMP RIVER & EXTENDED APRON ---
+  const boardW = arena.width * TILE_SIZE;
+  const boardD = arena.depth * TILE_SIZE;
+
+  const abyssPlane = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(160, 160)),
+    track(
+      new THREE.MeshStandardMaterial({
+        color: 0x090c10,
+        roughness: 0.94,
+        metalness: 0.18,
+      })
+    )
+  );
+  abyssPlane.rotation.x = -Math.PI / 2;
+  abyssPlane.position.y = -2.2;
+  abyssPlane.receiveShadow = true;
+  terrainGroup.add(abyssPlane);
+
+  // Glowing toxic sump drainage channels flanking the arena below deck level
+  const canalGeo = track(new THREE.PlaneGeometry(120, 6.5));
+  [-boardD * 0.5 - 4.4, boardD * 0.5 + 4.4].forEach((cz) => {
+    const canal = new THREE.Mesh(canalGeo, sumpMat);
+    canal.rotation.x = -Math.PI / 2;
+    canal.position.set(0, -1.65, cz);
+    terrainGroup.add(canal);
+  });
+
+  // Heavy cantilevered deck foundation & massive support piers descending into the sump
+  const deckSlab = new THREE.Mesh(
+    track(new THREE.BoxGeometry(boardW + 2.4, 0.52, boardD + 2.4)),
+    darkIronMat
+  );
+  deckSlab.position.y = -0.34;
+  deckSlab.receiveShadow = true;
+  terrainGroup.add(deckSlab);
+
+  // Non-overlapping deck perimeter hazard trims (Z-bars fit cleanly between X-bars to prevent corner z-fighting)
+  const hazardTrimGeoX = track(new THREE.BoxGeometry(boardW + 2.56, 0.22, 0.16));
+  const hazardTrimGeoZ = track(new THREE.BoxGeometry(0.16, 0.22, boardD + 2.24));
+  [-boardD * 0.5 - 1.2, boardD * 0.5 + 1.2].forEach((zPos) => {
+    const trim = new THREE.Mesh(hazardTrimGeoX, hazardMat);
+    trim.position.set(0, -0.18, zPos);
+    terrainGroup.add(trim);
+  });
+  [-boardW * 0.5 - 1.2, boardW * 0.5 + 1.2].forEach((xPos) => {
+    const trim = new THREE.Mesh(hazardTrimGeoZ, hazardMat);
+    trim.position.set(xPos, -0.18, 0);
+    terrainGroup.add(trim);
+  });
+
+  // Under-deck structural piers descending into the chasm
+  const pierGeo = track(new THREE.BoxGeometry(1.4, 3.0, 1.4));
+  for (let px = -boardW * 0.45; px <= boardW * 0.45; px += boardW * 0.45) {
+    for (let pz = -boardD * 0.45; pz <= boardD * 0.45; pz += boardD * 0.45) {
+      const pier = new THREE.Mesh(pierGeo, steelMat);
+      pier.position.set(px, -1.9, pz);
+      terrainGroup.add(pier);
+    }
+  }
+
+  // --- 2. SURROUNDING UNDERHIVE MEGASTRUCTURE (PERIMETER SILOS, BUTTRESSES, OVERHEAD PIPES, CRANE) ---
+  // Helper: build a composite industrial promethium silo / boiler tower
+  const buildSiloCluster = (cx: number, cz: number, height: number, hasFlameVent: boolean) => {
+    const g = new THREE.Group();
+    const tank = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(1.75, 1.85, height, 52)),
+      rustMat
+    );
+    tank.position.y = height * 0.5 - 1.2;
+    g.add(tank);
+
+    // Flanged steel rib bands + bolted seam collars
+    for (let y = 0.2; y < height - 1.5; y += 2.0) {
+      const band = new THREE.Mesh(
+        track(new THREE.TorusGeometry(1.86, 0.11, 20, 52)),
+        darkIronMat
+      );
+      band.rotation.x = Math.PI / 2;
+      band.position.y = y;
+      g.add(band);
+    }
+
+    // Smooth high-poly domed pressure cap + crown ring
+    const dome = new THREE.Mesh(
+      track(new THREE.SphereGeometry(1.74, 48, 24, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+      steelMat
+    );
+    dome.position.y = height - 1.2;
+    g.add(dome);
+
+    const stack = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.45, 0.58, 3.2, 36)),
+      darkIronMat
+    );
+    stack.position.set(0.65, height + 0.4, -0.35);
+    g.add(stack);
+
+    const stackCowl = new THREE.Mesh(
+      track(new THREE.TorusGeometry(0.48, 0.075, 16, 36)),
+      copperMat
+    );
+    stackCowl.rotation.x = Math.PI / 2;
+    stackCowl.position.set(0.65, height + 1.98, -0.35);
+    g.add(stackCowl);
+
+    // Glowing furnace viewport or warning beacon with protective cage
+    const beacon = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.24, 0.24, 0.36, 32)),
+      hasFlameVent ? amberLampMat : redLampMat
+    );
+    beacon.position.set(0, height + 0.65, 0);
+    g.add(beacon);
+    beaconLights.push(beacon);
+
+    // Side pipe manifold + clamping flanges
+    const sidePipe = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.24, 0.24, height * 0.85, 32)),
+      copperMat
+    );
+    sidePipe.position.set(-1.95, height * 0.38, 0.3);
+    g.add(sidePipe);
+
+    for (let fy = 0.8; fy < height * 0.78; fy += 2.4) {
+      const clamp = new THREE.Mesh(
+        track(new THREE.TorusGeometry(0.27, 0.045, 16, 28)),
+        darkIronMat
+      );
+      clamp.rotation.x = Math.PI / 2;
+      clamp.position.set(-1.95, fy, 0.3);
+      g.add(clamp);
+    }
+
+    g.position.set(cx, 0, cz);
+    terrainGroup.add(g);
+
+    // Rising smooth steam puffs from chimney
+    const puffGeo = track(new THREE.SphereGeometry(0.65, 22, 16));
+    for (let s = 0; s < 3; s++) {
+      const puff = new THREE.Mesh(puffGeo, steamMat);
+      puff.position.set(cx + 0.65, height + 2.2 + s * 1.4, cz - 0.35);
+      terrainGroup.add(puff);
+      steamPuffs.push({
+        mesh: puff,
+        baseX: cx + 0.65,
+        baseY: height + 1.8,
+        baseZ: cz - 0.35,
+        phase: s * 0.33 + Math.random() * 0.2,
+        speed: 0.26 + Math.random() * 0.1,
+      });
+    }
+  };
+
+  // Place towering silos & refinery tanks around outer perimeter (never blocking board taps)
+  buildSiloCluster(-boardW * 0.5 - 4.8, -boardD * 0.5 - 3.5, 11.5, true);
+  buildSiloCluster(boardW * 0.5 + 4.8, -boardD * 0.5 - 3.8, 13.0, false);
+  buildSiloCluster(-boardW * 0.5 - 5.2, boardD * 0.5 + 3.2, 9.5, false);
+  buildSiloCluster(boardW * 0.5 + 5.0, boardD * 0.5 + 3.5, 10.5, true);
+
+  // Far-North Underhive Overhead Gantry Crane & Massive Conduit Archway (frames the scene cinematically!)
+  const northZ = -boardD * 0.5 - 2.6;
+  const craneTowerGeo = track(new THREE.BoxGeometry(1.3, 12.5, 1.3));
+  const craneBraceGeo = track(new THREE.BoxGeometry(0.14, 2.35, 0.14));
+  const craneCollarGeo = track(new THREE.BoxGeometry(1.52, 0.26, 1.52));
+  [-boardW * 0.46, boardW * 0.46].forEach((tx) => {
+    const leg = new THREE.Mesh(craneTowerGeo, steelMat);
+    leg.position.set(tx, 5.2, northZ);
+    terrainGroup.add(leg);
+
+    const footing = new THREE.Mesh(track(new THREE.BoxGeometry(2.2, 0.8, 2.2)), hazardMat);
+    footing.position.set(tx, -0.1, northZ);
+    terrainGroup.add(footing);
+
+    // Reinforced bolted horizontal collars & diagonal truss X-bracing on tower faces
+    for (let cy = 1.6; cy <= 9.2; cy += 2.5) {
+      const collar = new THREE.Mesh(craneCollarGeo, darkIronMat);
+      collar.position.set(tx, cy, northZ);
+      terrainGroup.add(collar);
+
+      const xBraceA = new THREE.Mesh(craneBraceGeo, darkIronMat);
+      xBraceA.position.set(tx, cy + 1.25, northZ + 0.69);
+      xBraceA.rotation.z = 0.52;
+      const xBraceB = new THREE.Mesh(craneBraceGeo, darkIronMat);
+      xBraceB.position.set(tx, cy + 1.25, northZ + 0.69);
+      xBraceB.rotation.z = -0.52;
+      terrainGroup.add(xBraceA, xBraceB);
+    }
+
+    // Sector sign bolted to crane tower
+    const sign = new THREE.Mesh(track(new THREE.PlaneGeometry(1.8, 0.9)), signMat);
+    sign.position.set(tx, 3.2, northZ + 0.72);
+    terrainGroup.add(sign);
+  });
+
+  // Overhead horizontal yellow-and-black crane bridge girder + top catwalk rail & floodlights
+  const craneSpan = new THREE.Mesh(
+    track(new THREE.BoxGeometry(boardW + 2.4, 1.05, 1.1)),
+    hazardMat
+  );
+  craneSpan.position.set(0, 10.6, northZ);
+  terrainGroup.add(craneSpan);
+
+  const craneCatwalkRail = new THREE.Mesh(
+    track(new THREE.BoxGeometry(boardW + 2.0, 0.08, 0.08)),
+    steelMat
+  );
+  craneCatwalkRail.position.set(0, 11.65, northZ + 0.52);
+  terrainGroup.add(craneCatwalkRail);
+
+  const craneRailPostGeo = track(new THREE.BoxGeometry(0.08, 0.55, 0.08));
+  const floodHousingGeo = track(new THREE.BoxGeometry(0.54, 0.34, 0.36));
+  const floodLensGeo = track(new THREE.BoxGeometry(0.42, 0.22, 0.06));
+  for (let fx = -boardW * 0.4; fx <= boardW * 0.4; fx += boardW * 0.2) {
+    const post = new THREE.Mesh(craneRailPostGeo, darkIronMat);
+    post.position.set(fx, 11.38, northZ + 0.52);
+    terrainGroup.add(post);
+
+    if (Math.abs(fx) > 0.5) {
+      const fBox = new THREE.Mesh(floodHousingGeo, darkIronMat);
+      fBox.position.set(fx, 10.12, northZ + 0.68);
+      fBox.rotation.x = 0.35;
+      const fLens = new THREE.Mesh(floodLensGeo, amberLampMat);
+      fLens.position.set(fx, 10.06, northZ + 0.85);
+      fLens.rotation.x = 0.35;
+      terrainGroup.add(fBox, fLens);
+      beaconLights.push(fLens);
+    }
+  }
+
+  // Suspended hoist trolley + pulley block + twin hanging cables + strapped cargo
+  const trolley = new THREE.Mesh(track(new THREE.BoxGeometry(2.2, 0.75, 1.45)), darkIronMat);
+  trolley.position.set(-2.5, 9.8, northZ);
+  terrainGroup.add(trolley);
+
+  const cableGeo = track(new THREE.CylinderGeometry(0.042, 0.042, 4.3, 14));
+  [-0.22, 0.22].forEach((cx) => {
+    const cable = new THREE.Mesh(cableGeo, steelMat);
+    cable.position.set(-2.5 + cx, 7.35, northZ);
+    terrainGroup.add(cable);
+  });
+
+  const pulleyBlock = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.36, 0.36)), hazardMat);
+  pulleyBlock.position.set(-2.5, 5.55, northZ);
+  const pulleyWheel = new THREE.Mesh(track(new THREE.CylinderGeometry(0.16, 0.16, 0.18, 22)), copperMat);
+  pulleyWheel.rotation.x = Math.PI / 2;
+  pulleyWheel.position.set(-2.5, 5.55, northZ);
+  terrainGroup.add(pulleyBlock, pulleyWheel);
+
+  const hoistCargo = new THREE.Mesh(track(new THREE.BoxGeometry(1.6, 1.1, 1.2)), crateMat);
+  hoistCargo.position.set(-2.5, 4.75, northZ);
+  const cargoStrap = new THREE.Mesh(track(new THREE.BoxGeometry(1.66, 0.14, 1.26)), darkIronMat);
+  cargoStrap.position.set(-2.5, 4.75, northZ);
+  terrainGroup.add(hoistCargo, cargoStrap);
+
+  // Overhead curved heavy pipe conduits using high-poly TubeGeometry along East & West flanks
+  [-1, 1].forEach((side) => {
+    const xFlank = side * (boardW * 0.5 + 2.8);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(xFlank, -0.5, -boardD * 0.45),
+      new THREE.Vector3(xFlank, 4.8, -boardD * 0.28),
+      new THREE.Vector3(xFlank, 5.2, boardD * 0.25),
+      new THREE.Vector3(xFlank, -0.5, boardD * 0.45),
+    ]);
+    const bigPipe = new THREE.Mesh(
+      track(new THREE.TubeGeometry(curve, 84, 0.48, 36, false)),
+      rustMat
+    );
+    terrainGroup.add(bigPipe);
+
+    // Parallel thin high-pressure copper conduit
+    const curve2 = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(xFlank + side * 0.7, -0.5, -boardD * 0.42),
+      new THREE.Vector3(xFlank + side * 0.7, 3.9, -boardD * 0.22),
+      new THREE.Vector3(xFlank + side * 0.7, 4.1, boardD * 0.22),
+      new THREE.Vector3(xFlank + side * 0.7, -0.5, boardD * 0.42),
+    ]);
+    const smallPipe = new THREE.Mesh(
+      track(new THREE.TubeGeometry(curve2, 72, 0.2, 28, false)),
+      copperMat
+    );
+    terrainGroup.add(smallPipe);
+
+    // Ultra-detailed Industrial Vent Fan housing embedded on flank wall
+    const fanHousing = new THREE.Group();
+    const frame = new THREE.Mesh(
+      track(new THREE.TorusGeometry(1.35, 0.22, 24, 52)),
+      darkIronMat
+    );
+    const fanHub = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.28, 0.34, 0.32, 32)),
+      copperMat
+    );
+    fanHub.rotation.x = Math.PI / 2;
+    fanHousing.add(frame, fanHub);
+
+    const bladesPivot = new THREE.Group();
+    const bladeGeo = track(new THREE.BoxGeometry(2.26, 0.3, 0.08));
+    for (let b = 0; b < 4; b++) {
+      const blade = new THREE.Mesh(bladeGeo, steelMat);
+      blade.rotation.z = (b * Math.PI) / 4;
+      blade.rotation.y = 0.22;
+      bladesPivot.add(blade);
+    }
+    fanHousing.add(bladesPivot);
+    spinningFans.push(bladesPivot);
+
+    fanHousing.rotation.y = side * (Math.PI / 2);
+    fanHousing.position.set(xFlank + side * 0.3, 1.9, 0);
+    terrainGroup.add(fanHousing);
+  });
+
+  // Perimeter glowing sodium work-light bollards along board edges
+  const bollardPoleGeo = track(new THREE.CylinderGeometry(0.08, 0.12, 2.4, 24));
+  const bollardLampGeo = track(new THREE.BoxGeometry(0.32, 0.18, 0.22));
+  [
+    [-boardW * 0.5 - 0.85, -boardD * 0.25],
+    [-boardW * 0.5 - 0.85, boardD * 0.25],
+    [boardW * 0.5 + 0.85, -boardD * 0.25],
+    [boardW * 0.5 + 0.85, boardD * 0.25],
+    [-boardW * 0.25, -boardD * 0.5 - 0.85],
+    [boardW * 0.25, -boardD * 0.5 - 0.85],
+  ].forEach(([bx, bz]) => {
+    const pole = new THREE.Mesh(bollardPoleGeo, darkIronMat);
+    pole.position.set(bx, 1.1, bz);
+    terrainGroup.add(pole);
+
+    const lamp = new THREE.Mesh(bollardLampGeo, amberLampMat);
+    lamp.position.set(bx, 2.32, bz);
+    terrainGroup.add(lamp);
+    beaconLights.push(lamp);
+  });
+
+  // Distant colossal Underhive megastructure pillars fading into fog
+  const spireGeo = track(new THREE.BoxGeometry(1, 1, 1));
+  const spireMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x1a202b,
+      map: textures.bulkheadAlbedo,
+      bumpMap: textures.bulkheadBump,
+      bumpScale: 0.05,
+      roughness: 0.88,
+      metalness: 0.38,
+    })
+  );
+  const bgPillars = [
+    [-25, 11, -24, 6, 26, 6],
+    [25, 13, -25, 7, 30, 7],
+    [-28, 9, 20, 6, 22, 6],
+    [27, 11, 21, 7, 25, 7],
+    [0, 15, -30, 18, 34, 5],
+    [-30, 8, -2, 5, 20, 16],
+    [30, 8, 2, 5, 20, 16],
+  ];
+  bgPillars.forEach(([px, py, pz, sx, sy, sz]) => {
+    const p = new THREE.Mesh(spireGeo, spireMat);
+    p.position.set(px, py - 2.0, pz);
+    p.scale.set(sx, sy, sz);
+    terrainGroup.add(p);
+
+    // Stepped gothic industrial buttress rib + top beacon strip on distant megastructures
+    const rib = new THREE.Mesh(spireGeo, darkIronMat);
+    rib.position.set(px, py * 0.72 - 2.0, pz);
+    rib.scale.set(sx * 1.18, sy * 0.62, sz * 0.36);
+    terrainGroup.add(rib);
+  });
+
+  // Zone Mortalis Claustrophobic Perimeter Bulkhead Rim (encloses the underground tunnel complex!)
+  if (arena.boardStyle === 'zone_mortalis') {
+    const zmWallX = track(new THREE.BoxGeometry(boardW + 1.2, 2.2, 0.55));
+    const zmWallZ = track(new THREE.BoxGeometry(0.55, 2.2, boardD + 1.2));
+    // North, East, West tunnel walls (leave South low so camera never gets clipped looking inward)
+    const northWall = new THREE.Mesh(zmWallX, bulkheadMat);
+    northWall.position.set(0, 1.0, -boardD * 0.5 - 0.55);
+    terrainGroup.add(northWall);
+
+    const westWall = new THREE.Mesh(zmWallZ, bulkheadMat);
+    westWall.position.set(-boardW * 0.5 - 0.55, 1.0, 0);
+    terrainGroup.add(westWall);
+
+    const eastWall = new THREE.Mesh(zmWallZ, bulkheadMat);
+    eastWall.position.set(boardW * 0.5 + 0.55, 1.0, 0);
+    terrainGroup.add(eastWall);
+
+    // Low South inspection parapet
+    const southRim = new THREE.Mesh(
+      track(new THREE.BoxGeometry(boardW + 1.2, 0.55, 0.45)),
+      hazardMat
+    );
+    southRim.position.set(0, 0.2, boardD * 0.5 + 0.5);
+    terrainGroup.add(southRim);
+  }
+
+  // --- 3. PLAYABLE 12x12 MULTI-LEVEL SECTOR TILES & ULTRA-DETAILED COMPOSITE PROPS ---
+  const floorTileGeo = track(new THREE.BoxGeometry(TILE_SIZE - 0.03, 0.16, TILE_SIZE - 0.03));
+  const gantryTileGeo = track(new THREE.BoxGeometry(TILE_SIZE - 0.02, 0.18, TILE_SIZE - 0.02));
+  const strutGeo = track(new THREE.CylinderGeometry(0.08, 0.1, ELEVATION_STEP, 28));
+  const crossBraceGeo = track(new THREE.BoxGeometry(0.05, ELEVATION_STEP * 1.32, 0.05));
+
+  // Beveled helper for chamfered industrial crates, bulkheads, doorways & barricades (~4x smooth bevels)
+  const makeBeveledBox = (w: number, h: number, d: number, bevel = 0.035) => {
+    const s = new THREE.Shape();
+    const hw = w * 0.5 - bevel;
+    const hh = h * 0.5 - bevel;
+    s.moveTo(-hw, -hh);
+    s.lineTo(hw, -hh);
+    s.lineTo(hw, hh);
+    s.lineTo(-hw, hh);
+    s.closePath();
+    const g = new THREE.ExtrudeGeometry(s, {
+      depth: Math.max(0.02, d - bevel * 2),
+      bevelEnabled: true,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelSegments: 6,
+    });
+    g.center();
+    g.computeVertexNormals();
+    return track(g);
+  };
+
+  // Non-overlapping recessed sump curb bars (eliminates coping-vs-liquid coplanar z-fighting!)
+  const sumpCurbW = 0.17;
+  const sumpCurbXGeo = makeBeveledBox(TILE_SIZE - 0.02, 0.24, sumpCurbW, 0.02);
+  const sumpCurbZGeo = makeBeveledBox(sumpCurbW, 0.24, TILE_SIZE - 0.02 - sumpCurbW * 2, 0.02);
+  const sumpBasinFloorGeo = track(
+    new THREE.PlaneGeometry(TILE_SIZE - sumpCurbW * 2 + 0.02, TILE_SIZE - sumpCurbW * 2 + 0.02)
+  );
+  const sumpLiquidGeo = track(
+    new THREE.PlaneGeometry(TILE_SIZE - sumpCurbW * 2 + 0.02, TILE_SIZE - sumpCurbW * 2 + 0.02)
+  );
+  const sumpSpoutGeo = track(new THREE.CylinderGeometry(0.16, 0.16, 0.6, 32));
+  const sumpSpoutRimGeo = track(new THREE.TorusGeometry(0.165, 0.025, 14, 32));
+  const sumpPuffGeo = track(new THREE.SphereGeometry(0.32, 22, 16));
+
+  // Fragile catwalk non-overlapping X hazard stripes (staggered Y so zero coplanar faces ever collide!)
+  const fragileStripeGeo = makeBeveledBox(TILE_SIZE * 0.86, 0.018, 0.21, 0.005);
+
+  // Composite Bulkhead geometries
+  const bulkheadCoreGeo = makeBeveledBox(TILE_SIZE * 0.88, 1.92, TILE_SIZE * 0.88, 0.03);
+  const bulkheadCapGeo = makeBeveledBox(TILE_SIZE * 0.96, 0.2, TILE_SIZE * 0.96, 0.04);
+  const buttressGeo = makeBeveledBox(0.26, 1.85, 0.26, 0.03);
+  const sconceGeo = makeBeveledBox(0.24, 0.13, 0.12, 0.02);
+
+  // High-Poly Composite Pillar geometries
+  const pillarGeo = track(new THREE.CylinderGeometry(0.66, 0.78, 2.55, 44));
+  const pillarFlangeGeo = track(new THREE.CylinderGeometry(0.84, 0.87, 0.22, 44));
+  const pillarPipeGeo = track(new THREE.CylinderGeometry(0.11, 0.11, 2.4, 28));
+
+  // High-Poly Beveled Cover geometries
+  const crateGeo = makeBeveledBox(0.86, 0.64, 0.74, 0.04);
+  const smallCrateGeo = makeBeveledBox(0.46, 0.42, 0.46, 0.03);
+  const drumGeo = track(new THREE.CylinderGeometry(0.22, 0.22, 0.64, 38));
+  const drumRibGeo = track(new THREE.TorusGeometry(0.226, 0.018, 16, 38));
+  const barricadeGeo = makeBeveledBox(1.44, 0.64, 0.22, 0.03);
+  const barricadeRibGeo = makeBeveledBox(0.14, 0.72, 0.34, 0.022);
+  const pipeMainGeo = track(new THREE.CylinderGeometry(0.26, 0.26, 1.62, 38));
+  const pipeFlangeGeo = track(new THREE.CylinderGeometry(0.34, 0.34, 0.14, 38));
+  const valveWheelGeo = track(new THREE.TorusGeometry(0.16, 0.028, 18, 38));
+  const valveSpokeGeo = track(new THREE.CylinderGeometry(0.014, 0.014, 0.3, 16));
+
+  // Shared high-poly detail geometries
+  const underPipeGeo = track(new THREE.CylinderGeometry(0.11, 0.11, TILE_SIZE, 20));
+  const underPipeClampGeo = track(new THREE.TorusGeometry(0.128, 0.022, 12, 22));
+  const strutFootGeo = track(new THREE.CylinderGeometry(0.16, 0.19, 0.14, 18));
+  const strutCapGeo = track(new THREE.BoxGeometry(0.26, 0.1, 0.26));
+  const cableRunGeo = track(new THREE.CylinderGeometry(0.04, 0.04, TILE_SIZE * 0.92, 24));
+  const cableTieGeo = track(new THREE.BoxGeometry(0.08, 0.06, 0.12));
+  const grateRimGeo = makeBeveledBox(0.76, 0.05, 0.76, 0.012);
+  const grateBarGeo = track(new THREE.BoxGeometry(0.68, 0.02, 0.04));
+  const junctionBoxGeo = makeBeveledBox(0.28, 0.34, 0.14, 0.018);
+  const ledDotGeo = track(new THREE.SphereGeometry(0.024, 12, 8));
+  const rubbleChunkGeo = makeBeveledBox(0.18, 0.08, 0.14, 0.018);
+  const wallConduitGeo = track(new THREE.CylinderGeometry(0.055, 0.055, 1.85, 16));
+  const wallClampGeo = track(new THREE.TorusGeometry(0.072, 0.016, 10, 16));
+  const gussetGeo = track(new THREE.BoxGeometry(0.12, 0.42, 0.28));
+  const crenellationGeo = makeBeveledBox(0.32, 0.24, 0.18, 0.02);
+  const isoCornerGeo = track(new THREE.BoxGeometry(0.22, 0.22, 0.22));
+  const doorLockRodGeo = track(new THREE.CylinderGeometry(0.024, 0.024, 1.5, 12));
+  const liftRingGeo = track(new THREE.TorusGeometry(0.08, 0.02, 10, 18));
+  const doorRamOuterGeo = track(new THREE.CylinderGeometry(0.075, 0.075, 1.2, 16));
+  const doorRamRodGeo = track(new THREE.CylinderGeometry(0.04, 0.04, 0.72, 14));
+  const doorDriveGeo = makeBeveledBox(0.86, 0.28, 0.48, 0.025);
+  const doorThresholdGeo = track(new THREE.BoxGeometry(1.24, 0.045, 0.34));
+  const doorBraceGeo = track(new THREE.BoxGeometry(1.06, 0.07, 0.05));
+  const pillarClampGeo = track(new THREE.TorusGeometry(0.76, 0.032, 12, 34));
+  const beaconCageGeo = track(new THREE.TorusGeometry(0.2, 0.018, 10, 22));
+  const crateCornerGeo = track(new THREE.BoxGeometry(0.12, 0.66, 0.12));
+  const crateLatchGeo = track(new THREE.BoxGeometry(0.12, 0.11, 0.05));
+  const crateHandleGeo = track(new THREE.TorusGeometry(0.08, 0.016, 10, 18, Math.PI));
+  const ammoTinGeo = makeBeveledBox(0.32, 0.18, 0.22, 0.018);
+  const tarpTopGeo = makeBeveledBox(0.84, 0.05, 0.72, 0.018);
+  const tarpSideGeo = makeBeveledBox(0.84, 0.44, 0.045, 0.014);
+  const tarpSmallTopGeo = makeBeveledBox(0.5, 0.04, 0.5, 0.015);
+  const tarpSmallSideGeo = makeBeveledBox(0.5, 0.28, 0.04, 0.012);
+  const sandbagGeo = track(new THREE.CapsuleGeometry(0.095, 0.24, 8, 16));
+  const kickstandGeo = track(new THREE.BoxGeometry(0.07, 0.58, 0.07));
+  const scrapPatchGeo = makeBeveledBox(0.46, 0.28, 0.04, 0.008);
+  const razorCoilGeo = track(new THREE.TorusGeometry(0.11, 0.012, 8, 18));
+  const saddleCradleGeo = makeBeveledBox(0.14, 0.24, 0.44, 0.016);
+  const feederPipeGeo = track(new THREE.CylinderGeometry(0.12, 0.13, 0.42, 18));
+  const gaugeBodyGeo = track(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 18));
+  const gaugeDialGeo = track(new THREE.CylinderGeometry(0.062, 0.062, 0.056, 18));
+  const palletSlatGeo = track(new THREE.BoxGeometry(0.96, 0.05, 0.12));
+  const bungCapGeo = track(new THREE.CylinderGeometry(0.038, 0.038, 0.04, 14));
+  const sumpBollardGeo = track(new THREE.CylinderGeometry(0.055, 0.07, 0.34, 14));
+  const spoutBracketGeo = makeBeveledBox(0.16, 0.28, 0.38, 0.016);
+  const fuelCollarGeo = track(new THREE.CylinderGeometry(0.232, 0.232, 0.12, 36));
+  const warnLampGeo = track(new THREE.SphereGeometry(0.08, 22, 16));
+  const roofPipeGeo = track(new THREE.CylinderGeometry(0.24, 0.28, 0.45, 32));
+  const roofRimGeo = track(new THREE.TorusGeometry(0.25, 0.036, 16, 32));
+  const topLampGeo = track(new THREE.CylinderGeometry(0.16, 0.16, 0.26, 28));
+  const topBarPipeGeo = track(new THREE.CylinderGeometry(0.06, 0.06, 1.5, 28));
+  const upperPipeGeo = track(new THREE.CylinderGeometry(0.14, 0.14, 1.6, 28));
+
+  const proxyGeo = track(new THREE.PlaneGeometry(TILE_SIZE * 0.96, TILE_SIZE * 0.96));
+  const inspectBoxGeo = track(new THREE.BoxGeometry(1, 1, 1));
+  const invisibleProxyMat = track(new THREE.MeshBasicMaterial({ visible: false }));
+  const highlightGeo = track(new THREE.RingGeometry(0.55, 0.86, 4));
+  const objectiveGeo = track(new THREE.OctahedronGeometry(0.22, 2));
+
+  const tileLookup = new Map<string, ArenaTile>();
+  arena.tiles.forEach((t) => tileLookup.set(`${t.x},${t.z}`, t));
+
+  const pos = new THREE.Vector3();
+
+  arena.tiles.forEach((tile) => {
+    tileToWorld(tile.x, tile.z, 0, arena, pos);
+
+    // Base ground tile or Recessed Toxic Sump Pit (zero coplanar overlap!)
+    if (tile.type === 'sump') {
+      const curbOffset = TILE_SIZE * 0.5 - sumpCurbW * 0.5 - 0.01;
+      [-curbOffset, curbOffset].forEach((cz) => {
+        const curbX = new THREE.Mesh(sumpCurbXGeo, hazardMat);
+        curbX.position.set(pos.x, -0.01, pos.z + cz);
+        curbX.receiveShadow = true;
+        terrainGroup.add(curbX);
+      });
+      [-curbOffset, curbOffset].forEach((cx) => {
+        const curbZ = new THREE.Mesh(sumpCurbZGeo, hazardMat);
+        curbZ.position.set(pos.x + cx, -0.01, pos.z);
+        curbZ.receiveShadow = true;
+        terrainGroup.add(curbZ);
+      });
+
+      // Dark recessed basin floor well below liquid surface
+      const basinFloor = new THREE.Mesh(sumpBasinFloorGeo, darkIronMat);
+      basinFloor.rotation.x = -Math.PI / 2;
+      basinFloor.position.set(pos.x, -0.14, pos.z);
+      terrainGroup.add(basinFloor);
+
+      // Glowing toxic sludge surface seated cleanly inside the open basin (zero overlap with coping!)
+      const liquid = new THREE.Mesh(sumpLiquidGeo, sumpMat);
+      liquid.rotation.x = -Math.PI / 2;
+      liquid.position.set(pos.x, 0.02, pos.z);
+      terrainGroup.add(liquid);
+      sumpMeshes.push(liquid);
+
+      // Corner industrial safety bollards around sump basin
+      [
+        [-0.86, -0.86],
+        [0.86, -0.86],
+        [-0.86, 0.86],
+        [0.86, 0.86],
+      ].forEach(([bx, bz]) => {
+        const bol = new THREE.Mesh(sumpBollardGeo, darkIronMat);
+        bol.position.set(pos.x + bx, 0.18, pos.z + bz);
+        terrainGroup.add(bol);
+      });
+
+      // Protruding rusty drain spout + flanged mount bracket over the sump edge
+      if ((tile.x + tile.z) % 2 === 0) {
+        const spout = new THREE.Mesh(sumpSpoutGeo, rustMat);
+        spout.rotation.z = Math.PI / 2;
+        spout.position.set(pos.x - 0.72, 0.24, pos.z);
+        const spoutRim = new THREE.Mesh(sumpSpoutRimGeo, darkIronMat);
+        spoutRim.rotation.y = Math.PI / 2;
+        spoutRim.position.set(pos.x - 0.42, 0.24, pos.z);
+        const spoutMount = new THREE.Mesh(spoutBracketGeo, steelMat);
+        spoutMount.position.set(pos.x - 0.88, 0.24, pos.z);
+        terrainGroup.add(spout, spoutRim, spoutMount);
+
+        const puff = new THREE.Mesh(sumpPuffGeo, steamMat);
+        puff.position.set(pos.x, 0.35, pos.z);
+        terrainGroup.add(puff);
+        steamPuffs.push({
+          mesh: puff,
+          baseX: pos.x,
+          baseY: 0.2,
+          baseZ: pos.z,
+          phase: Math.random(),
+          speed: 0.34,
+        });
+      }
+    } else {
+      const baseFloor = new THREE.Mesh(floorTileGeo, floorMat);
+      baseFloor.position.set(pos.x, -0.08, pos.z);
+      baseFloor.receiveShadow = true;
+      terrainGroup.add(baseFloor);
+
+      // Underhive floor micro-storytelling (cables with ties, slatted trench grates, junction boxes, rubble clusters)
+      if (tile.elevation === 0 && tile.propType === 'none' && !tile.objective) {
+        const hash = (tile.x * 17 + tile.z * 31) % 13;
+        if (hash === 2) {
+          // Floor power conduit cable snaking along edge with steel tie-down clamps
+          const cable = new THREE.Mesh(cableRunGeo, copperMat);
+          cable.rotation.z = Math.PI / 2;
+          cable.position.set(pos.x, 0.035, pos.z + 0.84);
+          terrainGroup.add(cable);
+          [-0.55, 0, 0.55].forEach((tx) => {
+            const tie = new THREE.Mesh(cableTieGeo, darkIronMat);
+            tie.position.set(pos.x + tx, 0.04, pos.z + 0.84);
+            terrainGroup.add(tie);
+          });
+        } else if (hash === 7) {
+          // Recessed industrial floor vent plate with slatted crossbars
+          const vent = new THREE.Mesh(grateRimGeo, darkIronMat);
+          vent.position.set(pos.x, 0.025, pos.z);
+          terrainGroup.add(vent);
+          [-0.22, -0.07, 0.08, 0.23].forEach((gz) => {
+            const bar = new THREE.Mesh(grateBarGeo, steelMat);
+            bar.position.set(pos.x, 0.052, pos.z + gz);
+            terrainGroup.add(bar);
+          });
+        } else if (hash === 10) {
+          // Low-profile floor utility junction box with glowing status LED
+          const jBox = new THREE.Mesh(junctionBoxGeo, steelMat);
+          jBox.rotation.x = Math.PI / 2;
+          jBox.position.set(pos.x + 0.72, 0.07, pos.z - 0.72);
+          const led = new THREE.Mesh(ledDotGeo, greenLedMat);
+          led.position.set(pos.x + 0.78, 0.145, pos.z - 0.72);
+          terrainGroup.add(jBox, led);
+        } else if (hash === 4) {
+          // Scattered industrial scrap rubble along tile perimeter
+          [
+            [-0.74, -0.68, 0.4, 1.0],
+            [-0.58, -0.78, 1.2, 0.72],
+            [-0.78, -0.52, -0.5, 0.65],
+          ].forEach(([rx, rz, rot, sc]) => {
+            const chunk = new THREE.Mesh(rubbleChunkGeo, darkIronMat);
+            chunk.position.set(pos.x + rx, 0.035 * sc, pos.z + rz);
+            chunk.rotation.y = rot;
+            chunk.scale.setScalar(sc);
+            terrainGroup.add(chunk);
+          });
+        }
+      }
+    }
+
+    // Elevated Sector Mechanicus Gantry & Watchtower Decks
+    if (tile.elevation > 0) {
+      for (let lvl = 1; lvl <= tile.elevation; lvl++) {
+        const yDeck = lvl * ELEVATION_STEP;
+        const isFragileTop = Boolean(tile.fragile && lvl === tile.elevation);
+        if (isFragileTop) {
+          const fragileGrp = new THREE.Group();
+          const deck = new THREE.Mesh(gantryTileGeo, rustMat);
+          deck.position.set(pos.x, yDeck - 0.09, pos.z);
+          deck.castShadow = true;
+          deck.receiveShadow = true;
+          fragileGrp.add(deck);
+
+          // Offset Y heights cleanly so the two diagonal hazard bars NEVER z-fight at their X crossing!
+          const crackStripe = new THREE.Mesh(fragileStripeGeo, hazardMat);
+          crackStripe.position.set(pos.x, yDeck + 0.012, pos.z);
+          crackStripe.rotation.y = Math.PI / 4;
+          fragileGrp.add(crackStripe);
+
+          const crackStripe2 = new THREE.Mesh(fragileStripeGeo, hazardMat);
+          crackStripe2.position.set(pos.x, yDeck + 0.031, pos.z);
+          crackStripe2.rotation.y = -Math.PI / 4;
+          fragileGrp.add(crackStripe2);
+
+          const trim = new THREE.Mesh(
+            track(new THREE.BoxGeometry(TILE_SIZE + 0.02, 0.09, TILE_SIZE + 0.02)),
+            hazardMat
+          );
+          trim.position.set(pos.x, yDeck - 0.16, pos.z);
+          fragileGrp.add(trim);
+
+          terrainGroup.add(fragileGrp);
+          fragileTileMeshes.set(`${tile.x},${tile.z}`, fragileGrp);
+        } else {
+          const deck = new THREE.Mesh(gantryTileGeo, gantryMat);
+          deck.position.set(pos.x, yDeck - 0.09, pos.z);
+          deck.castShadow = true;
+          deck.receiveShadow = true;
+          terrainGroup.add(deck);
+
+          // Under-deck yellow/iron girder collar
+          const trim = new THREE.Mesh(
+            track(new THREE.BoxGeometry(TILE_SIZE + 0.02, 0.09, TILE_SIZE + 0.02)),
+            lvl === 2 ? hazardMat : darkIronMat
+          );
+          trim.position.set(pos.x, yDeck - 0.16, pos.z);
+          terrainGroup.add(trim);
+        }
+
+        // Corner support struts + bolted footplates & top girder capitals
+        const offsets = [
+          [-0.82, -0.82],
+          [0.82, 0.82],
+        ];
+        offsets.forEach(([ox, oz]) => {
+          const strut = new THREE.Mesh(strutGeo, lvl === 2 ? rustMat : steelMat);
+          strut.position.set(pos.x + ox, yDeck - ELEVATION_STEP * 0.5 - 0.09, pos.z + oz);
+          strut.castShadow = true;
+          const foot = new THREE.Mesh(strutFootGeo, darkIronMat);
+          foot.position.set(pos.x + ox, yDeck - ELEVATION_STEP + 0.07, pos.z + oz);
+          const cap = new THREE.Mesh(strutCapGeo, darkIronMat);
+          cap.position.set(pos.x + ox, yDeck - 0.22, pos.z + oz);
+          terrainGroup.add(strut, foot, cap);
+        });
+
+        // Diagonal X-brace on exposed side
+        if ((tile.x + tile.z) % 2 === 0) {
+          const brace = new THREE.Mesh(crossBraceGeo, darkIronMat);
+          brace.position.set(pos.x, yDeck - ELEVATION_STEP * 0.5 - 0.09, pos.z + 0.82);
+          brace.rotation.z = 0.68;
+          terrainGroup.add(brace);
+        }
+
+        // Underside hanging pipe with twin clamp collars under level 1 catwalks
+        if (lvl === 1 && (tile.x + tile.z) % 3 === 0) {
+          const underPipe = new THREE.Mesh(underPipeGeo, copperMat);
+          underPipe.rotation.z = Math.PI / 2;
+          underPipe.position.set(pos.x, yDeck - 0.34, pos.z);
+          terrainGroup.add(underPipe);
+          [-0.56, 0.56].forEach((cx) => {
+            const clamp = new THREE.Mesh(underPipeClampGeo, darkIronMat);
+            clamp.rotation.y = Math.PI / 2;
+            clamp.position.set(pos.x + cx, yDeck - 0.34, pos.z);
+            terrainGroup.add(clamp);
+          });
+        }
+
+        // Safety guardrails with 3 vertical stanchions on exposed drop edges
+        const dirs: [number, number, number, number, number][] = [
+          [0, -1, 0, -0.92, 0],
+          [0, 1, 0, 0.92, 0],
+          [-1, 0, -0.92, 0, Math.PI / 2],
+          [1, 0, 0.92, 0, Math.PI / 2],
+        ];
+        dirs.forEach(([dx, dz, ox, oz, rotY]) => {
+          const nb = tileLookup.get(`${tile.x + dx},${tile.z + dz}`);
+          if (!nb || nb.elevation < lvl) {
+            if (nb?.hasLadder || nb?.hasStairs) return;
+            const railGroup = new THREE.Group();
+            const topBar = new THREE.Mesh(
+              track(new THREE.BoxGeometry(TILE_SIZE - 0.18, 0.07, 0.06)),
+              lvl === 2 ? hazardMat : steelMat
+            );
+            topBar.position.y = 0.36;
+            const midBar = new THREE.Mesh(
+              track(new THREE.BoxGeometry(TILE_SIZE - 0.18, 0.04, 0.04)),
+              darkIronMat
+            );
+            midBar.position.y = 0.19;
+            const postGeoR = track(new THREE.BoxGeometry(0.07, 0.38, 0.07));
+            [-0.78, 0, 0.78].forEach((px) => {
+              const post = new THREE.Mesh(postGeoR, darkIronMat);
+              post.position.set(px, 0.19, 0);
+              railGroup.add(post);
+            });
+            railGroup.add(topBar, midBar);
+            railGroup.position.set(pos.x + ox, yDeck, pos.z + oz);
+            railGroup.rotation.y = rotY;
+            terrainGroup.add(railGroup);
+          }
+        });
+      }
+    }
+
+    // Industrial Hazard Ladders
+    if (tile.hasLadder) {
+      const neighbors = [
+        [1, 0, Math.PI / 2],
+        [-1, 0, -Math.PI / 2],
+        [0, 1, 0],
+        [0, -1, Math.PI],
+      ];
+      for (const [dx, dz, rot] of neighbors) {
+        const nb = tileLookup.get(`${tile.x + dx},${tile.z + dz}`);
+        if (nb && nb.elevation === tile.elevation + 1) {
+          const ladderGroup = new THREE.Group();
+          const yBase = tile.elevation * ELEVATION_STEP;
+          const railGeo = track(new THREE.CylinderGeometry(0.038, 0.038, ELEVATION_STEP + 0.35, 24));
+          const leftR = new THREE.Mesh(railGeo, hazardMat);
+          leftR.position.set(-0.25, ELEVATION_STEP * 0.5 + 0.08, 0);
+          const rightR = new THREE.Mesh(railGeo, hazardMat);
+          rightR.position.set(0.25, ELEVATION_STEP * 0.5 + 0.08, 0);
+          ladderGroup.add(leftR, rightR);
+
+          const rungGeo = track(new THREE.CylinderGeometry(0.024, 0.024, 0.5, 20));
+          for (let r = 0; r < 6; r++) {
+            const rung = new THREE.Mesh(rungGeo, steelMat);
+            rung.rotation.z = Math.PI / 2;
+            rung.position.set(0, 0.22 + r * 0.28, 0);
+            ladderGroup.add(rung);
+          }
+
+          // Glowing climb chevron indicator at top of ladder
+          const climbChevron = new THREE.Mesh(
+            track(new THREE.ConeGeometry(0.16, 0.28, 3)),
+            track(
+              new THREE.MeshBasicMaterial({
+                color: 0x34d399,
+                transparent: true,
+                opacity: 0.85,
+              })
+            )
+          );
+          climbChevron.position.set(0, ELEVATION_STEP + 0.34, 0.08);
+          ladderGroup.add(climbChevron);
+
+          ladderGroup.position.set(pos.x + dx * 0.88, yBase, pos.z + dz * 0.88);
+          ladderGroup.rotation.y = rot;
+          terrainGroup.add(ladderGroup);
+          break;
+        }
+      }
+    }
+
+    // Modeled 3D Industrial Steel Staircases (7 beveled treads + sloped stringers + hazard handrails & stanchions!)
+    if (tile.hasStairs && tile.stairDir) {
+      const stairGroup = new THREE.Group();
+      const yBase = tile.elevation * ELEVATION_STEP;
+      const steps = 7;
+      const stepW = TILE_SIZE * 0.68;
+      const stepD = (TILE_SIZE * 0.92) / steps;
+
+      const treadGeo = makeBeveledBox(stepW, 0.08, stepD + 0.05, 0.014);
+      const nosingGeo = track(new THREE.BoxGeometry(stepW * 0.94, 0.024, 0.028));
+      for (let s = 0; s < steps; s++) {
+        const tread = new THREE.Mesh(treadGeo, s % 2 === 0 ? steelMat : darkIronMat);
+        const progress = (s + 0.5) / steps;
+        const ty = progress * ELEVATION_STEP - 0.04;
+        const tz = (0.5 - progress) * TILE_SIZE * 0.92;
+        tread.position.set(0, ty, tz);
+        tread.castShadow = true;
+        tread.receiveShadow = true;
+        const nosing = new THREE.Mesh(nosingGeo, hazardMat);
+        nosing.position.set(0, ty + 0.036, tz + stepD * 0.5);
+        stairGroup.add(tread, nosing);
+      }
+
+      // Inclined side stringers, vertical handrail posts & yellow safety handrails
+      const slopeLen = Math.hypot(TILE_SIZE * 0.94, ELEVATION_STEP);
+      const slopeAngle = Math.atan2(ELEVATION_STEP, TILE_SIZE * 0.94);
+      const stringerGeo = track(new THREE.BoxGeometry(0.09, 0.22, slopeLen));
+      const railGeo = track(new THREE.BoxGeometry(0.06, 0.07, slopeLen));
+      const postGeo = track(new THREE.CylinderGeometry(0.022, 0.022, 0.44, 16));
+
+      [-stepW * 0.52, stepW * 0.52].forEach((sx) => {
+        const stringer = new THREE.Mesh(stringerGeo, darkIronMat);
+        stringer.position.set(sx, ELEVATION_STEP * 0.48, 0);
+        stringer.rotation.x = slopeAngle;
+        stairGroup.add(stringer);
+
+        const rail = new THREE.Mesh(railGeo, hazardMat);
+        rail.position.set(sx, ELEVATION_STEP * 0.48 + 0.44, 0);
+        rail.rotation.x = slopeAngle;
+        stairGroup.add(rail);
+
+        [-0.36, 0, 0.36].forEach((frac) => {
+          const post = new THREE.Mesh(postGeo, darkIronMat);
+          post.position.set(
+            sx,
+            ELEVATION_STEP * (0.5 - frac) + 0.22,
+            frac * TILE_SIZE * 0.94
+          );
+          stairGroup.add(post);
+        });
+      });
+
+      // Subtle glowing directional ascent arrow painted over the stairs
+      const stairArrow = new THREE.Mesh(
+        track(new THREE.ConeGeometry(0.18, 0.32, 3)),
+        track(
+          new THREE.MeshBasicMaterial({
+            color: 0x34d399,
+            transparent: true,
+            opacity: 0.82,
+          })
+        )
+      );
+      stairArrow.rotation.x = -Math.PI * 0.5 + slopeAngle;
+      stairArrow.position.set(0, ELEVATION_STEP * 0.55 + 0.14, 0);
+      stairGroup.add(stairArrow);
+
+      // Orient stairs to ascend toward stairDir ('n' = -Z, 's' = +Z, 'e' = +X, 'w' = -X)
+      const dirRot: Record<string, number> = {
+        n: 0,
+        s: Math.PI,
+        e: -Math.PI / 2,
+        w: Math.PI / 2,
+      };
+      stairGroup.rotation.y = dirRot[tile.stairDir] ?? 0;
+      stairGroup.position.set(pos.x, yBase, pos.z);
+      terrainGroup.add(stairGroup);
+    }
+
+    // --- COMPOSITE MULTI-PART TACTICAL PROPS ---
+    const ySurface = tile.elevation * ELEVATION_STEP;
+
+    if (tile.propType === 'high_wall') {
+      // Extra-tall multi-story Sector Mechanicus sightline-breaking bulkhead bastion (3.35u tall!)
+      const highGroup = new THREE.Group();
+      const lower = new THREE.Mesh(bulkheadCoreGeo, bulkheadMat);
+      lower.position.y = 0.96;
+      lower.castShadow = true;
+      lower.receiveShadow = true;
+      highGroup.add(lower);
+
+      const upper = new THREE.Mesh(
+        track(new THREE.BoxGeometry(TILE_SIZE * 0.84, 1.45, TILE_SIZE * 0.84)),
+        steelMat
+      );
+      upper.position.y = 2.62;
+      upper.castShadow = true;
+      upper.receiveShadow = true;
+      highGroup.add(upper);
+
+      const midBelt = new THREE.Mesh(bulkheadCapGeo, hazardMat);
+      midBelt.position.y = 1.92;
+      highGroup.add(midBelt);
+
+      const topCap = new THREE.Mesh(bulkheadCapGeo, darkIronMat);
+      topCap.position.y = 3.38;
+      highGroup.add(topCap);
+
+      // Tall corner structural buttresses + base gusset brackets
+      [
+        [-0.82, -0.82],
+        [0.82, -0.82],
+        [-0.82, 0.82],
+        [0.82, 0.82],
+      ].forEach(([bx, bz]) => {
+        const tallRib = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.24, 3.3, 0.24)),
+          darkIronMat
+        );
+        tallRib.position.set(bx, 1.66, bz);
+        highGroup.add(tallRib);
+
+        const gusset = new THREE.Mesh(gussetGeo, steelMat);
+        gusset.position.set(bx, 0.22, bz + (bz > 0 ? 0.14 : -0.14));
+        gusset.rotation.x = bz > 0 ? -0.35 : 0.35;
+        highGroup.add(gusset);
+      });
+
+      // Surface-mounted vertical conduit pipe + clamping collars & junction box
+      [-0.52, 0.52].forEach((cx, idx) => {
+        const conduit = new THREE.Mesh(wallConduitGeo, idx === 0 ? copperMat : rustMat);
+        conduit.position.set(cx, 1.0, 0.89);
+        highGroup.add(conduit);
+        [0.45, 1.45].forEach((cy) => {
+          const cl = new THREE.Mesh(wallClampGeo, darkIronMat);
+          cl.rotation.x = Math.PI / 2;
+          cl.position.set(cx, cy, 0.89);
+          highGroup.add(cl);
+        });
+      });
+
+      const jBox = new THREE.Mesh(junctionBoxGeo, darkIronMat);
+      jBox.position.set(0.56, 2.55, 0.88);
+      const jLed = new THREE.Mesh(ledDotGeo, greenLedMat);
+      jLed.position.set(0.56, 2.63, 0.96);
+      highGroup.add(jBox, jLed);
+
+      // Rooftop crenellations & exhaust vent cowl
+      [-0.52, 0.52].forEach((cx) => {
+        const merlon = new THREE.Mesh(crenellationGeo, steelMat);
+        merlon.position.set(cx, 3.58, 0.82);
+        highGroup.add(merlon);
+      });
+      const highVent = new THREE.Mesh(roofPipeGeo, rustMat);
+      highVent.position.set(-0.28, 3.65, -0.2);
+      const highVentRim = new THREE.Mesh(roofRimGeo, darkIronMat);
+      highVentRim.rotation.x = Math.PI / 2;
+      highVentRim.position.set(-0.28, 3.86, -0.2);
+      highGroup.add(highVent, highVentRim);
+
+      // Mounted amber sconce & stencil signage
+      const sconce = new THREE.Mesh(sconceGeo, amberLampMat);
+      sconce.position.set(0, 2.75, 0.88);
+      highGroup.add(sconce);
+      beaconLights.push(sconce);
+
+      const plate = new THREE.Mesh(track(new THREE.PlaneGeometry(1.15, 0.58)), signMat);
+      plate.position.set(0, 1.15, 0.91);
+      highGroup.add(plate);
+
+      highGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(highGroup);
+    } else if (tile.propType === 'container') {
+      // Heavy Munitorum-style corrugated industrial Underhive shipping container
+      const contGroup = new THREE.Group();
+      const body = new THREE.Mesh(
+        track(new THREE.BoxGeometry(TILE_SIZE * 0.9, 1.72, TILE_SIZE * 0.8)),
+        containerMat
+      );
+      body.position.y = 0.86;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      contGroup.add(body);
+
+      // Corrugated vertical hull ribs on front & back flanks!
+      const ribGeo = track(new THREE.BoxGeometry(0.11, 1.44, TILE_SIZE * 0.84));
+      for (let rx = -0.68; rx <= 0.68; rx += 0.34) {
+        const rib = new THREE.Mesh(ribGeo, steelMat);
+        rib.position.set(rx, 0.9, 0);
+        contGroup.add(rib);
+      }
+
+      // Corner ISO twist-lock blocks & crane lift rings
+      [
+        [-0.86, 1.78, -0.76],
+        [0.86, 1.78, -0.76],
+        [-0.86, 1.78, 0.76],
+        [0.86, 1.78, 0.76],
+        [-0.86, 0.14, -0.76],
+        [0.86, 0.14, -0.76],
+        [-0.86, 0.14, 0.76],
+        [0.86, 0.14, 0.76],
+      ].forEach(([cx, cy, cz]) => {
+        const iso = new THREE.Mesh(isoCornerGeo, darkIronMat);
+        iso.position.set(cx, cy, cz);
+        contGroup.add(iso);
+      });
+      [-0.84, 0.84].forEach((lx) => {
+        const ring = new THREE.Mesh(liftRingGeo, copperMat);
+        ring.position.set(lx, 1.9, 0.68);
+        contGroup.add(ring);
+      });
+
+      // End cargo doors with twin vertical locking cam rods
+      [-0.24, 0.24].forEach((dz) => {
+        const rod = new THREE.Mesh(doorLockRodGeo, steelMat);
+        rod.position.set(0.92, 0.92, dz);
+        contGroup.add(rod);
+      });
+
+      // Reinforced beveled steel roof cornice & hazard skirt
+      const roof = new THREE.Mesh(
+        makeBeveledBox(TILE_SIZE * 0.96, 0.16, TILE_SIZE * 0.88, 0.03),
+        darkIronMat
+      );
+      roof.position.y = 1.76;
+      contGroup.add(roof);
+
+      const band = new THREE.Mesh(
+        track(new THREE.BoxGeometry(TILE_SIZE * 0.95, 0.22, TILE_SIZE * 0.85)),
+        hazardMat
+      );
+      band.position.y = 0.14;
+      contGroup.add(band);
+
+      // Rooftop comms crate + draped textured canvas tarp + ammo tin
+      const topLoot = new THREE.Mesh(smallCrateGeo, crateMat);
+      topLoot.position.set(0.28, 2.04, -0.15);
+      topLoot.rotation.y = 0.4;
+      contGroup.add(topLoot);
+
+      const tarpGrp = new THREE.Group();
+      const tarpTop = new THREE.Mesh(tarpSmallTopGeo, tarpMat);
+      tarpTop.position.set(0, 0.22, 0);
+      const tarpFlapF = new THREE.Mesh(tarpSmallSideGeo, tarpMat);
+      tarpFlapF.position.set(0, 0.08, 0.24);
+      tarpFlapF.rotation.x = -0.12;
+      const tarpFlapB = new THREE.Mesh(tarpSmallSideGeo, tarpMat);
+      tarpFlapB.position.set(0, 0.08, -0.24);
+      tarpFlapB.rotation.x = 0.14;
+      tarpGrp.add(tarpTop, tarpFlapF, tarpFlapB);
+      tarpGrp.position.set(0.28, 2.04, -0.15);
+      tarpGrp.rotation.y = 0.4;
+      contGroup.add(tarpGrp);
+
+      const roofTin = new THREE.Mesh(ammoTinGeo, darkIronMat);
+      roofTin.position.set(-0.42, 1.94, 0.22);
+      roofTin.rotation.y = -0.28;
+      contGroup.add(roofTin);
+
+      contGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(contGroup);
+    } else if (tile.propType === 'doorway') {
+      // Interactive Zone Mortalis Armored Blast Doorway with hydraulic rams, keypad, drive housing & spoked lock wheel!
+      const doorGroup = new THREE.Group();
+      const leftBlocked = tileLookup.get(`${tile.x - 1},${tile.z}`)?.type === 'blocked';
+      const rightBlocked = tileLookup.get(`${tile.x + 1},${tile.z}`)?.type === 'blocked';
+      const horizontalWall = leftBlocked || rightBlocked;
+
+      const jambGeo = makeBeveledBox(0.38, 2.05, 0.56, 0.03);
+      const leftJamb = new THREE.Mesh(jambGeo, steelMat);
+      leftJamb.position.set(-0.78, 1.02, 0);
+      leftJamb.castShadow = true;
+      const rightJamb = new THREE.Mesh(jambGeo, steelMat);
+      rightJamb.position.set(0.78, 1.02, 0);
+      rightJamb.castShadow = true;
+
+      // Flanking hydraulic lift ram pistons on both jambs
+      [-0.78, 0.78].forEach((jx) => {
+        const ramOuter = new THREE.Mesh(doorRamOuterGeo, rustMat);
+        ramOuter.position.set(jx, 0.76, 0.31);
+        const ramRod = new THREE.Mesh(doorRamRodGeo, steelMat);
+        ramRod.position.set(jx, 1.56, 0.31);
+        doorGroup.add(ramOuter, ramRod);
+      });
+
+      // Wall keypad control panel + status LED on right jamb
+      const keypad = new THREE.Mesh(junctionBoxGeo, darkIronMat);
+      keypad.position.set(0.84, 1.08, 0.31);
+      keypad.scale.set(0.7, 0.75, 0.7);
+      const padLed = new THREE.Mesh(ledDotGeo, greenLedMat);
+      padLed.position.set(0.84, 1.14, 0.365);
+      doorGroup.add(keypad, padLed);
+
+      // Raised metallic floor threshold tread bar
+      const threshold = new THREE.Mesh(doorThresholdGeo, darkIronMat);
+      threshold.position.set(0, 0.024, 0);
+      doorGroup.add(threshold);
+
+      const lintel = new THREE.Mesh(
+        makeBeveledBox(TILE_SIZE * 0.96, 0.36, 0.62, 0.035),
+        hazardMat
+      );
+      lintel.position.set(0, 1.98, 0);
+      lintel.castShadow = true;
+
+      // Overhead hydraulic drive motor box mounted on lintel
+      const driveBox = new THREE.Mesh(doorDriveGeo, darkIronMat);
+      driveBox.position.set(0, 2.24, 0);
+      doorGroup.add(driveBox);
+
+      // Sliding armored blast door slab with cross-braces & high-poly spoked lock wheel
+      const slabGroup = new THREE.Group();
+      const slabBody = new THREE.Mesh(
+        track(new THREE.BoxGeometry(1.18, 1.78, 0.24)),
+        bulkheadMat
+      );
+      slabBody.position.y = 0.89;
+      slabBody.castShadow = true;
+      slabBody.receiveShadow = true;
+      const slabStripe = new THREE.Mesh(
+        track(new THREE.BoxGeometry(1.16, 0.24, 0.28)),
+        hazardMat
+      );
+      slabStripe.position.y = 0.85;
+      const braceTop = new THREE.Mesh(doorBraceGeo, darkIronMat);
+      braceTop.position.set(0, 1.42, 0.13);
+      const braceBot = new THREE.Mesh(doorBraceGeo, darkIronMat);
+      braceBot.position.set(0, 0.32, 0.13);
+      const lockWheel = new THREE.Mesh(
+        track(new THREE.TorusGeometry(0.2, 0.032, 18, 36)),
+        darkIronMat
+      );
+      lockWheel.position.set(0, 0.85, 0.16);
+      const wheelHub = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.045, 0.045, 0.07, 20)),
+        copperMat
+      );
+      wheelHub.rotation.x = Math.PI / 2;
+      wheelHub.position.set(0, 0.85, 0.16);
+      const wheelSpoke1 = new THREE.Mesh(valveSpokeGeo, steelMat);
+      wheelSpoke1.position.set(0, 0.85, 0.16);
+      const wheelSpoke2 = new THREE.Mesh(valveSpokeGeo, steelMat);
+      wheelSpoke2.rotation.z = Math.PI / 2;
+      wheelSpoke2.position.set(0, 0.85, 0.16);
+      slabGroup.add(
+        slabBody,
+        slabStripe,
+        braceTop,
+        braceBot,
+        lockWheel,
+        wheelHub,
+        wheelSpoke1,
+        wheelSpoke2
+      );
+
+      const startClosed = arena.boardStyle === 'zone_mortalis';
+      slabGroup.position.y = startClosed ? 0 : 1.72;
+      slabGroup.scale.y = startClosed ? 1 : 0.08;
+
+      const doorLampMat = track(
+        new THREE.MeshStandardMaterial({
+          color: startClosed ? 0xef4444 : 0x22c55e,
+          emissive: startClosed ? 0xef4444 : 0x22c55e,
+          emissiveIntensity: 1.8,
+          roughness: 0.2,
+        })
+      );
+      const statusLamp = new THREE.Mesh(sconceGeo, doorLampMat);
+      statusLamp.position.set(0, 2.02, 0.34);
+
+      doorGroup.add(leftJamb, rightJamb, lintel, slabGroup, statusLamp);
+      if (!horizontalWall) {
+        doorGroup.rotation.y = Math.PI / 2;
+      }
+      doorGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(doorGroup);
+
+      doorMeshes.set(`${tile.x},${tile.z}`, {
+        slab: slabGroup,
+        lampMat: doorLampMat,
+        closedY: 0,
+        openY: 1.72,
+        targetClosed: startClosed,
+      });
+    } else if (tile.propType === 'bulkhead') {
+      const wallGroup = new THREE.Group();
+
+      const wall = new THREE.Mesh(bulkheadCoreGeo, bulkheadMat);
+      wall.position.y = 0.96;
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      wallGroup.add(wall);
+
+      // Heavy cast-iron top cornice + crenelated battlements
+      const cap = new THREE.Mesh(bulkheadCapGeo, darkIronMat);
+      cap.position.y = 1.96;
+      cap.castShadow = true;
+      wallGroup.add(cap);
+
+      [-0.54, 0.54].forEach((cx) => {
+        const battlement = new THREE.Mesh(crenellationGeo, steelMat);
+        battlement.position.set(cx, 2.15, 0.82);
+        wallGroup.add(battlement);
+      });
+
+      // Four corner gothic-industrial armored buttresses + base gusset struts
+      [
+        [-0.82, -0.82],
+        [0.82, -0.82],
+        [-0.82, 0.82],
+        [0.82, 0.82],
+      ].forEach(([bx, bz]) => {
+        const rib = new THREE.Mesh(buttressGeo, steelMat);
+        rib.position.set(bx, 0.94, bz);
+        wallGroup.add(rib);
+
+        const gusset = new THREE.Mesh(gussetGeo, darkIronMat);
+        gusset.position.set(bx, 0.21, bz + (bz > 0 ? 0.13 : -0.13));
+        gusset.rotation.x = bz > 0 ? -0.35 : 0.35;
+        wallGroup.add(gusset);
+      });
+
+      // Vertical surface conduit + wall clamps & control junction box
+      const conduit = new THREE.Mesh(wallConduitGeo, copperMat);
+      conduit.position.set(-0.52, 0.96, 0.9);
+      wallGroup.add(conduit);
+      [0.45, 1.42].forEach((cy) => {
+        const cl = new THREE.Mesh(wallClampGeo, darkIronMat);
+        cl.rotation.x = Math.PI / 2;
+        cl.position.set(-0.52, cy, 0.9);
+        wallGroup.add(cl);
+      });
+
+      const jBox = new THREE.Mesh(junctionBoxGeo, darkIronMat);
+      jBox.position.set(0.55, 1.38, 0.9);
+      const jLed = new THREE.Mesh(ledDotGeo, greenLedMat);
+      jLed.position.set(0.55, 1.46, 0.975);
+      wallGroup.add(jBox, jLed);
+
+      // Mounted amber industrial sconce light on front face
+      const sconce = new THREE.Mesh(sconceGeo, amberLampMat);
+      sconce.position.set(0, 1.56, 0.91);
+      wallGroup.add(sconce);
+      beaconLights.push(sconce);
+
+      // Rooftop high-poly ventilation duct / exhaust pipe + rim cowl
+      const roofPipe = new THREE.Mesh(roofPipeGeo, rustMat);
+      roofPipe.position.set(-0.34, 2.22, -0.25);
+      const roofRim = new THREE.Mesh(roofRimGeo, darkIronMat);
+      roofRim.rotation.x = Math.PI / 2;
+      roofRim.position.set(-0.34, 2.44, -0.25);
+      wallGroup.add(roofPipe, roofRim);
+
+      // Occasional sector stencil warning sign bolted to bulkhead
+      if ((tile.x + tile.z) % 2 === 0) {
+        const plate = new THREE.Mesh(track(new THREE.PlaneGeometry(1.1, 0.55)), signMat);
+        plate.position.set(0, 1.0, 0.92);
+        wallGroup.add(plate);
+      }
+
+      wallGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(wallGroup);
+    } else if (tile.propType === 'pillar') {
+      const pilGroup = new THREE.Group();
+
+      const pil = new THREE.Mesh(pillarGeo, rustMat);
+      pil.position.y = 1.28;
+      pil.castShadow = true;
+      pil.receiveShadow = true;
+      pilGroup.add(pil);
+
+      // Base hazard plinth & upper flange rings
+      const baseRing = new THREE.Mesh(pillarFlangeGeo, hazardMat);
+      baseRing.position.y = 0.14;
+      const midRing = new THREE.Mesh(pillarFlangeGeo, darkIronMat);
+      midRing.position.y = 1.35;
+      const topRing = new THREE.Mesh(pillarFlangeGeo, steelMat);
+      topRing.position.y = 2.48;
+      pilGroup.add(baseRing, midRing, topRing);
+
+      // Horizontal steel clamp bands wrapping conduits
+      [0.68, 1.92].forEach((cy) => {
+        const clamp = new THREE.Mesh(pillarClampGeo, darkIronMat);
+        clamp.rotation.x = Math.PI / 2;
+        clamp.position.y = cy;
+        pilGroup.add(clamp);
+      });
+
+      // Vertical bundled copper & iron conduits hugging the column
+      [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5].forEach((ang, i) => {
+        const cPipe = new THREE.Mesh(pillarPipeGeo, i % 2 === 0 ? copperMat : darkIronMat);
+        cPipe.position.set(Math.cos(ang) * 0.74, 1.25, Math.sin(ang) * 0.74);
+        pilGroup.add(cPipe);
+      });
+
+      // Mounted pressure gauge & electrical meter box on front face
+      const pBox = new THREE.Mesh(junctionBoxGeo, steelMat);
+      pBox.position.set(0, 1.02, 0.78);
+      const pGauge = new THREE.Mesh(gaugeDialGeo, gaugeDialMat);
+      pGauge.rotation.x = Math.PI / 2;
+      pGauge.position.set(0, 1.08, 0.855);
+      pilGroup.add(pBox, pGauge);
+
+      // Top warning beacon with protective wire cage
+      const topLamp = new THREE.Mesh(topLampGeo, redLampMat);
+      topLamp.position.y = 2.7;
+      const cage1 = new THREE.Mesh(beaconCageGeo, darkIronMat);
+      cage1.position.y = 2.72;
+      const cage2 = new THREE.Mesh(beaconCageGeo, darkIronMat);
+      cage2.rotation.y = Math.PI / 2;
+      cage2.position.y = 2.72;
+      pilGroup.add(topLamp, cage1, cage2);
+      beaconLights.push(topLamp);
+
+      pilGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(pilGroup);
+    } else if (tile.propType === 'crate') {
+      // Composite beveled ammo crate with corner guards, latches, draped textured canvas tarp + stacked box + chem drum + ammo tin
+      const crateGroup = new THREE.Group();
+
+      const mainWrap = new THREE.Group();
+      mainWrap.position.set(0.38, 0.32, -0.36);
+      mainWrap.rotation.y = 0.18;
+
+      const mainCrate = new THREE.Mesh(crateGeo, crateMat);
+      mainCrate.castShadow = true;
+      mainCrate.receiveShadow = true;
+      mainWrap.add(mainCrate);
+
+      // Bolted steel corner edge guards & front clasp latches + side carry handles
+      [
+        [-0.4, -0.34],
+        [0.4, -0.34],
+        [-0.4, 0.34],
+        [0.4, 0.34],
+      ].forEach(([cx, cz]) => {
+        const corner = new THREE.Mesh(crateCornerGeo, darkIronMat);
+        corner.position.set(cx, 0, cz);
+        mainWrap.add(corner);
+      });
+      [-0.2, 0.2].forEach((lx) => {
+        const latch = new THREE.Mesh(crateLatchGeo, copperMat);
+        latch.position.set(lx, 0.18, 0.38);
+        mainWrap.add(latch);
+      });
+      [-0.44, 0.44].forEach((hx) => {
+        const handle = new THREE.Mesh(crateHandleGeo, steelMat);
+        handle.rotation.y = Math.PI / 2;
+        handle.rotation.x = Math.PI;
+        handle.position.set(hx, 0.05, 0);
+        mainWrap.add(handle);
+      });
+
+      // Draped textured canvas tarp over top & rear/front edges of main supply crate
+      const tarpTop = new THREE.Mesh(tarpTopGeo, tarpMat);
+      tarpTop.position.set(0, 0.33, 0);
+      const tarpFront = new THREE.Mesh(tarpSideGeo, tarpMat);
+      tarpFront.position.set(0, 0.12, 0.38);
+      tarpFront.rotation.x = -0.1;
+      const tarpBack = new THREE.Mesh(tarpSideGeo, tarpMat);
+      tarpBack.position.set(0, 0.12, -0.38);
+      tarpBack.rotation.x = 0.12;
+      mainWrap.add(tarpTop, tarpFront, tarpBack);
+
+      const strap = new THREE.Mesh(track(new THREE.BoxGeometry(0.9, 0.09, 0.78)), hazardMat);
+      strap.position.set(0, 0.24, 0);
+      mainWrap.add(strap);
+      crateGroup.add(mainWrap);
+
+      const miniBox = new THREE.Mesh(smallCrateGeo, darkIronMat);
+      miniBox.position.set(0.42, 0.87, -0.34);
+      miniBox.rotation.y = -0.35;
+      miniBox.castShadow = true;
+      crateGroup.add(miniBox);
+
+      const ammoTin = new THREE.Mesh(ammoTinGeo, crateMat);
+      ammoTin.position.set(-0.08, 0.09, 0.05);
+      ammoTin.rotation.y = 0.65;
+      ammoTin.castShadow = true;
+      crateGroup.add(ammoTin);
+
+      const chemDrum = new THREE.Mesh(drumGeo, drumMat);
+      chemDrum.position.set(-0.34, 0.32, -0.56);
+      chemDrum.castShadow = true;
+      crateGroup.add(chemDrum);
+
+      const bung = new THREE.Mesh(bungCapGeo, steelMat);
+      bung.position.set(-0.28, 0.65, -0.52);
+      crateGroup.add(bung);
+
+      [0.2, 0.45].forEach((ry) => {
+        const drumRim = new THREE.Mesh(drumRibGeo, darkIronMat);
+        drumRim.rotation.x = Math.PI / 2;
+        drumRim.position.set(-0.34, ry, -0.56);
+        crateGroup.add(drumRim);
+      });
+
+      crateGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(crateGroup);
+    } else if (tile.propType === 'barricade') {
+      // Composite beveled Zone Mortalis scrap barricade with rear kickstands, welded patch, stacked textured sandbags & coiled razor wire!
+      const barGroup = new THREE.Group();
+
+      const plate = new THREE.Mesh(barricadeGeo, hazardMat);
+      plate.position.set(0, 0.32, -0.7);
+      plate.castShadow = true;
+      plate.receiveShadow = true;
+      barGroup.add(plate);
+
+      const patch = new THREE.Mesh(scrapPatchGeo, rustMat);
+      patch.position.set(0.24, 0.36, -0.57);
+      patch.rotation.z = -0.08;
+      barGroup.add(patch);
+
+      [-0.52, 0, 0.52].forEach((rx) => {
+        const rib = new THREE.Mesh(barricadeRibGeo, darkIronMat);
+        rib.position.set(rx, 0.36, -0.7);
+        barGroup.add(rib);
+
+        // Angled rear steel kickstand bracing barricade into deck
+        const strut = new THREE.Mesh(kickstandGeo, steelMat);
+        strut.position.set(rx, 0.26, -0.44);
+        strut.rotation.x = -0.56;
+        barGroup.add(strut);
+      });
+
+      const topPipe = new THREE.Mesh(topBarPipeGeo, rustMat);
+      topPipe.rotation.z = Math.PI / 2;
+      topPipe.position.set(0, 0.68, -0.7);
+      barGroup.add(topPipe);
+
+      // Coiled barbed/razor wire loops strung along top rail
+      for (let wx = -0.56; wx <= 0.56; wx += 0.22) {
+        const coil = new THREE.Mesh(razorCoilGeo, steelMat);
+        coil.position.set(wx, 0.72, -0.7);
+        coil.rotation.y = 0.45;
+        barGroup.add(coil);
+      }
+
+      // Stacked textured woven-burlap sandbags reinforcing the lower flank
+      [
+        [-0.42, 0.09, -0.48, 0.08],
+        [0.02, 0.09, -0.46, -0.05],
+        [0.44, 0.09, -0.49, 0.1],
+        [-0.2, 0.24, -0.5, -0.06],
+        [0.24, 0.24, -0.51, 0.07],
+      ].forEach(([sx, sy, sz, rotY]) => {
+        const bag = new THREE.Mesh(sandbagGeo, sandbagMat);
+        bag.rotation.z = Math.PI / 2;
+        bag.rotation.y = rotY;
+        bag.scale.set(0.95, 1.0, 1.25);
+        bag.position.set(sx, sy, sz);
+        bag.castShadow = true;
+        bag.receiveShadow = true;
+        barGroup.add(bag);
+      });
+
+      barGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(barGroup);
+    } else if (tile.propType === 'pipe') {
+      // Composite high-poly industrial twin conduit manifold with saddle cradles, T-feeder, pressure gauge & spoked valve wheel
+      const pipeGroup = new THREE.Group();
+
+      const mainPipe = new THREE.Mesh(pipeMainGeo, rustMat);
+      mainPipe.rotation.z = Math.PI / 2;
+      mainPipe.position.set(0, 0.34, -0.66);
+      mainPipe.castShadow = true;
+      mainPipe.receiveShadow = true;
+      pipeGroup.add(mainPipe);
+
+      const upperPipe = new THREE.Mesh(upperPipeGeo, copperMat);
+      upperPipe.rotation.z = Math.PI / 2;
+      upperPipe.position.set(0, 0.66, -0.68);
+      pipeGroup.add(upperPipe);
+
+      [-0.55, 0.55].forEach((fx) => {
+        const flange = new THREE.Mesh(pipeFlangeGeo, darkIronMat);
+        flange.rotation.z = Math.PI / 2;
+        flange.position.set(fx, 0.34, -0.66);
+        pipeGroup.add(flange);
+
+        // Heavy steel saddle cradle anchoring main conduit to floor
+        const cradle = new THREE.Mesh(saddleCradleGeo, steelMat);
+        cradle.position.set(fx, 0.12, -0.66);
+        pipeGroup.add(cradle);
+      });
+
+      // Vertical T-junction feeder descending into deck + pressure dial gauge
+      const feeder = new THREE.Mesh(feederPipeGeo, rustMat);
+      feeder.position.set(0.32, 0.18, -0.66);
+      const gaugeHousing = new THREE.Mesh(gaugeBodyGeo, darkIronMat);
+      gaugeHousing.rotation.x = Math.PI / 2;
+      gaugeHousing.position.set(-0.32, 0.85, -0.64);
+      const gaugeFace = new THREE.Mesh(gaugeDialGeo, gaugeDialMat);
+      gaugeFace.rotation.x = Math.PI / 2;
+      gaugeFace.position.set(-0.32, 0.85, -0.635);
+      pipeGroup.add(feeder, gaugeHousing, gaugeFace);
+
+      const valve = new THREE.Mesh(valveWheelGeo, redLampMat);
+      valve.position.set(0, 0.72, -0.48);
+      const spokeA = new THREE.Mesh(valveSpokeGeo, darkIronMat);
+      spokeA.position.set(0, 0.72, -0.48);
+      const spokeB = new THREE.Mesh(valveSpokeGeo, darkIronMat);
+      spokeB.rotation.z = Math.PI / 2;
+      spokeB.position.set(0, 0.72, -0.48);
+      pipeGroup.add(valve, spokeA, spokeB);
+
+      pipeGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(pipeGroup);
+    } else if (tile.propType === 'fuel_barrel') {
+      // High-poly Explosive Promethium Fuel Barrel Cluster on slatted iron pallet with bung caps & pressure gauge!
+      const barrelGroup = new THREE.Group();
+
+      // Slatted industrial pallet base frame
+      [-0.44, -0.22, 0.0].forEach((pz) => {
+        const slat = new THREE.Mesh(palletSlatGeo, darkIronMat);
+        slat.position.set(0, 0.025, pz);
+        barrelGroup.add(slat);
+      });
+
+      const specs: [number, number, number][] = [
+        [-0.24, 0.37, -0.34],
+        [0.24, 0.37, -0.44],
+        [0.02, 0.37, -0.02],
+      ];
+      specs.forEach(([bx, by, bz]) => {
+        const b = new THREE.Mesh(drumGeo, fuelRedMat);
+        b.position.set(bx, by, bz);
+        b.castShadow = true;
+        b.receiveShadow = true;
+        barrelGroup.add(b);
+
+        const collar = new THREE.Mesh(fuelCollarGeo, hazardMat);
+        collar.position.set(bx, by + 0.08, bz);
+        const ribLow = new THREE.Mesh(drumRibGeo, darkIronMat);
+        ribLow.rotation.x = Math.PI / 2;
+        ribLow.position.set(bx, by - 0.12, bz);
+        const bung = new THREE.Mesh(bungCapGeo, steelMat);
+        bung.position.set(bx + 0.08, by + 0.33, bz - 0.04);
+        barrelGroup.add(collar, ribLow, bung);
+      });
+
+      // Side pressure gauge on lead fuel drum
+      const fuelGauge = new THREE.Mesh(gaugeDialGeo, gaugeDialMat);
+      fuelGauge.rotation.x = Math.PI / 2;
+      fuelGauge.position.set(-0.24, 0.56, -0.11);
+      barrelGroup.add(fuelGauge);
+
+      const warnLamp = new THREE.Mesh(warnLampGeo, amberLampMat);
+      warnLamp.position.set(0.02, 0.75, -0.02);
+      barrelGroup.add(warnLamp);
+      beaconLights.push(warnLamp);
+
+      const warnRing = new THREE.Mesh(
+        track(new THREE.RingGeometry(0.56, 0.68, 48)),
+        track(
+          new THREE.MeshBasicMaterial({
+            color: 0xf97316,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.7,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          })
+        )
+      );
+      warnRing.rotation.x = -Math.PI / 2;
+      warnRing.position.set(0, 0.045, -0.25);
+      barrelGroup.add(warnRing);
+
+      barrelGroup.position.set(pos.x, ySurface, pos.z);
+      terrainGroup.add(barrelGroup);
+      barrelMeshes.set(`${tile.x},${tile.z}`, barrelGroup);
+    }
+
+    // Objective Archeotech Loot Casket / Sabotage Promethium Generator Core
+    if (tile.objective) {
+      if (arena.missionId === 'sabotage' && !generatorRig) {
+        const genGroup = new THREE.Group();
+        const basePlinth = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.72, 0.84, 0.32, 38)),
+          hazardMat
+        );
+        basePlinth.position.y = 0.16;
+        basePlinth.castShadow = true;
+        genGroup.add(basePlinth);
+
+        const coreMat = track(
+          new THREE.MeshStandardMaterial({
+            color: 0xf97316,
+            emissive: 0xea580c,
+            emissiveIntensity: 1.6,
+            roughness: 0.2,
+            metalness: 0.3,
+          })
+        );
+        const coreCyl = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.42, 0.42, 1.48, 44)),
+          coreMat
+        );
+        coreCyl.position.y = 1.02;
+        genGroup.add(coreCyl);
+
+        const topCap = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.58, 0.68, 0.28, 38)),
+          darkIronMat
+        );
+        topCap.position.y = 1.84;
+        genGroup.add(topCap);
+
+        const ringMesh = new THREE.Mesh(
+          track(new THREE.TorusGeometry(0.62, 0.06, 20, 48)),
+          steelMat
+        );
+        ringMesh.rotation.x = Math.PI / 2;
+        ringMesh.position.y = 1.06;
+        genGroup.add(ringMesh);
+
+        [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5].forEach((ang) => {
+          const strut = new THREE.Mesh(
+            track(new THREE.CylinderGeometry(0.075, 0.085, 1.56, 24)),
+            copperMat
+          );
+          strut.position.set(Math.cos(ang) * 0.56, 1.05, Math.sin(ang) * 0.56);
+          genGroup.add(strut);
+        });
+
+        genGroup.position.set(pos.x, ySurface, pos.z);
+        terrainGroup.add(genGroup);
+        generatorRig = { group: genGroup, coreMat, ringMesh };
+      } else {
+        const objGroup = new THREE.Group();
+        const plinth = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.38, 0.48, 0.18, 32)),
+          hazardMat
+        );
+        plinth.position.set(pos.x, ySurface + 0.09, pos.z);
+        objGroup.add(plinth);
+
+        const casket = new THREE.Mesh(
+          makeBeveledBox(0.56, 0.34, 0.38, 0.03),
+          crateMat
+        );
+        casket.position.set(pos.x, ySurface + 0.32, pos.z);
+        casket.castShadow = true;
+        objGroup.add(casket);
+
+        const latch = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.14, 0.09, 0.42)),
+          copperMat
+        );
+        latch.position.set(pos.x, ySurface + 0.34, pos.z);
+        objGroup.add(latch);
+
+        const beacon = new THREE.Mesh(
+          objectiveGeo,
+          track(
+            new THREE.MeshStandardMaterial({
+              color: 0xfbbf24,
+              emissive: 0xf59e0b,
+              emissiveIntensity: 1.25,
+              roughness: 0.2,
+              metalness: 0.5,
+            })
+          )
+        );
+        beacon.position.set(pos.x, ySurface + 0.78, pos.z);
+        beacon.userData.baseY = ySurface + 0.78;
+        objGroup.add(beacon);
+        terrainGroup.add(objGroup);
+        objectiveBeacons.push(beacon);
+        objectiveMeshes.set(`${tile.x},${tile.z}`, objGroup);
+      }
+    }
+
+    // Accurate invisible inspection proxy for EVERY battlefield tile & 3D prop (walls, doors, barrels, sumps, cover, decks!)
+    const inspectH =
+      tile.propType === 'high_wall'
+        ? 3.45
+        : tile.propType === 'pillar'
+        ? 2.7
+        : tile.propType === 'bulkhead' || tile.propType === 'doorway'
+        ? 2.15
+        : tile.propType === 'container'
+        ? 1.95
+        : tile.objective && arena.missionId === 'sabotage'
+        ? 2.0
+        : tile.propType === 'crate' ||
+          tile.propType === 'barricade' ||
+          tile.propType === 'pipe' ||
+          tile.propType === 'fuel_barrel' ||
+          tile.objective
+        ? 0.95
+        : tile.hasLadder || tile.hasStairs
+        ? 1.4
+        : 0.32;
+    const inspectProxy = new THREE.Mesh(inspectBoxGeo, invisibleProxyMat);
+    inspectProxy.scale.set(TILE_SIZE * 0.96, inspectH, TILE_SIZE * 0.96);
+    inspectProxy.position.set(pos.x, ySurface + inspectH * 0.5 - 0.06, pos.z);
+    inspectProxy.userData.kind = 'inspect_tile';
+    inspectProxy.userData.tileX = tile.x;
+    inspectProxy.userData.tileZ = tile.z;
+    terrainGroup.add(inspectProxy);
+    inspectProxies.push(inspectProxy);
+
+    // Interactive walkable tile proxy & tactical highlight overlay
+    if (tile.type !== 'blocked' && tile.type !== 'sump') {
+      const proxy = new THREE.Mesh(proxyGeo, invisibleProxyMat);
+      proxy.rotation.x = -Math.PI / 2;
+      proxy.position.set(pos.x, ySurface + 0.04, pos.z);
+      proxy.userData.kind = 'tile';
+      proxy.userData.tileX = tile.x;
+      proxy.userData.tileZ = tile.z;
+      terrainGroup.add(proxy);
+      tileProxies.push(proxy);
+
+      const hlMat = track(
+        new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.72,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        })
+      );
+      const hl = new THREE.Mesh(highlightGeo, hlMat);
+      hl.rotation.x = -Math.PI / 2;
+      hl.rotation.z = Math.PI / 4;
+      hl.position.set(pos.x, ySurface + 0.035, pos.z);
+      hl.visible = false;
+      terrainGroup.add(hl);
+      highlightMeshes.set(`${tile.x},${tile.z}`, hl);
+    }
+  });
+
+  return {
+    terrainGroup,
+    tileProxies,
+    inspectProxies,
+    highlightMeshes,
+    sumpMeshes,
+    objectiveBeacons,
+    objectiveMeshes,
+    doorMeshes,
+    barrelMeshes,
+    fragileTileMeshes,
+    generatorRig,
+    spinningFans,
+    steamPuffs,
+    beaconLights,
+    dispose() {
+      disposables.forEach((d) => d.dispose());
+    },
+  };
+}

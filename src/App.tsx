@@ -1,0 +1,531 @@
+import { useEffect, useRef, useState } from 'react';
+import { Map, Play, Swords, Wrench } from 'lucide-react';
+import { AppNavDrawer, AppNavMenuButton, CampaignNavTab } from './components/AppNavMenu';
+import { CampaignHub } from './components/CampaignHub';
+import { GangBuilderModal } from './components/GangBuilderModal';
+import { HouseCrest } from './components/HouseCrest';
+import { HouseSelectModal, HouseSelectResult } from './components/HouseSelectModal';
+import { PostBattleModal } from './components/PostBattleModal';
+import { LongPressRule, RuleReminderProvider } from './components/RuleReminderProvider';
+import { RulesReferenceModal } from './components/RulesReferenceModal';
+import { SkirmishView } from './components/SkirmishView';
+import { createStarterRoster, getDefaultGangName, HOUSE_LIST, HOUSES } from './data/houses';
+import { getHouseRuleReminder } from './data/ruleReminders';
+import { ARENAS } from './data/territories';
+import { NecromundaEngine } from './engine/NecromundaEngine';
+import {
+  createNewCampaign,
+  getActiveCampaignPlayer,
+  getCampaignPlayers,
+  getGangOwnedTerritoryIds,
+  isHotSeatCampaign,
+  loadCampaign,
+  resolvePostBattle,
+  saveCampaign,
+} from './game/campaignLogic';
+import { cloneRosterForBattle, loadSavedGangs } from './game/customGangs';
+import { generateProceduralArena } from './game/mapGenerator';
+import { createSkirmishState } from './game/skirmishLogic';
+import {
+  BoardStyle,
+  CampaignState,
+  CapturedFighterRecord,
+  PostBattleReport,
+  SkirmishState,
+  Territory,
+} from './types/game';
+
+type Screen = 'home' | 'campaign' | 'skirmish';
+
+export default function App() {
+  const [screen, setScreen] = useState<Screen>('home');
+  const [campaign, setCampaign] = useState<CampaignState | null>(() => loadCampaign());
+  const [activeSkirmish, setActiveSkirmish] = useState<SkirmishState | null>(null);
+  const [isCampaignBattle, setIsCampaignBattle] = useState(false);
+  const [selectModalMode, setSelectModalMode] = useState<'campaign' | 'skirmish' | null>(null);
+  const [showGangBuilder, setShowGangBuilder] = useState(false);
+  const [showRulesModal, setShowRulesModal] = useState(false);
+  const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const [activeCampaignTab, setActiveCampaignTab] = useState<CampaignNavTab>('map');
+  const [campaignTabRequest, setCampaignTabRequest] = useState<{
+    tab: CampaignNavTab;
+    seq: number;
+  } | null>(null);
+  const [savedGangCount, setSavedGangCount] = useState<number>(() => loadSavedGangs().length);
+  const [postBattleReport, setPostBattleReport] = useState<PostBattleReport | null>(null);
+
+  // Live 3D Underhive turntable diorama on Home screen
+  const dioramaRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (screen !== 'home') return;
+    const mount = dioramaRef.current;
+    if (!mount) return;
+
+    const previewArena = ARENAS.promethium_refinery;
+    const engine = new NecromundaEngine(
+      mount,
+      previewArena,
+      { onSelectFighter: () => {}, onTapTile: () => {} },
+      { dioramaMode: true }
+    );
+
+    // Showcase Spyre Hunting Party vs Genestealer Cult miniatures on the turntable board
+    const demoState = createSkirmishState({
+      arena: previewArena,
+      playerRoster: createStarterRoster('spyrers'),
+      enemyRoster: createStarterRoster('genestealer'),
+      playerHouseId: 'spyrers',
+      enemyHouseId: 'genestealer',
+      playerGangName: getDefaultGangName('spyrers'),
+      enemyGangName: getDefaultGangName('genestealer'),
+      territoryName: 'Promethium Refinery 7-B',
+    });
+    engine.syncFighters(demoState.fighters, null);
+
+    return () => {
+      engine.dispose();
+    };
+  }, [screen]);
+
+  const handleConfirmHouseSelect = (config: HouseSelectResult) => {
+    setSelectModalMode(null);
+
+    if (config.enemyHouseId) {
+      // Quick 3D Procedural Skirmish (Solo or Hot-Seat, Starter or Custom Saved Gangs)
+      const arena =
+        config.arena ||
+        generateProceduralArena({
+          missionId: 'stand_off',
+          boardStyle: 'sector_mechanicus',
+        });
+
+      const playerRoster = config.playerCustomRoster
+        ? cloneRosterForBattle(config.playerCustomRoster)
+        : createStarterRoster(config.playerHouseId);
+      const enemyRoster = config.enemyCustomRoster
+        ? cloneRosterForBattle(config.enemyCustomRoster)
+        : createStarterRoster(config.enemyHouseId);
+
+      const skirmish = createSkirmishState({
+        arena,
+        playMode: config.playMode,
+        playerRoster,
+        enemyRoster,
+        playerHouseId: config.playerHouseId,
+        enemyHouseId: config.enemyHouseId,
+        playerGangName: config.gangName,
+        enemyGangName: config.enemyGangName || getDefaultGangName(config.enemyHouseId),
+        territoryName: arena.name,
+        pitchBlack: config.pitchBlack,
+      });
+      setIsCampaignBattle(false);
+      setActiveSkirmish(skirmish);
+      setScreen('skirmish');
+    } else {
+      // New Dominion Campaign (Solo or Hot-Seat 2-4 Players, with optional Custom Saved Gangs)
+      const nextCampaign = createNewCampaign(config.playerHouseId, config.gangName, {
+        mode: config.playMode,
+        customRoster: config.playerCustomRoster,
+        hotseatPlayers: config.hotseatPlayers,
+      });
+      saveCampaign(nextCampaign);
+      setCampaign(nextCampaign);
+      setActiveSkirmish(null);
+      setScreen('campaign');
+    }
+  };
+
+  const handleLaunchTerritoryBattle = (
+    territory: Territory,
+    options?: { boardStyle?: BoardStyle; defenderPlayerId?: string | null }
+  ) => {
+    if (!campaign) return;
+    const arena = generateProceduralArena({
+      missionId: territory.missionId || 'stand_off',
+      boardStyle: options?.boardStyle || territory.preferredStyle || 'sector_mechanicus',
+      sectorName: territory.name,
+    });
+
+    const players = getCampaignPlayers(campaign);
+    const activePlayer = getActiveCampaignPlayer(campaign);
+
+    // Determine defender: another human player (Hot-Seat PvP) OR an AI rival
+    const defenderHuman = options?.defenderPlayerId
+      ? players.find((p) => p.id === options.defenderPlayerId && p.id !== activePlayer.id)
+      : players.find((p) => p.id === territory.ownerId && p.id !== activePlayer.id);
+
+    if (defenderHuman) {
+      const skirmish = createSkirmishState({
+        arena,
+        playMode: 'hotseat',
+        playerGangId: activePlayer.id,
+        enemyGangId: defenderHuman.id,
+        playerRoster: activePlayer.roster,
+        enemyRoster: defenderHuman.roster,
+        playerHouseId: activePlayer.houseId,
+        enemyHouseId: defenderHuman.houseId,
+        playerGangName: activePlayer.name,
+        enemyGangName: defenderHuman.name,
+        territoryId: territory.id,
+        territoryName: territory.name,
+        playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
+        enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, defenderHuman.id),
+        pitchBlack: territory.missionId === 'sneak_attack' || territory.id === 'sump_crossing',
+        playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
+        enemyAmmoJack: defenderHuman.hangersOn?.includes('ammo_jack'),
+        playerSlopper: activePlayer.hangersOn?.includes('slopper'),
+        enemySlopper: defenderHuman.hangersOn?.includes('slopper'),
+        playerAncestry: activePlayer.squatAncestry,
+        enemyAncestry: defenderHuman.squatAncestry,
+        playerBloodFeast: activePlayer.bloodFeastReady,
+        enemyBloodFeast: defenderHuman.bloodFeastReady,
+      });
+      setIsCampaignBattle(true);
+      setActiveSkirmish(skirmish);
+      setScreen('skirmish');
+      return;
+    }
+
+    const rival =
+      campaign.rivals.find((r) => r.id === territory.ownerId) ||
+      campaign.rivals[Math.floor(Math.random() * campaign.rivals.length)];
+
+    // Fallback if a 4-player Hot-Seat campaign has 0 AI rivals: face next human player in Hot-Seat!
+    if (!rival) {
+      const fallbackHuman = players.find((p) => p.id !== activePlayer.id);
+      if (!fallbackHuman) return;
+      const skirmish = createSkirmishState({
+        arena,
+        playMode: 'hotseat',
+        playerGangId: activePlayer.id,
+        enemyGangId: fallbackHuman.id,
+        playerRoster: activePlayer.roster,
+        enemyRoster: fallbackHuman.roster,
+        playerHouseId: activePlayer.houseId,
+        enemyHouseId: fallbackHuman.houseId,
+        playerGangName: activePlayer.name,
+        enemyGangName: fallbackHuman.name,
+        territoryId: territory.id,
+        territoryName: territory.name,
+        playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
+        enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, fallbackHuman.id),
+        pitchBlack: territory.missionId === 'sneak_attack' || territory.id === 'sump_crossing',
+        playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
+        enemyAmmoJack: fallbackHuman.hangersOn?.includes('ammo_jack'),
+        playerSlopper: activePlayer.hangersOn?.includes('slopper'),
+        enemySlopper: fallbackHuman.hangersOn?.includes('slopper'),
+        playerAncestry: activePlayer.squatAncestry,
+        enemyAncestry: fallbackHuman.squatAncestry,
+        playerBloodFeast: activePlayer.bloodFeastReady,
+        enemyBloodFeast: fallbackHuman.bloodFeastReady,
+      });
+      setIsCampaignBattle(true);
+      setActiveSkirmish(skirmish);
+      setScreen('skirmish');
+      return;
+    }
+
+    const skirmish = createSkirmishState({
+      arena,
+      playMode: 'solo',
+      playerGangId: activePlayer.id,
+      enemyGangId: rival.id,
+      playerRoster: activePlayer.roster,
+      enemyRoster: rival.fighters,
+      playerHouseId: activePlayer.houseId,
+      enemyHouseId: rival.houseId,
+      playerGangName: activePlayer.name,
+      enemyGangName: rival.name,
+      territoryId: territory.id,
+      territoryName: territory.name,
+      playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
+      enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, rival.id),
+      pitchBlack: territory.missionId === 'sneak_attack' || territory.id === 'sump_crossing',
+      playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
+      playerSlopper: activePlayer.hangersOn?.includes('slopper'),
+      playerAncestry: activePlayer.squatAncestry,
+      playerBloodFeast: activePlayer.bloodFeastReady,
+    });
+
+    setIsCampaignBattle(true);
+    setActiveSkirmish(skirmish);
+    setScreen('skirmish');
+  };
+
+  const handleLaunchRescueBattle = (record: CapturedFighterRecord) => {
+    if (!campaign) return;
+    const activePlayer = getActiveCampaignPlayer(campaign);
+    const players = getCampaignPlayers(campaign);
+    const arena = generateProceduralArena({
+      missionId: 'sneak_attack',
+      boardStyle: 'zone_mortalis',
+      sectorName: `Rescue Raid: ${record.fighter.name}`,
+    });
+
+    const captorHuman = players.find((p) => p.id === record.capturedById);
+    const captorRival = campaign.rivals.find((r) => r.id === record.capturedById);
+
+    const enemyRoster = captorHuman
+      ? captorHuman.roster
+      : captorRival
+      ? captorRival.fighters
+      : createStarterRoster(record.capturedByHouseId);
+
+    const skirmish = createSkirmishState({
+      arena,
+      playMode: captorHuman ? 'hotseat' : 'solo',
+      playerGangId: activePlayer.id,
+      enemyGangId: record.capturedById,
+      playerRoster: activePlayer.roster,
+      enemyRoster,
+      playerHouseId: activePlayer.houseId,
+      enemyHouseId: record.capturedByHouseId,
+      playerGangName: activePlayer.name,
+      enemyGangName: record.capturedByName,
+      territoryName: `Rescue ${record.fighter.name}`,
+      playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
+      enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, record.capturedById),
+      rescueFighterId: record.fighter.id,
+      pitchBlack: true,
+      playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
+      enemyAmmoJack: captorHuman?.hangersOn?.includes('ammo_jack'),
+      playerSlopper: activePlayer.hangersOn?.includes('slopper'),
+      enemySlopper: captorHuman?.hangersOn?.includes('slopper'),
+      playerAncestry: activePlayer.squatAncestry,
+      enemyAncestry: captorHuman?.squatAncestry,
+      playerBloodFeast: activePlayer.bloodFeastReady,
+      enemyBloodFeast: captorHuman?.bloodFeastReady,
+    });
+
+    setIsCampaignBattle(true);
+    setActiveSkirmish(skirmish);
+    setScreen('skirmish');
+  };
+
+  const handleFinishBattle = (finalSkirmish: SkirmishState) => {
+    if (isCampaignBattle && campaign) {
+      const { updatedCampaign, report } = resolvePostBattle(campaign, finalSkirmish);
+      setCampaign(updatedCampaign);
+      setActiveSkirmish(null);
+      setScreen('campaign');
+      setPostBattleReport(report);
+    } else {
+      setActiveSkirmish(null);
+      setScreen(campaign ? 'campaign' : 'home');
+    }
+  };
+
+  const handleExitSkirmish = () => {
+    setActiveSkirmish(null);
+    setScreen(isCampaignBattle && campaign ? 'campaign' : 'home');
+  };
+
+  const handleGoCampaign = (tab?: CampaignNavTab) => {
+    if (!campaign) {
+      setSelectModalMode('campaign');
+      return;
+    }
+    if (tab) {
+      setActiveCampaignTab(tab);
+      setCampaignTabRequest({ tab, seq: Date.now() });
+    }
+    setActiveSkirmish(null);
+    setScreen('campaign');
+  };
+
+  return (
+    <RuleReminderProvider onOpenFullRules={() => setShowRulesModal(true)}>
+      {screen === 'skirmish' && activeSkirmish ? (
+        <SkirmishView
+          initialState={activeSkirmish}
+          isCampaignBattle={isCampaignBattle}
+          onFinishBattle={handleFinishBattle}
+          onExit={handleExitSkirmish}
+          onOpenMenu={() => setNavMenuOpen(true)}
+        />
+      ) : screen === 'campaign' && campaign ? (
+        <CampaignHub
+          campaign={campaign}
+          onUpdateCampaign={setCampaign}
+          onLaunchTerritoryBattle={handleLaunchTerritoryBattle}
+          onLaunchRescueBattle={handleLaunchRescueBattle}
+          onStartNewCampaign={() => setSelectModalMode('campaign')}
+          onReturnHome={() => setScreen('home')}
+          onOpenMenu={() => setNavMenuOpen(true)}
+          requestedTab={campaignTabRequest}
+          onActiveTabChange={setActiveCampaignTab}
+        />
+      ) : (
+        /* --- HOME SCREEN WITH LIVE 3D UNDERHIVE DIORAMA (ZERO-SCROLL VIEWPORT FIT) --- */
+        <div className="relative h-dvh w-full overflow-hidden bg-[#0e1114] flex flex-col justify-between">
+          {/* Live 3D Underhive Turntable Canvas */}
+          <div ref={dioramaRef} className="absolute inset-0 w-full h-full" />
+
+          {/* Measured contrast scrim so typography is crisp over the 3D scene */}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0e1114] via-[#0e1114]/60 to-[#0e1114]/30 pointer-events-none" />
+
+          {/* Minimal Top Bar with Menu Button */}
+          <header className="relative z-10 flex items-center justify-between gap-4 px-4 sm:px-7 py-3 pt-safe">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AppNavMenuButton onOpen={() => setNavMenuOpen(true)} />
+              <span className="font-display text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap truncate">
+                Underhive Dominion
+              </span>
+            </div>
+            <span className="text-[11px] font-mono-tabular text-[#94a3b8] whitespace-nowrap hidden sm:inline">
+              12 Factions · Solo & Hot-Seat
+            </span>
+          </header>
+
+          {/* Bottom-Anchored Compact Hero Overlay */}
+          <main className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-7 pb-5 sm:pb-7 pt-4 pb-safe">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-end">
+              <div className="lg:col-span-6 space-y-2.5">
+                <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.04] text-balance">
+                  Necromunda in 3D, built for your thumb.
+                </h1>
+                <p className="text-xs sm:text-sm text-[#cbd5e1] max-w-lg leading-snug">
+                  All 12 Houses & Hive Factions across procedural Zone Mortalis and Sector Mechanicus boards — with custom gangs and Hot-Seat campaigns.
+                </p>
+
+                {/* Primary Actions */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {campaign && (
+                    <button
+                      onClick={() => setScreen('campaign')}
+                      className="min-h-[44px] px-4 rounded-xl bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Play className="w-4 h-4" />
+                      <span>
+                        Continue {isHotSeatCampaign(campaign) ? 'Hot-Seat' : campaign.gangName}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={() => setSelectModalMode('campaign')}
+                    className={`min-h-[44px] px-4 rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                      campaign
+                        ? 'bg-[#171f29] hover:bg-[#222d3b] border border-[#2f3c4c] text-white'
+                        : 'bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114]'
+                    }`}
+                  >
+                    <Map className="w-4 h-4" />
+                    <span>New Campaign</span>
+                  </button>
+
+                  <button
+                    onClick={() => setSelectModalMode('skirmish')}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#171f29] hover:bg-[#222d3b] border border-[#2f3c4c] text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Swords className="w-4 h-4" />
+                    <span>3D Skirmish</span>
+                  </button>
+
+                  <button
+                    onClick={() => setShowGangBuilder(true)}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#171f29] hover:bg-[#222d3b] border border-[#2f3c4c] text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-[#e89b2d]" />
+                    <span>Gangs{savedGangCount > 0 ? ` (${savedGangCount})` : ''}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* All 12 Houses Compact Quick-Launch Matrix (3x4 grid fits with zero scroll) */}
+              <div className="lg:col-span-6 rounded-2xl bg-[#12171d]/92 border border-[#252f3b] p-3 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-display font-bold text-white">Quick-Start Campaign by Faction</span>
+                  {campaign ? (
+                    <span className="font-mono-tabular text-[#94a3b8] truncate ml-2">
+                      Active: {isHotSeatCampaign(campaign) ? `${getCampaignPlayers(campaign).length}P Hot-Seat` : HOUSES[campaign.houseId].shortName} · C{campaign.cycle}
+                    </span>
+                  ) : (
+                    <span className="font-mono-tabular text-[#8c9baa]">Hold faction for rules</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                  {HOUSE_LIST.map((h) => (
+                    <LongPressRule
+                      key={h.id}
+                      as="div"
+                      reminder={getHouseRuleReminder(h.id)}
+                      className="min-w-0"
+                    >
+                      <button
+                        onClick={() => {
+                          const nextCamp = createNewCampaign(h.id);
+                          saveCampaign(nextCamp);
+                          setCampaign(nextCamp);
+                          setScreen('campaign');
+                        }}
+                        className="w-full px-2 py-1.5 rounded-lg bg-[#171e27] hover:bg-[#212b38] border border-[#242f3d] flex items-center gap-1.5 text-left transition-colors min-h-[38px]"
+                      >
+                        <HouseCrest houseId={h.id} size={20} className="shrink-0" />
+                        <span className="text-[11px] font-medium text-[#e2e8f0] truncate">
+                          {h.shortName}
+                        </span>
+                      </button>
+                    </LongPressRule>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </main>
+        </div>
+      )}
+
+      {/* Global Slide-Over Navigation Drawer */}
+      <AppNavDrawer
+        open={navMenuOpen}
+        onClose={() => setNavMenuOpen(false)}
+        currentScreen={screen}
+        campaign={campaign}
+        activeCampaignTab={activeCampaignTab}
+        savedGangCount={savedGangCount}
+        onGoHome={() => {
+          setActiveSkirmish(null);
+          setScreen('home');
+        }}
+        onGoCampaign={handleGoCampaign}
+        onNewCampaign={() => setSelectModalMode('campaign')}
+        onQuickSkirmish={() => setSelectModalMode('skirmish')}
+        onOpenGangBuilder={() => setShowGangBuilder(true)}
+        onOpenRules={() => setShowRulesModal(true)}
+        onExitSkirmish={screen === 'skirmish' ? handleExitSkirmish : undefined}
+      />
+
+      {selectModalMode && (
+        <HouseSelectModal
+          mode={selectModalMode}
+          onClose={() => setSelectModalMode(null)}
+          onOpenGangBuilder={() => {
+            setSelectModalMode(null);
+            setShowGangBuilder(true);
+          }}
+          onConfirm={handleConfirmHouseSelect}
+        />
+      )}
+
+      {showGangBuilder && (
+        <GangBuilderModal
+          onClose={() => setShowGangBuilder(false)}
+          onGangsChanged={(list) => setSavedGangCount(list.length)}
+        />
+      )}
+
+      {postBattleReport && (
+        <PostBattleModal
+          report={postBattleReport}
+          onContinue={() => setPostBattleReport(null)}
+        />
+      )}
+
+      {showRulesModal && (
+        <RulesReferenceModal onClose={() => setShowRulesModal(false)} />
+      )}
+    </RuleReminderProvider>
+  );
+}
+

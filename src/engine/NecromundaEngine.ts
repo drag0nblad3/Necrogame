@@ -1,0 +1,3359 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ArenaBlueprint, SkirmishFighter, SkirmishState, SkirmishVfxEvent } from '../types/game';
+import {
+  animateMiniatureRig,
+  createFighterMiniature,
+  MiniatureHandle,
+  refreshMiniatureEquipment,
+  updateMiniatureStatusPlate,
+} from './miniatures';
+import {
+  buildArenaTerrain,
+  ELEVATION_STEP,
+  snapQuarterCoord,
+  TerrainBuildResult,
+  TILE_SIZE,
+  tileToWorld,
+  worldToTileCoord,
+} from './terrain';
+import { createProceduralTextures, ProceduralTextureSet } from './textures';
+
+export interface HighlightTileSpec {
+  x: number;
+  z: number;
+  kind:
+    | 'move'
+    | 'move_elev1'
+    | 'move_elev2'
+    | 'charge'
+    | 'target'
+    | 'threat'
+    | 'overwatch'
+    | 'blast'
+    | 'deploy'
+    | 'interact'
+    | 'smoke';
+}
+
+export interface MovePathPreviewSpec {
+  waypoints: { x: number; z: number; elevation: number }[];
+  safety: 'safe' | 'caution' | 'danger';
+}
+
+export interface LosPreviewSpec {
+  from: { x: number; z: number; elevation: number };
+  to: { x: number; z: number; elevation: number };
+  status: 'clear' | 'cover' | 'blocked';
+  blockerPoint?: { x: number; z: number; elevation: number };
+}
+
+export interface AreaPreviewSpec {
+  kind: 'blast' | 'template';
+  from: { x: number; z: number; elevation: number };
+  to: { x: number; z: number; elevation: number };
+  color: number;
+}
+
+export interface EngineCallbacks {
+  onSelectFighter: (fighterId: string) => void;
+  onTapTile: (x: number, z: number) => void;
+  onHoverTile?: (x: number | null, z: number | null) => void;
+  onInspectFighter?: (fighterId: string) => void;
+  onInspectTile?: (x: number, z: number) => void;
+}
+
+interface ActiveVfxItem {
+  obj: THREE.Object3D;
+  life: number;
+  maxLife: number;
+  delay?: number;
+  velocity?: THREE.Vector3;
+  gravity?: number;
+  drag?: number;
+  expandRate?: number;
+  spinSpeed?: number;
+  spinAxis?: 'x' | 'y' | 'z';
+  spinRate?: number;
+  targetOpacity?: number;
+  maxOpacity?: number;
+  fadeInFrac?: number;
+  isSprite?: boolean;
+  isVolumetric?: boolean;
+  sharedTex?: boolean;
+  baseScale?: number;
+  startScale?: number;
+}
+
+interface ActiveMovePath {
+  points: THREE.Vector3[];
+  cumLengths: number[];
+  totalLength: number;
+  distance: number;
+  bankAngle: number;
+  isSprint: boolean;
+}
+
+// Reusable scratch objects outside animation loop (Zero GC)
+const _vec3A = new THREE.Vector3();
+const _vec3B = new THREE.Vector3();
+const _vec3C = new THREE.Vector3();
+const _vec3Dir = new THREE.Vector3();
+const _vec3Mid = new THREE.Vector3();
+const _pointerNdc = new THREE.Vector2();
+const _upVec = new THREE.Vector3(0, 1, 0);
+const _quat = new THREE.Quaternion();
+
+function createFloatingCalloutTexture(
+  headline: string,
+  subLine: string | undefined,
+  accentHex: number,
+  isBig: boolean
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const hexStr = `#${accentHex.toString(16).padStart(6, '0')}`;
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${isBig ? 54 : 44}px "Barlow Condensed", "Oswald", sans-serif`;
+    const mainY = subLine ? 72 : 96;
+
+    // Thick dark outline for instant legibility over 3D terrain
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = 'rgba(8, 11, 16, 0.96)';
+    ctx.lineJoin = 'round';
+    ctx.strokeText(headline, 256, mainY);
+
+    ctx.fillStyle = isBig ? '#fef08a' : hexStr;
+    ctx.fillText(headline, 256, mainY);
+
+    if (subLine) {
+      ctx.font = '800 28px "JetBrains Mono", monospace';
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = 'rgba(8, 11, 16, 0.95)';
+      ctx.strokeText(subLine, 256, 134);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(subLine, 256, 134);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createVolumetricCloudTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    // Layered off-center soft radial lobes for organic turbulent volumetric cloud wisps
+    const lobes = [
+      [64, 64, 52, 0.34],
+      [48, 56, 38, 0.28],
+      [80, 58, 36, 0.26],
+      [62, 46, 34, 0.25],
+      [52, 76, 36, 0.25],
+      [78, 74, 34, 0.24],
+      [40, 66, 28, 0.2],
+      [88, 66, 26, 0.19],
+      [64, 84, 30, 0.2],
+      [66, 62, 24, 0.28],
+    ];
+    for (const [x, y, r, alpha] of lobes) {
+      const grad = ctx.createRadialGradient(x, y, r * 0.08, x, y, r);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+      grad.addColorStop(0.45, `rgba(240, 244, 248, ${alpha * 0.62})`);
+      grad.addColorStop(0.78, `rgba(215, 224, 234, ${alpha * 0.22})`);
+      grad.addColorStop(1, 'rgba(200, 212, 224, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createVolumetricFireTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    // Turbulent outer flame corona lobes
+    const lobes = [
+      [64, 64, 56, 0.42],
+      [52, 54, 36, 0.32],
+      [78, 56, 34, 0.3],
+      [62, 44, 32, 0.34],
+      [56, 76, 32, 0.26],
+      [74, 74, 30, 0.25],
+      [64, 60, 26, 0.55],
+    ];
+    for (const [x, y, r, alpha] of lobes) {
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+      grad.addColorStop(0.32, `rgba(255, 246, 220, ${alpha * 0.78})`);
+      grad.addColorStop(0.68, `rgba(255, 210, 160, ${alpha * 0.32})`);
+      grad.addColorStop(1, 'rgba(255, 160, 100, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createVolumetricEmberTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    grad.addColorStop(0.28, 'rgba(255, 236, 170, 0.85)');
+    grad.addColorStop(0.62, 'rgba(255, 145, 50, 0.35)');
+    grad.addColorStop(1, 'rgba(255, 90, 20, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class NecromundaEngine {
+  private container: HTMLElement;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private envTexture: THREE.Texture;
+  private textures: ProceduralTextureSet;
+  private terrain: TerrainBuildResult;
+  private miniatures = new Map<string, MiniatureHandle>();
+  private fightersGroup = new THREE.Group();
+  private vfxGroup = new THREE.Group();
+  private previewGroup = new THREE.Group();
+  private scarsGroup = new THREE.Group();
+  private smokeGroup = new THREE.Group();
+  private smokeMeshes = new Map<string, THREE.Group>();
+  private smokeInspectProxies = new Map<string, THREE.Mesh>();
+  private scarsList: THREE.Object3D[] = [];
+  private showPlates = true;
+  private activeVfx: ActiveVfxItem[] = [];
+  private vfxFlashLight: THREE.PointLight;
+  private vfxFlashLife = 0;
+  private vfxFlashMax = 0.28;
+  private vfxFlashIntensity = 0;
+  private shakeIntensity = 0;
+  private ashMotes: THREE.Points | null = null;
+  private raycaster = new THREE.Raycaster();
+  private callbacks: EngineCallbacks;
+  private arena: ArenaBlueprint;
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
+  private sumpGlow!: THREE.PointLight;
+  private forgeGlowWest!: THREE.PointLight;
+  private forgeGlowEast!: THREE.PointLight;
+  private tacticalFocusLight!: THREE.PointLight;
+  private volumetricBeamsGroup = new THREE.Group();
+  private volumetricBeamUniforms: {
+    uTime: { value: number };
+    uOpacity: { value: number };
+    baseOpacity: number;
+  }[] = [];
+  private spotPools: { light: THREE.SpotLight; baseIntensity: number }[] = [];
+  private pitchBlackActive = false;
+  private lightingScale = 0.6;
+  private fogColorTarget = new THREE.Color();
+  private bgColorTarget = new THREE.Color();
+  private inspectMode = false;
+  private selectedFighterId: string | null = null;
+  private moveQueues = new Map<string, ActiveMovePath>();
+  private animSpeed: 1 | 2 = 1;
+  private cameraTrackFighterId: string | null = null;
+  private lookTarget: { fighterId: string; worldPos: THREE.Vector3 } | null = null;
+  private overwatchPulseMats: THREE.MeshBasicMaterial[] = [];
+  private volSmokeTex!: THREE.CanvasTexture;
+  private volFireTex!: THREE.CanvasTexture;
+  private volEmberTex!: THREE.CanvasTexture;
+  private scarSmokePuffs: {
+    sprite: THREE.Sprite;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    phase: number;
+    speed: number;
+    spinRate: number;
+    owner: THREE.Object3D;
+  }[] = [];
+
+  private clock = new THREE.Clock();
+  private frameId = 0;
+  private disposed = false;
+  private dioramaMode = false;
+
+  // Smooth camera transition state
+  private cameraLerpPos: THREE.Vector3 | null = null;
+  private cameraLerpTarget: THREE.Vector3 | null = null;
+
+  // Tap vs drag detection, multi-touch guard, long-press inspect & hover throttle
+  private pointerDownPos = { x: 0, y: 0, time: 0 };
+  private activePointers = new Set<number>();
+  private longPressTimer: number | null = null;
+  private longPressFired = false;
+  private lastHoverTime = 0;
+  private lastHoverKey = '';
+  private resizeObserver: ResizeObserver;
+
+  constructor(
+    container: HTMLElement,
+    arena: ArenaBlueprint,
+    callbacks: EngineCallbacks,
+    options?: { dioramaMode?: boolean }
+  ) {
+    this.container = container;
+    this.arena = arena;
+    this.callbacks = callbacks;
+    this.dioramaMode = Boolean(options?.dioramaMode);
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    const width = Math.max(container.clientWidth, 320);
+    const height = Math.max(container.clientHeight, 320);
+
+    // 1. WebGL Renderer with Software-WebGL guard & ACES Filmic tone mapping
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.2;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
+    container.appendChild(this.renderer.domElement);
+
+    // 2. Scene, Horizon-Matched Fog, and Mandatory Studio Environment Map
+    this.scene = new THREE.Scene();
+    this.bgColorTarget.set(arena.fogColor);
+    this.fogColorTarget.set(arena.fogColor);
+    this.scene.background = new THREE.Color(arena.fogColor);
+    this.scene.fog = new THREE.FogExp2(arena.fogColor, 0.0085);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.envTexture;
+    this.scene.environmentIntensity = 1.08;
+    pmrem.dispose();
+
+    // 3. Camera (raised near plane to 0.5 for crisp mobile depth buffer precision)
+    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 160);
+    this.camera.position.set(0, 17.5, 20.5);
+
+    // 4. Touch-friendly OrbitControls
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 36;
+    this.controls.maxPolarAngle = Math.PI * 0.44;
+    this.controls.minPolarAngle = 0.18;
+    this.controls.screenSpacePanning = false;
+    this.controls.target.set(0, 0.6, 0);
+    this.controls.autoRotate = this.dioramaMode && !this.isSoftwareGl;
+    this.controls.autoRotateSpeed = 0.85;
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+    this.controls.addEventListener('start', () => {
+      // Cancel scripted camera move/tracking immediately if user touches/drags
+      this.cameraLerpPos = null;
+      this.cameraLerpTarget = null;
+      this.cameraTrackFighterId = null;
+    });
+
+    // 5. High-Contrast Underhive Chiaroscuro Lighting Rig + Volumetric God-Ray Pools
+    this.hemiLight = new THREE.HemisphereLight(0x7ba4cc, 0x24160e, 0.48);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(arena.keyLightColor, 2.35);
+    this.keyLight.position.set(12, 16.5, 9.5);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.width = 1024;
+    this.keyLight.shadow.mapSize.height = 1024;
+    const d = 18;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 54;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.022;
+    this.scene.add(this.keyLight);
+
+    // Cool sump rim backlight for crisp miniature silhouette separation against deep shadows
+    this.rimLight = new THREE.DirectionalLight(0x5eead4, 1.55);
+    this.rimLight.position.set(-16, 10.5, -14);
+    this.scene.add(this.rimLight);
+
+    // Center toxic sump underglow + restrained warm furnace perimeter accents
+    this.sumpGlow = new THREE.PointLight(arena.sumpColor, 3.2, 20, 1.75);
+    this.sumpGlow.position.set(0, 1.5, 0);
+    this.scene.add(this.sumpGlow);
+
+    this.forgeGlowWest = new THREE.PointLight(0xff7d32, 1.4, 18, 1.85);
+    this.forgeGlowWest.position.set(-13.5, 4.0, -9.5);
+    this.scene.add(this.forgeGlowWest);
+
+    this.forgeGlowEast = new THREE.PointLight(0xff9a3c, 1.2, 18, 1.85);
+    this.forgeGlowEast.position.set(13.5, 3.8, 9.5);
+    this.scene.add(this.forgeGlowEast);
+
+    // Non-shadow tactical focus pool tracking selected fighter or camera target
+    this.tacticalFocusLight = new THREE.PointLight(0xffe7c2, 1.8, 14, 1.65);
+    this.tacticalFocusLight.position.set(0, 4.0, 0);
+    this.scene.add(this.tacticalFocusLight);
+
+    // Prominent overhead volumetric god-ray light shafts & focused spotlight pools
+    this.buildVolumetricLighting(arena);
+
+    // Pooled dynamic combat flash light (zero shader recompile during combat)
+    this.vfxFlashLight = new THREE.PointLight(0xffaa33, 0, 14, 1.5);
+    this.vfxFlashLight.position.set(0, 2, 0);
+    this.scene.add(this.vfxFlashLight);
+
+    // Floating Underhive ash embers & smog motes
+    const moteCount = 165;
+    const motePositions = new Float32Array(moteCount * 3);
+    for (let i = 0; i < moteCount; i++) {
+      motePositions[i * 3] = (Math.random() - 0.5) * 34;
+      motePositions[i * 3 + 1] = 0.5 + Math.random() * 11;
+      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 34;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+    const moteMat = new THREE.PointsMaterial({
+      color: 0xffb366,
+      size: 0.14,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    });
+    this.ashMotes = new THREE.Points(moteGeo, moteMat);
+    this.scene.add(this.ashMotes);
+
+    // 6. Procedural Textures, Volumetric VFX Maps & Terrain
+    this.textures = createProceduralTextures(
+      this.renderer.capabilities.getMaxAnisotropy(),
+      arena.sumpColor
+    );
+    this.volSmokeTex = createVolumetricCloudTexture();
+    this.volFireTex = createVolumetricFireTexture();
+    this.volEmberTex = createVolumetricEmberTexture();
+    this.terrain = buildArenaTerrain(arena, this.textures);
+    this.scene.add(this.terrain.terrainGroup);
+    this.scene.add(this.scarsGroup);
+    this.scene.add(this.previewGroup);
+    this.scene.add(this.fightersGroup);
+    this.scene.add(this.smokeGroup);
+    this.scene.add(this.volumetricBeamsGroup);
+    this.scene.add(this.vfxGroup);
+
+    // Pre-warm shaders on GPU
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // 7. Pointer/Touch Event Listeners
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerCancel);
+    dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('contextmenu', this.onContextMenu);
+    dom.addEventListener('webglcontextlost', this.onContextLost);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    // 8. Start Game Loop
+    this.clock.start();
+    this.tick();
+  }
+
+  private ashStormActive = false;
+
+  private buildVolumetricLighting(arena: ArenaBlueprint) {
+    const beamVert = /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vViewNormal = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPosition.xyz);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `;
+
+    const beamFrag = /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uPhase;
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewDir;
+      void main() {
+        float fresnel = pow(clamp(abs(dot(normalize(vViewNormal), normalize(vViewDir))), 0.0, 1.0), 1.85);
+        float bottomFade = smoothstep(0.0, 0.26, vUv.y);
+        float topFade = smoothstep(1.0, 0.72, vUv.y);
+        float verticalGrad = mix(0.45, 1.15, vUv.y) * bottomFade * topFade;
+
+        // Animated light-ray striations & drifting atmospheric dust ribbons
+        float rayA = 0.78 + 0.22 * sin(vUv.x * 25.1327 + uPhase + uTime * 0.24);
+        float rayB = 0.84 + 0.16 * sin(vUv.x * 50.2654 - uTime * 0.35 + uPhase * 1.7);
+        float dust = 0.85 + 0.15 * sin(vUv.y * 14.0 - uTime * 0.85 + vUv.x * 12.56 + uPhase);
+
+        float alpha = fresnel * verticalGrad * rayA * rayB * dust * uOpacity;
+        if (alpha < 0.002) discard;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `;
+
+    interface ShaftSpec {
+      origin: [number, number, number];
+      target: [number, number, number];
+      topR: number;
+      botR: number;
+      color: number;
+      opacity: number;
+      spotIntensity?: number;
+      spotAngle?: number;
+      phase: number;
+    }
+
+    const shafts: ShaftSpec[] = [
+      // 1. Primary warm sodium-amber high-bay shaft cutting diagonally across central arena
+      {
+        origin: [5.4, 15.2, 4.2],
+        target: [1.1, 0.0, 0.8],
+        topR: 1.05,
+        botR: 4.35,
+        color: 0xffb35c,
+        opacity: 0.17,
+        spotIntensity: 34,
+        spotAngle: 0.50,
+        phase: 0.4,
+      },
+      // 2. Cool cyan plasma-conduit skylight shaft over NW gantry sector
+      {
+        origin: [-9.2, 14.8, -8.4],
+        target: [-5.2, 0.0, -4.4],
+        topR: 0.9,
+        botR: 3.7,
+        color: 0x5eead4,
+        opacity: 0.145,
+        spotIntensity: 26,
+        spotAngle: 0.48,
+        phase: 2.1,
+      },
+      // 3. Warm forge-amber shaft cutting into SE chokepoint
+      {
+        origin: [9.8, 14.4, 7.6],
+        target: [5.6, 0.0, 3.8],
+        topR: 0.88,
+        botR: 3.6,
+        color: 0xff8c3a,
+        opacity: 0.15,
+        spotIntensity: 28,
+        spotAngle: 0.48,
+        phase: 4.3,
+      },
+      // 4. Secondary amber high-bay vent beam over northern catwalk
+      {
+        origin: [2.8, 14.6, -9.2],
+        target: [0.4, 0.0, -5.2],
+        topR: 0.72,
+        botR: 2.95,
+        color: 0xffcc7a,
+        opacity: 0.125,
+        phase: 1.3,
+      },
+      // 5. Rising toxic sump vapor glow column from central sump pit
+      {
+        origin: [0.0, 0.2, 0.0],
+        target: [0.0, 7.2, 0.0],
+        topR: 3.1,
+        botR: 1.65,
+        color: arena.sumpColor,
+        opacity: 0.11,
+        phase: 3.5,
+      },
+    ];
+
+    shafts.forEach((spec) => {
+      const p0 = new THREE.Vector3(...spec.origin);
+      const p1 = new THREE.Vector3(...spec.target);
+      const dir = p1.clone().sub(p0);
+      const len = dir.length();
+      const mid = p0.clone().add(p1).multiplyScalar(0.5);
+
+      const geo = new THREE.CylinderGeometry(spec.topR, spec.botR, len, 24, 1, true);
+      const uTime = { value: 0 };
+      const uOpacity = { value: spec.opacity };
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(spec.color) },
+          uTime,
+          uOpacity,
+          uPhase: { value: spec.phase },
+        },
+        vertexShader: beamVert,
+        fragmentShader: beamFrag,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+
+      const beam = new THREE.Mesh(geo, mat);
+      beam.position.copy(mid);
+      // Cylinder +Y points from p1 (bottom) toward p0 (top) so UV.y = 1 is at light source
+      const axisUp = p0.clone().sub(p1).normalize();
+      beam.quaternion.setFromUnitVectors(_upVec, axisUp);
+      beam.renderOrder = 3;
+      this.volumetricBeamsGroup.add(beam);
+      this.volumetricBeamUniforms.push({ uTime, uOpacity, baseOpacity: spec.opacity });
+
+      if (spec.spotIntensity && !this.isSoftwareGl) {
+        const spot = new THREE.SpotLight(
+          spec.color,
+          spec.spotIntensity,
+          28,
+          spec.spotAngle ?? 0.48,
+          0.68,
+          1.45
+        );
+        spot.position.copy(p0);
+        spot.target.position.copy(p1);
+        spot.castShadow = false;
+        this.scene.add(spot);
+        this.scene.add(spot.target);
+        this.spotPools.push({ light: spot, baseIntensity: spec.spotIntensity });
+      }
+    });
+  }
+
+  public setAnimSpeed(speed: 1 | 2) {
+    this.animSpeed = speed;
+  }
+
+  public isAnyFighterMoving(): boolean {
+    return this.moveQueues.size > 0;
+  }
+
+  public hasActiveCombatVfx(): boolean {
+    return this.activeVfx.length > 0;
+  }
+
+  public setCameraTrackFighter(fighterId: string | null) {
+    this.cameraTrackFighterId = fighterId;
+    if (fighterId) {
+      this.cameraLerpPos = null;
+      this.cameraLerpTarget = null;
+    }
+  }
+
+  public setLightingScale(scale: number) {
+    this.lightingScale = THREE.MathUtils.clamp(scale, 0, 1);
+    this.refreshTargetAtmosphereColors();
+  }
+
+  public setInspectMode(enabled: boolean) {
+    this.inspectMode = enabled;
+    this.renderer.domElement.style.cursor = enabled ? 'help' : '';
+  }
+
+  public setPitchBlack(enabled: boolean) {
+    this.setEnvironmentLighting(enabled, this.ashStormActive);
+  }
+
+  public setEnvironmentLighting(pitchBlack: boolean, ashStorm: boolean) {
+    if (this.pitchBlackActive === pitchBlack && this.ashStormActive === ashStorm) return;
+    this.pitchBlackActive = pitchBlack;
+    this.ashStormActive = ashStorm;
+    this.refreshTargetAtmosphereColors();
+  }
+
+  private refreshTargetAtmosphereColors() {
+    if (this.ashStormActive) {
+      this.bgColorTarget.setHex(0x422b16);
+      this.fogColorTarget.setHex(0x52361c);
+    } else if (this.pitchBlackActive) {
+      // Deep slate-indigo rather than dead black so silhouettes stay readable
+      this.bgColorTarget.setHex(0x0b101b);
+      this.fogColorTarget.setHex(0x0e1524);
+    } else {
+      const base = new THREE.Color(this.arena.fogColor);
+      const brightLift = new THREE.Color(0x283546);
+      this.bgColorTarget.copy(base).lerp(brightLift, this.lightingScale * 0.45);
+      this.fogColorTarget.copy(this.bgColorTarget);
+    }
+  }
+
+  public updateCallbacks(callbacks: EngineCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private handleResize() {
+    if (this.disposed) return;
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  }
+
+  private clearLongPressTimer() {
+    if (this.longPressTimer !== null) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  }
+
+  private runInspectRaycast(clientX: number, clientY: number) {
+    if (this.dioramaMode) return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    _pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(_pointerNdc, this.camera);
+
+    // 1. Check visible fighters first
+    const fighterProxies: THREE.Object3D[] = [];
+    this.miniatures.forEach((m) => {
+      if (m.group.visible) fighterProxies.push(m.hitProxy);
+    });
+    const fighterHits = this.raycaster.intersectObjects(fighterProxies, false);
+    if (fighterHits.length > 0) {
+      const fId = fighterHits[0].object.userData.fighterId as string;
+      if (fId) {
+        this.callbacks.onInspectFighter?.(fId);
+        return;
+      }
+    }
+
+    // 2. Check active volumetric smoke cloud proxies
+    if (this.smokeInspectProxies.size > 0) {
+      const smokeProxies = Array.from(this.smokeInspectProxies.values());
+      const smokeHits = this.raycaster.intersectObjects(smokeProxies, false);
+      if (smokeHits.length > 0) {
+        const { tileX, tileZ } = smokeHits[0].object.userData;
+        if (typeof tileX === 'number' && typeof tileZ === 'number') {
+          this.callbacks.onInspectTile?.(tileX, tileZ);
+          return;
+        }
+      }
+    }
+
+    // 3. Check full-coverage terrain & prop inspection proxies
+    const tileHits = this.raycaster.intersectObjects(this.terrain.inspectProxies, false);
+    if (tileHits.length > 0) {
+      const { tileX, tileZ } = tileHits[0].object.userData;
+      if (typeof tileX === 'number' && typeof tileZ === 'number') {
+        this.callbacks.onInspectTile?.(tileX, tileZ);
+      }
+    }
+  }
+
+  private onPointerDown = (e: PointerEvent) => {
+    this.activePointers.add(e.pointerId);
+    // Multi-touch (pinch-zoom / two-finger pan) immediately cancels long-press inspect
+    if (this.activePointers.size > 1) {
+      this.clearLongPressTimer();
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    this.pointerDownPos = { x: e.clientX, y: e.clientY, time: performance.now() };
+    this.longPressFired = false;
+    this.clearLongPressTimer();
+
+    if (!this.dioramaMode && !this.inspectMode) {
+      const cx = e.clientX;
+      const cy = e.clientY;
+      this.longPressTimer = window.setTimeout(() => {
+        this.longPressTimer = null;
+        if (this.disposed || this.activePointers.size !== 1) return;
+        this.longPressFired = true;
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(14);
+          } catch {
+            // ignore
+          }
+        }
+        this.runInspectRaycast(cx, cy);
+      }, 650);
+    }
+  };
+
+  private pickQuarterCoord(hit: THREE.Intersection): { x: number; z: number } {
+    const { tileX, tileZ } = hit.object.userData as { tileX: number; tileZ: number };
+    const raw = worldToTileCoord(hit.point.x, hit.point.z, this.arena);
+    const clampedX = Math.max(tileX - 0.5, Math.min(tileX + 0.5, raw.x));
+    const clampedZ = Math.max(tileZ - 0.5, Math.min(tileZ + 0.5, raw.z));
+    return {
+      x: Math.max(0, Math.min(this.arena.width - 1, snapQuarterCoord(clampedX))),
+      z: Math.max(0, Math.min(this.arena.depth - 1, snapQuarterCoord(clampedZ))),
+    };
+  }
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (this.longPressTimer !== null) {
+      const dx = e.clientX - this.pointerDownPos.x;
+      const dy = e.clientY - this.pointerDownPos.y;
+      if (Math.hypot(dx, dy) > 12) {
+        this.clearLongPressTimer();
+      }
+    }
+
+    if (this.dioramaMode || !this.callbacks.onHoverTile || e.pointerType === 'touch') return;
+    const now = performance.now();
+    if (now - this.lastHoverTime < 22) return;
+    this.lastHoverTime = now;
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(_pointerNdc, this.camera);
+
+    const tileHits = this.raycaster.intersectObjects(this.terrain.tileProxies, false);
+    if (tileHits.length > 0) {
+      const { x, z } = this.pickQuarterCoord(tileHits[0]);
+      const key = `${Math.round(x * 4)},${Math.round(z * 4)}`;
+      if (key !== this.lastHoverKey) {
+        this.lastHoverKey = key;
+        this.callbacks.onHoverTile(x, z);
+      }
+    } else if (this.lastHoverKey !== '') {
+      this.lastHoverKey = '';
+      this.callbacks.onHoverTile(null, null);
+    }
+  };
+
+  private onPointerCancel = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    this.clearLongPressTimer();
+  };
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (this.dioramaMode) return;
+    e.preventDefault();
+    this.clearLongPressTimer();
+    this.runInspectRaycast(e.clientX, e.clientY);
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    this.clearLongPressTimer();
+
+    if (this.dioramaMode) return;
+    if (this.longPressFired) {
+      this.longPressFired = false;
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    const dx = e.clientX - this.pointerDownPos.x;
+    const dy = e.clientY - this.pointerDownPos.y;
+    const elapsed = performance.now() - this.pointerDownPos.time;
+    // Ignore drags / orbits — only crisp taps trigger picking
+    if (Math.hypot(dx, dy) > 14 || elapsed > 450) return;
+
+    if (this.inspectMode) {
+      this.runInspectRaycast(e.clientX, e.clientY);
+      return;
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(_pointerNdc, this.camera);
+
+    // 1. Check fighter hit proxies first
+    const fighterProxies: THREE.Object3D[] = [];
+    this.miniatures.forEach((m) => {
+      if (m.group.visible) fighterProxies.push(m.hitProxy);
+    });
+    const fighterHits = this.raycaster.intersectObjects(fighterProxies, false);
+    if (fighterHits.length > 0) {
+      const fId = fighterHits[0].object.userData.fighterId as string;
+      if (fId) {
+        this.callbacks.onSelectFighter(fId);
+        return;
+      }
+    }
+
+    // 2. Check walkable tiles (snapped to 0.25 quarter-inch sub-grid)
+    const tileHits = this.raycaster.intersectObjects(this.terrain.tileProxies, false);
+    if (tileHits.length > 0) {
+      const { tileX, tileZ } = tileHits[0].object.userData;
+      if (typeof tileX === 'number' && typeof tileZ === 'number') {
+        const snapped = this.pickQuarterCoord(tileHits[0]);
+        this.callbacks.onTapTile(snapped.x, snapped.z);
+      }
+    }
+  };
+
+  public syncWorldProps(state: SkirmishState) {
+    // 1. Sync Zone Mortalis Blast Door states (red lamp = sealed, green lamp = open)
+    this.terrain.doorMeshes.forEach((rig, key) => {
+      const isClosed = Boolean(state.doorStates[key]);
+      rig.targetClosed = isClosed;
+      rig.lampMat.color.setHex(isClosed ? 0xef4444 : 0x22c55e);
+      rig.lampMat.emissive.setHex(isClosed ? 0xef4444 : 0x22c55e);
+    });
+
+    // 2. Sync Looted Caskets (hide picked-up objective beacons)
+    this.terrain.objectiveMeshes.forEach((obj, key) => {
+      obj.visible = !state.lootedTiles.includes(key);
+    });
+
+    // 3. Sync Sabotage Promethium Generator Core
+    if (this.terrain.generatorRig && state.generatorTarget) {
+      const alive = state.generatorTarget.wounds > 0;
+      this.terrain.generatorRig.group.visible = alive;
+      if (alive) {
+        const dmgRatio = 1 - state.generatorTarget.wounds / state.generatorTarget.maxWounds;
+        this.terrain.generatorRig.coreMat.emissive.setHex(dmgRatio >= 0.5 ? 0xef4444 : 0xea580c);
+        this.terrain.generatorRig.coreMat.emissiveIntensity = 1.4 + dmgRatio * 1.4;
+      }
+    }
+
+    // 3b. Sync Explosive Promethium Barrels & Collapsed Fragile Catwalks
+    const detonated = state.detonatedBarrels || [];
+    this.terrain.barrelMeshes.forEach((obj, key) => {
+      obj.visible = !detonated.includes(key);
+    });
+    const collapsed = state.collapsedTiles || [];
+    this.terrain.fragileTileMeshes.forEach((obj, key) => {
+      obj.visible = !collapsed.includes(key);
+    });
+
+    // 4. Sync 3D Volumetric Smoke Clouds (layered billowing billboard sprites)
+    const activeSmokeIds = new Set(state.smokeClouds.map((c) => c.id));
+    this.smokeMeshes.forEach((grp, id) => {
+      if (!activeSmokeIds.has(id)) {
+        this.smokeGroup.remove(grp);
+        grp.traverse((o) => {
+          if (o instanceof THREE.Sprite) {
+            // Dispose material only — volSmokeTex is shared across engine
+            o.material.dispose();
+          } else if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+            else o.material.dispose();
+          }
+        });
+        this.smokeMeshes.delete(id);
+        this.smokeInspectProxies.delete(id);
+      }
+    });
+
+    const smokeTints = [0xdbe4ee, 0xb8c5d6, 0x94a3b8, 0x64748b, 0xcbd5e1];
+    state.smokeClouds.forEach((cloud) => {
+      if (this.smokeMeshes.has(cloud.id)) return;
+      const grp = new THREE.Group();
+      const center = tileToWorld(cloud.x, cloud.z, cloud.elevation, this.arena);
+      grp.position.copy(center);
+
+      // 14 staggered soft volumetric cloud sprites forming a dense swirling smoke bank
+      const puffSpecs: [number, number, number, number, number][] = [
+        [0, 0.92, 0, 2.35, 0.56],
+        [-0.78, 0.78, 0.52, 1.95, 0.52],
+        [0.82, 0.86, -0.45, 2.02, 0.5],
+        [0.52, 1.38, 0.64, 1.88, 0.48],
+        [-0.58, 1.32, -0.58, 1.82, 0.48],
+        [0.05, 1.82, 0.12, 1.72, 0.44],
+        [-0.95, 0.62, -0.32, 1.65, 0.45],
+        [0.92, 0.66, 0.42, 1.7, 0.46],
+        [0.12, 0.6, 0.85, 1.68, 0.46],
+        [-0.18, 0.64, -0.84, 1.64, 0.45],
+        [0.45, 1.65, -0.42, 1.56, 0.4],
+        [-0.48, 1.62, 0.46, 1.54, 0.4],
+        [0, 1.25, 0.04, 2.15, 0.54],
+        [0.18, 2.12, -0.1, 1.38, 0.34],
+      ];
+      puffSpecs.forEach(([px, py, pz, scale, op], idx) => {
+        const sprMat = new THREE.SpriteMaterial({
+          map: this.volSmokeTex,
+          color: smokeTints[idx % smokeTints.length],
+          transparent: true,
+          opacity: op,
+          depthWrite: false,
+          rotation: (idx * 1.37) % (Math.PI * 2),
+        });
+        const puff = new THREE.Sprite(sprMat);
+        puff.position.set(px, py, pz);
+        puff.scale.set(scale, scale, 1);
+        puff.userData = {
+          baseY: py,
+          spinRate: (idx % 2 === 0 ? 1 : -1) * (0.14 + (idx % 4) * 0.055),
+          bobPhase: idx * 0.85,
+        };
+        grp.add(puff);
+      });
+
+      // Invisible inspect proxy so tapping/long-pressing smoke cloud inspects the cloud rules
+      const smokeProxy = new THREE.Mesh(
+        new THREE.SphereGeometry(1.4, 8, 6),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      smokeProxy.position.set(0, 1.15, 0);
+      smokeProxy.userData = { kind: 'inspect_tile', tileX: cloud.x, tileZ: cloud.z };
+      grp.add(smokeProxy);
+      this.smokeInspectProxies.set(cloud.id, smokeProxy);
+
+      this.smokeGroup.add(grp);
+      this.smokeMeshes.set(cloud.id, grp);
+    });
+  }
+
+  private fighterWorldPos(
+    x: number,
+    z: number,
+    elevation: number,
+    out = new THREE.Vector3(),
+    _fighterId?: string
+  ): THREE.Vector3 {
+    tileToWorld(x, z, elevation, this.arena, out);
+    const ix = Math.round(x);
+    const iz = Math.round(z);
+    const tile = this.arena.tiles.find((t) => t.x === ix && t.z === iz);
+    if (tile?.hasStairs) {
+      out.y += ELEVATION_STEP * 0.48;
+    }
+    return out;
+  }
+
+  public syncFighters(fighters: SkirmishFighter[], selectedFighterId: string | null) {
+    this.selectedFighterId = selectedFighterId;
+    const activeIds = new Set<string>();
+
+    fighters.forEach((f) => {
+      activeIds.add(f.id);
+      let handle = this.miniatures.get(f.id);
+      if (!handle) {
+        handle = createFighterMiniature(f, this.textures.baseAlbedo);
+        this.fighterWorldPos(f.x, f.z, f.elevation, handle.targetPos, f.id);
+        handle.group.position.copy(handle.targetPos);
+        handle.group.rotation.y = f.facing;
+        this.fightersGroup.add(handle.group);
+        this.miniatures.set(f.id, handle);
+      }
+
+      const isOoa = f.condition === 'out_of_action';
+      handle.group.visible = !isOoa;
+      if (isOoa) return;
+
+      // Live swap 3D weapon & offhand equipment when player switches weapons
+      refreshMiniatureEquipment(handle, f);
+
+      this.fighterWorldPos(f.x, f.z, f.elevation, handle.targetPos, f.id);
+      handle.targetFacing = f.facing;
+
+      // Selection ring, Aim reticle, and persistent Blaze flames
+      handle.selectRing.visible = f.id === selectedFighterId;
+      handle.aimRing.visible = Boolean(f.aimed && f.condition === 'standing');
+      handle.fireGroup.visible = Boolean(f.onFire);
+
+      // Status ring color: Ready vs Activated vs Seriously Injured vs On Fire
+      if (f.condition === 'seriously_injured') {
+        handle.statusRingMat.color.setHex(0xdc2626);
+        handle.statusRingMat.opacity = 0.9;
+      } else if (f.onFire) {
+        handle.statusRingMat.color.setHex(0xf97316);
+        handle.statusRingMat.opacity = 0.95;
+      } else if (f.activated) {
+        handle.statusRingMat.color.setHex(0x475569);
+        handle.statusRingMat.opacity = 0.45;
+      } else if (f.team === 'player') {
+        handle.statusRingMat.color.setHex(0xe89b2d);
+        handle.statusRingMat.opacity = 0.9;
+      } else {
+        handle.statusRingMat.color.setHex(0xef4444);
+        handle.statusRingMat.opacity = 0.85;
+      }
+
+      // Pinned or Seriously Injured tilts miniature prone cleanly
+      const targetTilt =
+        f.condition === 'seriously_injured'
+          ? Math.PI * 0.46
+          : f.condition === 'pinned'
+          ? Math.PI * 0.34
+          : 0;
+      handle.bodyPivot.rotation.x = targetTilt;
+      handle.bodyPivot.position.y = f.condition === 'standing' ? 0.11 : 0.22;
+
+      // Update wound pips & cached world-space overhead plate
+      handle.woundPips.forEach((pip, idx) => {
+        pip.visible = !this.showPlates && idx < f.currentWounds;
+      });
+      handle.statusPlate.visible = this.showPlates && !this.dioramaMode;
+      if (this.showPlates && !this.dioramaMode) {
+        updateMiniatureStatusPlate(handle, f, f.id === selectedFighterId);
+      }
+    });
+
+    // Remove stale fighters if arena reset
+    this.miniatures.forEach((handle, id) => {
+      if (!activeIds.has(id)) {
+        const spMat = handle.statusPlate.material as THREE.SpriteMaterial;
+        spMat.map?.dispose();
+        spMat.dispose();
+        this.fightersGroup.remove(handle.group);
+        this.miniatures.delete(id);
+      }
+    });
+  }
+
+  public setShowPlates(show: boolean) {
+    this.showPlates = show;
+    this.miniatures.forEach((handle) => {
+      handle.statusPlate.visible = show && !this.dioramaMode;
+      handle.woundPips.forEach((pip) => {
+        if (show) pip.visible = false;
+      });
+    });
+  }
+
+  public enqueueFighterPath(
+    fighterId: string,
+    tiles: { x: number; z: number; elevation: number }[],
+    isSprint = false
+  ) {
+    if (tiles.length < 2) {
+      this.moveQueues.delete(fighterId);
+      return;
+    }
+
+    const handle = this.miniatures.get(fighterId);
+    const ctrlPts: THREE.Vector3[] = [];
+    if (handle) {
+      ctrlPts.push(handle.group.position.clone());
+    } else {
+      ctrlPts.push(
+        this.fighterWorldPos(tiles[0].x, tiles[0].z, tiles[0].elevation, new THREE.Vector3(), fighterId)
+      );
+    }
+
+    for (let i = 1; i < tiles.length; i++) {
+      const prev = tiles[i - 1];
+      const wp = tiles[i];
+      const nextWorld = this.fighterWorldPos(
+        wp.x,
+        wp.z,
+        wp.elevation,
+        new THREE.Vector3(),
+        fighterId
+      );
+      // Detect 2-tile gantry gap leap and inject a smooth parabolic mid-air arc waypoint
+      const gridStepDist = Math.hypot(wp.x - prev.x, wp.z - prev.z);
+      if (gridStepDist >= 1.85) {
+        const lastPt = ctrlPts[ctrlPts.length - 1];
+        const midLeap = lastPt.clone().lerp(nextWorld, 0.5);
+        midLeap.y = Math.max(lastPt.y, nextWorld.y) + 0.72;
+        ctrlPts.push(midLeap);
+      }
+      ctrlPts.push(nextWorld);
+    }
+
+    // Deduplicate near-identical consecutive control points so CatmullRomCurve3 never divides by 0
+    const cleanCtrl: THREE.Vector3[] = [ctrlPts[0]];
+    for (let i = 1; i < ctrlPts.length; i++) {
+      if (ctrlPts[i].distanceToSquared(cleanCtrl[cleanCtrl.length - 1]) > 0.0025) {
+        cleanCtrl.push(ctrlPts[i]);
+      }
+    }
+    if (cleanCtrl.length < 2) {
+      this.moveQueues.delete(fighterId);
+      return;
+    }
+
+    // Sample smooth Catmull-Rom spline (~8 sub-samples per segment) for organic non-blocky movement
+    let sampled: THREE.Vector3[];
+    if (cleanCtrl.length === 2) {
+      sampled = [];
+      const steps = 10;
+      for (let i = 0; i <= steps; i++) {
+        sampled.push(cleanCtrl[0].clone().lerp(cleanCtrl[1], i / steps));
+      }
+    } else {
+      const curve = new THREE.CatmullRomCurve3(cleanCtrl, false, 'centripetal', 0.45);
+      const divisions = Math.min(72, Math.max(14, (cleanCtrl.length - 1) * 9));
+      sampled = curve.getPoints(divisions);
+    }
+
+    const cumLengths: number[] = [0];
+    let totalLength = 0;
+    for (let i = 1; i < sampled.length; i++) {
+      totalLength += sampled[i].distanceTo(sampled[i - 1]);
+      cumLengths.push(totalLength);
+    }
+    if (totalLength < 0.05) {
+      this.moveQueues.delete(fighterId);
+      return;
+    }
+
+    this.moveQueues.set(fighterId, {
+      points: sampled,
+      cumLengths,
+      totalLength,
+      distance: 0,
+      bankAngle: 0,
+      isSprint,
+    });
+  }
+
+  public clearFighterPath(fighterId: string) {
+    this.moveQueues.delete(fighterId);
+  }
+
+  public setLookTarget(
+    fighterId: string | null,
+    targetTile: { x: number; z: number; elevation: number } | null
+  ) {
+    if (!fighterId || !targetTile) {
+      this.lookTarget = null;
+      return;
+    }
+    const worldPos = this.fighterWorldPos(targetTile.x, targetTile.z, targetTile.elevation);
+    this.lookTarget = { fighterId, worldPos };
+  }
+
+  public setHighlights(highlights: HighlightTileSpec[]) {
+    this.overwatchPulseMats = [];
+    this.terrain.highlightMeshes.forEach((mesh) => {
+      mesh.visible = false;
+    });
+
+    highlights.forEach((h) => {
+      const mesh = this.terrain.highlightMeshes.get(`${Math.round(h.x)},${Math.round(h.z)}`);
+      if (!mesh) return;
+      mesh.visible = true;
+      const mat = mesh.material as THREE.MeshBasicMaterial;
+      if (h.kind === 'move') {
+        mat.color.setHex(0x38bdf8); // Ground level sky cyan
+        mat.opacity = 0.72;
+      } else if (h.kind === 'move_elev1') {
+        mat.color.setHex(0x34d399); // Level 1 gantry emerald
+        mat.opacity = 0.78;
+      } else if (h.kind === 'move_elev2') {
+        mat.color.setHex(0xfbbf24); // Level 2 catwalk gold
+        mat.opacity = 0.82;
+      } else if (h.kind === 'deploy') {
+        mat.color.setHex(0x22c55e); // Pre-battle deployment emerald
+        mat.opacity = 0.65;
+      } else if (h.kind === 'interact') {
+        mat.color.setHex(0xfbbf24); // Door / Loot interaction gold
+        mat.opacity = 0.86;
+      } else if (h.kind === 'smoke') {
+        mat.color.setHex(0x94a3b8); // Smoke grenade drop zone slate
+        mat.opacity = 0.74;
+      } else if (h.kind === 'charge') {
+        mat.color.setHex(0xe89b2d);
+        mat.opacity = 0.82;
+      } else if (h.kind === 'overwatch') {
+        mat.color.setHex(0xff2a55);
+        mat.opacity = 0.72;
+        this.overwatchPulseMats.push(mat);
+      } else if (h.kind === 'threat') {
+        mat.color.setHex(0xe11d48);
+        mat.opacity = 0.36;
+      } else if (h.kind === 'blast') {
+        mat.color.setHex(0xf97316);
+        mat.opacity = 0.76;
+      } else {
+        mat.color.setHex(0xef4444);
+        mat.opacity = 0.88;
+      }
+    });
+  }
+
+  private clearPreviewGroup() {
+    while (this.previewGroup.children.length > 0) {
+      const child = this.previewGroup.children[0];
+      this.previewGroup.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+    }
+  }
+
+  public setTacticalPreview(
+    los: LosPreviewSpec | null,
+    area: AreaPreviewSpec | null,
+    movePath: MovePathPreviewSpec | null = null
+  ) {
+    this.clearPreviewGroup();
+
+    // 1. 3D Line-of-Sight & Cover Laser Preview
+    if (los) {
+      tileToWorld(los.from.x, los.from.z, los.from.elevation, this.arena, _vec3A);
+      _vec3A.y += 1.08;
+      const endSpec = los.status === 'blocked' && los.blockerPoint ? los.blockerPoint : los.to;
+      tileToWorld(endSpec.x, endSpec.z, endSpec.elevation, this.arena, _vec3B);
+      _vec3B.y += los.status === 'blocked' ? 1.02 : 0.98;
+
+      _vec3Dir.subVectors(_vec3B, _vec3A);
+      const len = Math.max(0.2, _vec3Dir.length());
+      _vec3Dir.normalize();
+
+      const laserColor =
+        los.status === 'clear' ? 0x4ade80 : los.status === 'cover' ? 0xf59e0b : 0xef4444;
+
+      if (los.status === 'cover') {
+        // Segmented amber laser dashes to signify partial cover
+        const segCount = Math.max(4, Math.min(14, Math.floor(len * 2.2)));
+        const segLen = (len / segCount) * 0.56;
+        for (let i = 0; i < segCount; i++) {
+          const frac = (i + 0.5) / segCount;
+          const seg = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.026, 0.026, segLen, 6),
+            new THREE.MeshBasicMaterial({
+              color: laserColor,
+              transparent: true,
+              opacity: 0.9,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            })
+          );
+          seg.position.lerpVectors(_vec3A, _vec3B, frac);
+          _quat.setFromUnitVectors(_upVec, _vec3Dir);
+          seg.quaternion.copy(_quat);
+          this.previewGroup.add(seg);
+        }
+      } else {
+        const beam = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.026, 0.026, len, 6),
+          new THREE.MeshBasicMaterial({
+            color: laserColor,
+            transparent: true,
+            opacity: 0.9,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
+        beam.position.copy(_vec3Mid);
+        _quat.setFromUnitVectors(_upVec, _vec3Dir);
+        beam.quaternion.copy(_quat);
+        this.previewGroup.add(beam);
+      }
+
+      // Impact or Blocker reticle at end of sightline
+      if (los.status === 'blocked') {
+        const crossGroup = new THREE.Group();
+        crossGroup.position.copy(_vec3B);
+        const barGeo = new THREE.BoxGeometry(0.62, 0.09, 0.09);
+        const barMat = new THREE.MeshBasicMaterial({
+          color: 0xef4444,
+          transparent: true,
+          opacity: 0.95,
+          depthTest: false,
+        });
+        const b1 = new THREE.Mesh(barGeo, barMat);
+        b1.rotation.z = Math.PI / 4;
+        const b2 = new THREE.Mesh(barGeo, barMat);
+        b2.rotation.z = -Math.PI / 4;
+        crossGroup.add(b1, b2);
+        crossGroup.userData.spinY = true;
+        this.previewGroup.add(crossGroup);
+      } else {
+        const reticle = new THREE.Mesh(
+          new THREE.RingGeometry(0.42, 0.52, 20),
+          new THREE.MeshBasicMaterial({
+            color: laserColor,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.85,
+            depthWrite: false,
+          })
+        );
+        reticle.rotation.x = -Math.PI / 2;
+        reticle.position.set(_vec3B.x, _vec3B.y - 0.88, _vec3B.z);
+        this.previewGroup.add(reticle);
+      }
+    }
+
+    // 2. 3D Blast (3" Ring) or Template (Flame/Web Cone) Footprint Preview
+    if (area) {
+      tileToWorld(area.from.x, area.from.z, area.from.elevation, this.arena, _vec3A);
+      tileToWorld(area.to.x, area.to.z, area.to.elevation, this.arena, _vec3B);
+
+      if (area.kind === 'blast') {
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(2.85, 28),
+          new THREE.MeshBasicMaterial({
+            color: area.color,
+            transparent: true,
+            opacity: 0.22,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        disc.rotation.x = -Math.PI / 2;
+        disc.position.set(_vec3B.x, _vec3B.y + 0.08, _vec3B.z);
+
+        const rim = new THREE.Mesh(
+          new THREE.RingGeometry(2.72, 2.9, 32),
+          new THREE.MeshBasicMaterial({
+            color: area.color,
+            transparent: true,
+            opacity: 0.88,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        rim.rotation.x = -Math.PI / 2;
+        rim.position.set(_vec3B.x, _vec3B.y + 0.09, _vec3B.z);
+        this.previewGroup.add(disc, rim);
+      } else {
+        // Template cone wedge projected along floor from attacker toward target
+        const dx = _vec3B.x - _vec3A.x;
+        const dz = _vec3B.z - _vec3A.z;
+        const coneLen = Math.min(7.2, Math.max(3.4, Math.hypot(dx, dz) + 1.2));
+        const angle = Math.atan2(dx, dz);
+        const coneShape = new THREE.Shape();
+        coneShape.moveTo(0, 0);
+        coneShape.lineTo(-coneLen * 0.34, coneLen);
+        coneShape.lineTo(coneLen * 0.34, coneLen);
+        coneShape.closePath();
+
+        const wedge = new THREE.Mesh(
+          new THREE.ShapeGeometry(coneShape),
+          new THREE.MeshBasicMaterial({
+            color: area.color,
+            transparent: true,
+            opacity: 0.28,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        wedge.rotation.x = Math.PI / 2;
+        wedge.rotation.z = -angle;
+        wedge.position.set(_vec3A.x, _vec3A.y + 0.09, _vec3A.z);
+        this.previewGroup.add(wedge);
+      }
+    }
+
+    // 3. Smooth Curved 3D Spline Move Path Preview Ribbon & Destination Beacon
+    if (movePath && movePath.waypoints.length >= 2) {
+      const pathColor =
+        movePath.safety === 'safe'
+          ? 0x34d399
+          : movePath.safety === 'caution'
+          ? 0xfbbf24
+          : 0xf43f5e;
+
+      const fId = this.selectedFighterId ?? undefined;
+      const worldPts: THREE.Vector3[] = [];
+      for (let i = 0; i < movePath.waypoints.length; i++) {
+        const wp = movePath.waypoints[i];
+        const p = this.fighterWorldPos(wp.x, wp.z, wp.elevation, new THREE.Vector3(), fId);
+        p.y += 0.14;
+        if (i > 0) {
+          const prev = movePath.waypoints[i - 1];
+          if (Math.hypot(wp.x - prev.x, wp.z - prev.z) >= 1.85) {
+            const mid = worldPts[worldPts.length - 1].clone().lerp(p, 0.5);
+            mid.y = Math.max(worldPts[worldPts.length - 1].y, p.y) + 0.72;
+            worldPts.push(mid);
+          }
+        }
+        worldPts.push(p);
+      }
+
+      if (worldPts.length >= 2) {
+        const curve = new THREE.CatmullRomCurve3(worldPts, false, 'centripetal', 0.45);
+        const tubularSegments = Math.min(64, Math.max(14, worldPts.length * 9));
+        const ribbonGeo = new THREE.TubeGeometry(curve, tubularSegments, 0.055, 8, false);
+        const ribbon = new THREE.Mesh(
+          ribbonGeo,
+          new THREE.MeshBasicMaterial({
+            color: pathColor,
+            transparent: true,
+            opacity: 0.9,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        this.previewGroup.add(ribbon);
+      }
+
+      // Pulsing destination halo + subtle beacon column
+      const dest = worldPts[worldPts.length - 1];
+      const halo = new THREE.Mesh(
+        new THREE.RingGeometry(0.46, 0.64, 24),
+        new THREE.MeshBasicMaterial({
+          color: pathColor,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.92,
+          depthWrite: false,
+        })
+      );
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.set(dest.x, dest.y - 0.05, dest.z);
+      halo.userData.pulseScale = true;
+      this.previewGroup.add(halo);
+
+      const innerDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(0.42, 20),
+        new THREE.MeshBasicMaterial({
+          color: pathColor,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+        })
+      );
+      innerDisc.rotation.x = -Math.PI / 2;
+      innerDisc.position.set(dest.x, dest.y - 0.06, dest.z);
+      this.previewGroup.add(innerDisc);
+
+      const pin = new THREE.Mesh(
+        new THREE.ConeGeometry(0.16, 0.36, 4),
+        new THREE.MeshBasicMaterial({
+          color: pathColor,
+          transparent: true,
+          opacity: 0.92,
+          depthWrite: false,
+        })
+      );
+      pin.rotation.x = Math.PI;
+      pin.position.set(dest.x, dest.y + 1.05, dest.z);
+      pin.userData.spinY = true;
+      this.previewGroup.add(pin);
+
+      // Local quarter-inch (0.25") snap tick dots around destination so sub-grid precision reads cleanly
+      const subStepWorld = TILE_SIZE * 0.25;
+      const tickGeo = new THREE.CircleGeometry(0.045, 8);
+      const tickMat = new THREE.MeshBasicMaterial({
+        color: pathColor,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      });
+      for (let gx = -2; gx <= 2; gx++) {
+        for (let gz = -2; gz <= 2; gz++) {
+          if (gx === 0 && gz === 0) continue;
+          if (Math.abs(gx) + Math.abs(gz) > 3) continue;
+          const tick = new THREE.Mesh(tickGeo, tickMat);
+          tick.rotation.x = -Math.PI / 2;
+          tick.position.set(dest.x + gx * subStepWorld, dest.y - 0.055, dest.z + gz * subStepWorld);
+          this.previewGroup.add(tick);
+        }
+      }
+    }
+  }
+
+  private addPersistentBattleScar(
+    pos: THREE.Vector3,
+    kind: 'scorch' | 'casualty' | 'shells'
+  ) {
+    const scarGroup = new THREE.Group();
+    if (kind === 'shells') {
+      // Scattered glinting brass shell casings near ballistic firing positions
+      const casingCount = 5 + Math.floor(Math.random() * 3);
+      const brassMat = new THREE.MeshStandardMaterial({
+        color: 0xd9a036,
+        metalness: 0.88,
+        roughness: 0.24,
+      });
+      const casingGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.075, 6);
+      for (let i = 0; i < casingCount; i++) {
+        const shell = new THREE.Mesh(casingGeo, brassMat);
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 0.22 + Math.random() * 0.42;
+        shell.position.set(pos.x + Math.cos(ang) * rad, pos.y + 0.025, pos.z + Math.sin(ang) * rad);
+        shell.rotation.set(Math.PI / 2, Math.random() * Math.PI, Math.random() * Math.PI);
+        scarGroup.add(shell);
+      }
+    } else if (kind === 'scorch') {
+      // Multi-ring industrial blast scorch: outer soot halo + inner dark crater + glowing embers
+      const radius = 0.88 + Math.random() * 0.34;
+      const outerSoot = new THREE.Mesh(
+        new THREE.CircleGeometry(radius * 1.24, 16),
+        new THREE.MeshBasicMaterial({
+          color: 0x0b0d12,
+          transparent: true,
+          opacity: 0.38,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        })
+      );
+      outerSoot.rotation.x = -Math.PI / 2;
+      outerSoot.position.set(pos.x, pos.y + 0.022, pos.z);
+
+      const charDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(radius * 0.82, 14),
+        new THREE.MeshBasicMaterial({
+          color: 0x050608,
+          transparent: true,
+          opacity: 0.76,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        })
+      );
+      charDisc.rotation.x = -Math.PI / 2;
+      charDisc.position.set(pos.x, pos.y + 0.026, pos.z);
+
+      const emberRing = new THREE.Mesh(
+        new THREE.RingGeometry(radius * 0.42, radius * 0.56, 14),
+        new THREE.MeshBasicMaterial({
+          color: 0xea580c,
+          transparent: true,
+          opacity: 0.45,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      emberRing.rotation.x = -Math.PI / 2;
+      emberRing.position.set(pos.x, pos.y + 0.032, pos.z);
+
+      const innerEmber = new THREE.Mesh(
+        new THREE.RingGeometry(radius * 0.16, radius * 0.25, 10),
+        new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 0.52,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      innerEmber.rotation.x = -Math.PI / 2;
+      innerEmber.position.set(pos.x, pos.y + 0.034, pos.z);
+      scarGroup.add(outerSoot, charDisc, emberRing, innerEmber);
+    } else {
+      // Dropped gear / casualty marker on Out-of-Action tile + rising smoke wisps
+      const plate = new THREE.Mesh(
+        new THREE.RingGeometry(0.32, 0.46, 6),
+        new THREE.MeshBasicMaterial({
+          color: 0x991b1b,
+          transparent: true,
+          opacity: 0.68,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      plate.rotation.x = -Math.PI / 2;
+      plate.position.set(pos.x, pos.y + 0.03, pos.z);
+
+      const stain = new THREE.Mesh(
+        new THREE.CircleGeometry(0.34, 12),
+        new THREE.MeshBasicMaterial({
+          color: 0x450a0a,
+          transparent: true,
+          opacity: 0.55,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        })
+      );
+      stain.rotation.x = -Math.PI / 2;
+      stain.position.set(pos.x, pos.y + 0.025, pos.z);
+
+      const droppedGun = new THREE.Mesh(
+        new THREE.BoxGeometry(0.48, 0.08, 0.14),
+        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.38 })
+      );
+      droppedGun.position.set(pos.x + 0.08, pos.y + 0.06, pos.z - 0.05);
+      droppedGun.rotation.y = Math.random() * Math.PI;
+      scarGroup.add(stain, plate, droppedGun);
+
+      // Add 2 soft volumetric rising smoke wisps over the casualty marker
+      for (let w = 0; w < 2; w++) {
+        const wispMat = new THREE.SpriteMaterial({
+          map: this.volSmokeTex,
+          color: 0x64748b,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false,
+          rotation: Math.random() * Math.PI * 2,
+        });
+        const wisp = new THREE.Sprite(wispMat);
+        wisp.position.set(pos.x, pos.y + 0.15, pos.z);
+        wisp.scale.set(0.42, 0.42, 1);
+        scarGroup.add(wisp);
+        this.scarSmokePuffs.push({
+          sprite: wisp,
+          baseX: pos.x + (w - 0.5) * 0.12,
+          baseY: pos.y + 0.14,
+          baseZ: pos.z + (w - 0.5) * 0.1,
+          phase: Math.random(),
+          speed: 0.22 + Math.random() * 0.08,
+          spinRate: (w === 0 ? 1 : -1) * 0.45,
+          owner: scarGroup,
+        });
+      }
+    }
+
+    this.scarsGroup.add(scarGroup);
+    this.scarsList.push(scarGroup);
+
+    // Cap persistent battle scars at 34 to stay fast on mobile GPUs
+    if (this.scarsList.length > 34) {
+      const oldest = this.scarsList.shift()!;
+      this.scarSmokePuffs = this.scarSmokePuffs.filter((p) => p.owner !== oldest);
+      this.scarsGroup.remove(oldest);
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      const disposedMats = new Set<THREE.Material>();
+      oldest.traverse((o) => {
+        if (o instanceof THREE.Sprite) {
+          // Do not dispose shared volSmokeTex
+          if (!disposedMats.has(o.material)) {
+            disposedMats.add(o.material);
+            o.material.dispose();
+          }
+        } else if (o instanceof THREE.Mesh) {
+          if (!disposedGeos.has(o.geometry)) {
+            disposedGeos.add(o.geometry);
+            o.geometry.dispose();
+          }
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          mats.forEach((m) => {
+            if (!disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          });
+        }
+      });
+    }
+  }
+
+  private addVfxMesh(
+    mesh: THREE.Object3D,
+    opts: Omit<ActiveVfxItem, 'obj'>
+  ) {
+    if (opts.delay && opts.delay > 0) {
+      mesh.visible = false;
+    }
+    this.vfxGroup.add(mesh);
+    this.activeVfx.push({ obj: mesh, ...opts });
+  }
+
+  private spawnVolumetricPuff(opts: {
+    pos: THREE.Vector3;
+    kind: 'fire' | 'smoke' | 'ember';
+    color: number;
+    baseScale: number;
+    expandRate: number;
+    life: number;
+    delay?: number;
+    velocity?: THREE.Vector3;
+    gravity?: number;
+    drag?: number;
+    maxOpacity?: number;
+    fadeInFrac?: number;
+    spinRate?: number;
+    additive?: boolean;
+  }) {
+    const tex =
+      opts.kind === 'fire'
+        ? this.volFireTex
+        : opts.kind === 'ember'
+        ? this.volEmberTex
+        : this.volSmokeTex;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      color: opts.color,
+      transparent: true,
+      opacity: 0,
+      blending: opts.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      depthWrite: false,
+      rotation: Math.random() * Math.PI * 2,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(opts.pos);
+    sprite.scale.set(opts.baseScale, opts.baseScale, 1);
+    this.addVfxMesh(sprite, {
+      life: opts.life,
+      maxLife: opts.life,
+      delay: opts.delay,
+      velocity: opts.velocity,
+      gravity: opts.gravity,
+      drag: opts.drag,
+      expandRate: opts.expandRate,
+      spinRate: opts.spinRate ?? (Math.random() - 0.5) * 2.4,
+      maxOpacity: opts.maxOpacity ?? (opts.additive ? 0.92 : 0.62),
+      fadeInFrac: opts.fadeInFrac ?? 0.14,
+      isVolumetric: true,
+      sharedTex: true,
+      baseScale: opts.baseScale,
+    });
+  }
+
+  private spawnSparkShower(
+    origin: THREE.Vector3,
+    count: number,
+    color: number,
+    speed: number,
+    upwardBias = 2.4,
+    size = 0.08
+  ) {
+    for (let i = 0; i < count; i++) {
+      const geo = new THREE.BoxGeometry(size, size * 0.55, size * 2.2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 3 === 0 ? 0xffffff : color,
+        transparent: true,
+        opacity: 1,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const spark = new THREE.Mesh(geo, mat);
+      spark.position.copy(origin);
+      const theta = Math.random() * Math.PI * 2;
+      const spread = (0.4 + Math.random() * 0.9) * speed;
+      const vel = new THREE.Vector3(
+        Math.cos(theta) * spread,
+        upwardBias * (0.5 + Math.random() * 0.9),
+        Math.sin(theta) * spread
+      );
+      spark.lookAt(origin.clone().add(vel));
+      this.addVfxMesh(spark, {
+        life: 0.42 + Math.random() * 0.28,
+        maxLife: 0.65,
+        velocity: vel,
+        gravity: 9.5,
+      });
+    }
+  }
+
+  private spawnShockwaveRing(
+    center: THREE.Vector3,
+    color: number,
+    baseRadius: number,
+    expandRate: number,
+    duration = 0.55,
+    tiltX = Math.PI / 2
+  ) {
+    const ringGeo = new THREE.TorusGeometry(baseRadius, baseRadius * 0.14, 8, 24);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.copy(center);
+    ring.rotation.x = tiltX;
+    this.addVfxMesh(ring, {
+      life: duration,
+      maxLife: duration,
+      expandRate,
+    });
+  }
+
+  private spawnFloatingCallout(
+    pos: THREE.Vector3,
+    label: string,
+    subLabel: string | undefined,
+    color: number,
+    isBig: boolean
+  ) {
+    const tex = createFloatingCalloutTexture(label, subLabel, color, isBig);
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      opacity: 1,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(pos.x, pos.y + 1.35, pos.z);
+    const scaleW = isBig ? 2.85 : 2.25;
+    sprite.scale.set(scaleW, scaleW * (192 / 512), 1);
+    sprite.renderOrder = 50;
+    this.addVfxMesh(sprite, {
+      life: isBig ? 1.45 : 1.15,
+      maxLife: isBig ? 1.45 : 1.15,
+      velocity: new THREE.Vector3(0, 1.15, 0),
+      isSprite: true,
+    });
+  }
+
+  public spawnVfx(ev: SkirmishVfxEvent) {
+    tileToWorld(ev.from.x, ev.from.z, ev.from.y, this.arena, _vec3A);
+    tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena, _vec3B);
+    _vec3A.y += 1.08;
+    _vec3B.y += 0.96;
+
+    _vec3Dir.subVectors(_vec3B, _vec3A);
+    const dist = Math.max(0.25, _vec3Dir.length());
+    _vec3Dir.normalize();
+
+    const visual = ev.weaponVisual || 'bolter';
+    const isMelee = ev.type === 'melee' || visual === 'blade' || visual === 'heavyaxe';
+    const isOoa = ev.type === 'ooa';
+    const isMiss = Boolean(ev.isMiss || ev.type === 'miss');
+    const isBlast = Boolean(ev.isBlast || ev.type === 'explosion');
+    const isTemplate = Boolean(ev.isTemplate || visual === 'flamer');
+
+    // Trigger miniature kinematics (attacker recoil / melee lunge + target flinch)
+    if (ev.attackerId) {
+      const atk = this.miniatures.get(ev.attackerId);
+      if (atk) {
+        if (isMelee) {
+          atk.lungeDir.copy(_vec3Dir);
+          atk.lungeTimer = 0.28;
+        } else {
+          atk.recoilTimer = 0.22;
+        }
+      }
+    }
+    if (ev.targetId && !isMiss) {
+      const tgt = this.miniatures.get(ev.targetId);
+      if (tgt) {
+        tgt.flinchDir.copy(_vec3Dir);
+        tgt.flinchTimer = 0.26;
+      }
+    }
+
+    // Dynamic Flash Light & Camera Micro-Shake
+    this.vfxFlashLight.color.setHex(isOoa ? 0xff4500 : ev.color);
+    this.vfxFlashLight.position.copy(isMelee || isOoa || isBlast ? _vec3B : _vec3A);
+    this.vfxFlashLight.position.y += 0.4;
+    this.vfxFlashIntensity = isOoa ? 12 : isBlast ? 10 : ev.isCrit ? 8.5 : 6;
+    this.vfxFlashMax = isOoa || isBlast ? 0.42 : 0.26;
+    this.vfxFlashLife = this.vfxFlashMax;
+
+    if (isOoa) {
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.34);
+    } else if (isBlast || ev.isCrit) {
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.22);
+    } else if (!isMiss) {
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.1);
+    }
+
+    // --- 1. WEAPON-SPECIFIC PROJECTILE / BEAM / CONE / MELEE ARC ---
+    if (isMelee) {
+      // Sweeping glowing melee slash crescent + second cross-slash on crit/OOA!
+      const slashCount = ev.isCrit || isOoa ? 2 : 1;
+      for (let s = 0; s < slashCount; s++) {
+        const arcGeo = new THREE.TorusGeometry(0.72, 0.065, 6, 18, Math.PI * 0.92);
+        const arcMat = new THREE.MeshBasicMaterial({
+          color: s === 0 ? ev.color : 0xffffff,
+          transparent: true,
+          opacity: 0.98,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        const arc = new THREE.Mesh(arcGeo, arcMat);
+        arc.position.copy(_vec3B);
+        arc.rotation.set(
+          Math.PI * 0.35 * (s === 0 ? 1 : -1),
+          Math.atan2(_vec3Dir.x, _vec3Dir.z) - Math.PI * 0.45,
+          s === 0 ? 0.35 : -0.45
+        );
+        this.addVfxMesh(arc, {
+          life: 0.34,
+          maxLife: 0.34,
+          delay: s * 0.07,
+          expandRate: 1.4,
+          spinSpeed: 8.5 * (s === 0 ? 1 : -1),
+          spinAxis: 'y',
+        });
+      }
+      this.spawnSparkShower(_vec3B, isOoa ? 16 : 9, ev.color, 4.5, 2.2, 0.08);
+    } else if (isTemplate && visual === 'flamer') {
+      // Volumetric Flamer / Chem-Thrower Cone: surging billowing fire/chem plumes + curling soot/vapor clouds + rising embers!
+      const isChem = ev.color === 0x2dd4bf || ev.color === 0x4ade80;
+      const fireColors = isChem
+        ? [0xd9f99d, 0x4ade80, 0x2dd4bf, 0x22c55e]
+        : [0xffffff, 0xfef08a, 0xf97316, 0xea580c, 0xdc2626];
+      const smokeColors = isChem
+        ? [0x14532d, 0x115e59, 0x166534]
+        : [0x1e293b, 0x334155, 0x27272a];
+
+      // Blazing volumetric nozzle ignition flare
+      this.spawnVolumetricPuff({
+        pos: _vec3A.clone(),
+        kind: 'fire',
+        color: isChem ? 0xd9f99d : 0xffffff,
+        baseScale: 0.72,
+        expandRate: 1.5,
+        life: 0.34,
+        maxOpacity: 0.96,
+        fadeInFrac: 0.08,
+        additive: true,
+      });
+
+      // 22 layered additive volumetric flame/chem billows racing along the cone
+      for (let i = 0; i < 22; i++) {
+        const frac = i / 21;
+        const scatter = 0.12 + frac * 0.68;
+        const targetPt = _vec3A
+          .clone()
+          .addScaledVector(_vec3Dir, dist * (0.35 + frac * 0.78))
+          .add(
+            new THREE.Vector3(
+              (Math.random() - 0.5) * scatter * 2.1,
+              (Math.random() - 0.25) * scatter,
+              (Math.random() - 0.5) * scatter * 2.1
+            )
+          );
+        const speed = 11.5 + Math.random() * 6.5;
+        const vel = targetPt.sub(_vec3A).normalize().multiplyScalar(speed);
+        const colorIdx = Math.min(fireColors.length - 1, Math.floor(frac * fireColors.length));
+        this.spawnVolumetricPuff({
+          pos: _vec3A.clone().addScaledVector(_vec3Dir, 0.14),
+          kind: 'fire',
+          color: fireColors[colorIdx],
+          baseScale: 0.42 + frac * 0.44,
+          expandRate: 2.35 + Math.random() * 0.9,
+          life: 0.46 + Math.random() * 0.34,
+          delay: i * 0.013,
+          velocity: vel,
+          gravity: -2.4, // buoyant fire curls upward
+          drag: 2.8,
+          maxOpacity: 0.88 - frac * 0.16,
+          fadeInFrac: 0.12,
+          spinRate: (Math.random() - 0.5) * 4.2,
+          additive: true,
+        });
+      }
+
+      // 12 curling volumetric dark soot / toxic vapor smoke clouds trailing above the fire
+      for (let s = 0; s < 12; s++) {
+        const frac = s / 11;
+        const spawnPt = _vec3A
+          .clone()
+          .addScaledVector(_vec3Dir, dist * (0.28 + frac * 0.78))
+          .add(
+            new THREE.Vector3(
+              (Math.random() - 0.5) * (0.28 + frac * 0.65),
+              0.12 + Math.random() * 0.28,
+              (Math.random() - 0.5) * (0.28 + frac * 0.65)
+            )
+          );
+        const vel = _vec3Dir
+          .clone()
+          .multiplyScalar(2.2 + Math.random() * 2.4)
+          .add(new THREE.Vector3((Math.random() - 0.5) * 1.1, 1.3 + Math.random() * 1.0, (Math.random() - 0.5) * 1.1));
+        this.spawnVolumetricPuff({
+          pos: spawnPt,
+          kind: 'smoke',
+          color: smokeColors[s % smokeColors.length],
+          baseScale: 0.65 + frac * 0.52,
+          expandRate: 1.9 + Math.random() * 0.6,
+          life: 0.88 + Math.random() * 0.48,
+          delay: 0.08 + s * 0.022,
+          velocity: vel,
+          gravity: -1.15,
+          drag: 2.1,
+          maxOpacity: isChem ? 0.52 : 0.62,
+          fadeInFrac: 0.2,
+          spinRate: (Math.random() - 0.5) * 1.8,
+          additive: false,
+        });
+      }
+
+      // 10 buoyant incandescent embers drifting upward from the scorched cone
+      for (let e = 0; e < 10; e++) {
+        const frac = 0.25 + Math.random() * 0.78;
+        const emberPt = _vec3A
+          .clone()
+          .addScaledVector(_vec3Dir, dist * frac)
+          .add(
+            new THREE.Vector3(
+              (Math.random() - 0.5) * 0.9,
+              (Math.random() - 0.2) * 0.4,
+              (Math.random() - 0.5) * 0.9
+            )
+          );
+        this.spawnVolumetricPuff({
+          pos: emberPt,
+          kind: 'ember',
+          color: isChem ? 0xa3e635 : 0xfde047,
+          baseScale: 0.18 + Math.random() * 0.14,
+          expandRate: -0.35,
+          life: 0.65 + Math.random() * 0.45,
+          delay: 0.06 + Math.random() * 0.18,
+          velocity: new THREE.Vector3(
+            (Math.random() - 0.5) * 1.8,
+            1.8 + Math.random() * 2.2,
+            (Math.random() - 0.5) * 1.8
+          ),
+          gravity: -0.5,
+          drag: 1.4,
+          maxOpacity: 0.95,
+          fadeInFrac: 0.1,
+          additive: true,
+        });
+      }
+    } else if (visual === 'web') {
+      // Crackling luminous web filaments + volumetric teal chemical mist + constricting snare rings!
+      for (let s = 0; s < 4; s++) {
+        const strandGeo = new THREE.CylinderGeometry(0.028, 0.042, dist, 5);
+        const strandMat = new THREE.MeshBasicMaterial({
+          color: s % 2 === 0 ? 0x2dd4bf : 0xa5f3fc,
+          transparent: true,
+          opacity: 0.92,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const strand = new THREE.Mesh(strandGeo, strandMat);
+        _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
+        strand.position.copy(_vec3Mid);
+        strand.position.x += (Math.random() - 0.5) * 0.24;
+        strand.position.y += (Math.random() - 0.5) * 0.22;
+        strand.position.z += (Math.random() - 0.5) * 0.24;
+        _quat.setFromUnitVectors(_upVec, _vec3Dir);
+        strand.quaternion.copy(_quat);
+        this.addVfxMesh(strand, {
+          life: 0.52,
+          maxLife: 0.52,
+          delay: s * 0.025,
+        });
+      }
+      // Volumetric chemical mist puffs enveloping target
+      for (let m = 0; m < 6; m++) {
+        const theta = (m / 6) * Math.PI * 2;
+        const mistPt = _vec3B.clone().add(
+          new THREE.Vector3(Math.cos(theta) * 0.28, (Math.random() - 0.4) * 0.45, Math.sin(theta) * 0.28)
+        );
+        this.spawnVolumetricPuff({
+          pos: mistPt,
+          kind: 'smoke',
+          color: m % 2 === 0 ? 0x5eead4 : 0xa5f3fc,
+          baseScale: 0.65,
+          expandRate: 1.45,
+          life: 0.85 + Math.random() * 0.25,
+          velocity: new THREE.Vector3(Math.cos(theta) * 0.8, 0.55, Math.sin(theta) * 0.8),
+          drag: 2.2,
+          maxOpacity: 0.46,
+          fadeInFrac: 0.16,
+          additive: false,
+        });
+      }
+      if (!isMiss) {
+        [0.35, 0.72, 1.08].forEach((ry, idx) => {
+          const wrapCenter = _vec3B.clone();
+          wrapCenter.y = _vec3B.y - 0.5 + ry;
+          this.spawnShockwaveRing(wrapCenter, 0x2dd4bf, 0.36, 0.5, 0.65 + idx * 0.08);
+        });
+      }
+    } else if (visual === 'plasma') {
+      // Superheated Plasma Bolt + Volumetric Plasma Halo + Ionization Shockwave!
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 10, 8),
+        new THREE.MeshBasicMaterial({
+          color: 0xe0f2fe,
+          transparent: true,
+          opacity: 1,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      core.position.copy(_vec3A);
+      const travelTime = Math.min(0.24, Math.max(0.12, dist / 28));
+      const vel = _vec3Dir.clone().multiplyScalar(dist / travelTime);
+      this.addVfxMesh(core, {
+        life: travelTime,
+        maxLife: travelTime,
+        velocity: vel,
+        expandRate: 0.6,
+      });
+
+      // Volumetric incandescent plasma halo riding with bolt
+      this.spawnVolumetricPuff({
+        pos: _vec3A.clone(),
+        kind: 'fire',
+        color: ev.color,
+        baseScale: 0.95,
+        expandRate: 0.9,
+        life: travelTime + 0.08,
+        velocity: vel.clone(),
+        maxOpacity: 0.85,
+        fadeInFrac: 0.1,
+        additive: true,
+      });
+
+      // Trailing superheated beam
+      const glowBeam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.14, dist, 8),
+        new THREE.MeshBasicMaterial({
+          color: ev.color,
+          transparent: true,
+          opacity: 0.85,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
+      glowBeam.position.copy(_vec3Mid);
+      _quat.setFromUnitVectors(_upVec, _vec3Dir);
+      glowBeam.quaternion.copy(_quat);
+      this.addVfxMesh(glowBeam, { life: 0.42, maxLife: 0.42 });
+
+      // Volumetric plasma ionization bloom on impact
+      for (let p = 0; p < 5; p++) {
+        const theta = (p / 5) * Math.PI * 2;
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone(),
+          kind: 'fire',
+          color: p === 0 ? 0xffffff : ev.color,
+          baseScale: p === 0 ? 1.15 : 0.72,
+          expandRate: 2.2,
+          life: 0.45 + Math.random() * 0.22,
+          delay: travelTime * 0.75,
+          velocity: new THREE.Vector3(Math.cos(theta) * 1.4, 0.7 + Math.random() * 0.9, Math.sin(theta) * 1.4),
+          drag: 3.0,
+          maxOpacity: 0.88,
+          fadeInFrac: 0.1,
+          additive: true,
+        });
+      }
+
+      // Impact plasma ring
+      this.spawnShockwaveRing(_vec3B, ev.color, 0.28, 4.2, 0.52);
+      this.spawnSparkShower(_vec3B, 10, 0x7dd3fc, 4.4, 2.0, 0.08);
+    } else if (visual === 'las' || visual === 'sniper') {
+      // Twin-layer Las Beam: razor white-hot inner core + wide glowing outer beam!
+      const shots = Math.max(1, ev.hitCount || 1);
+      for (let s = 0; s < shots; s++) {
+        const inner = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.032, 0.032, dist, 6),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 1,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        const outer = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.095, 0.095, dist, 8),
+          new THREE.MeshBasicMaterial({
+            color: ev.color,
+            transparent: true,
+            opacity: 0.78,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
+        _quat.setFromUnitVectors(_upVec, _vec3Dir);
+        inner.position.copy(_vec3Mid);
+        inner.quaternion.copy(_quat);
+        outer.position.copy(_vec3Mid);
+        outer.quaternion.copy(_quat);
+        this.addVfxMesh(inner, { life: 0.3, maxLife: 0.3, delay: s * 0.09 });
+        this.addVfxMesh(outer, { life: 0.38, maxLife: 0.38, delay: s * 0.09 });
+      }
+      // Blazing muzzle star flash
+      const muzzle = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.24, 0),
+        new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.98,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      muzzle.position.copy(_vec3A);
+      this.addVfxMesh(muzzle, { life: 0.16, maxLife: 0.16, expandRate: 2.2 });
+    } else {
+      // Bolter / Stub / Shotgun / Seismic — High-Velocity Multi-Round Tracer Volley + Muzzle Star!
+      const volleyCount =
+        visual === 'shotgun' ? 4 : Math.max(2, (ev.hitCount || 1) + 1);
+      for (let v = 0; v < volleyCount; v++) {
+        const slugLen = visual === 'bolter' ? 0.95 : 0.72;
+        const slug = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.036, 0.048, slugLen, 6),
+          new THREE.MeshBasicMaterial({
+            color: v === 0 ? 0xffffff : ev.color,
+            transparent: true,
+            opacity: 0.98,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        slug.position.copy(_vec3A);
+        const spreadDir = _vec3Dir.clone();
+        if (visual === 'shotgun' || isMiss) {
+          spreadDir.x += (Math.random() - 0.5) * 0.16;
+          spreadDir.y += (Math.random() - 0.5) * 0.1;
+          spreadDir.z += (Math.random() - 0.5) * 0.16;
+          spreadDir.normalize();
+        }
+        _quat.setFromUnitVectors(_upVec, spreadDir);
+        slug.quaternion.copy(_quat);
+        const travel = Math.min(0.22, Math.max(0.1, dist / 34));
+        this.addVfxMesh(slug, {
+          life: travel,
+          maxLife: travel,
+          delay: visual === 'shotgun' ? 0 : v * 0.06,
+          velocity: spreadDir.multiplyScalar(dist / travel),
+        });
+      }
+      // Muzzle star burst
+      const muzzleFlash = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.28, 0),
+        new THREE.MeshBasicMaterial({
+          color: 0xfef08a,
+          transparent: true,
+          opacity: 0.96,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      muzzleFlash.position.copy(_vec3A);
+      this.addVfxMesh(muzzleFlash, {
+        life: 0.18,
+        maxLife: 0.18,
+        expandRate: 2.5,
+        spinSpeed: 10,
+        spinAxis: 'z',
+      });
+    }
+
+    // --- 2. IMPACT / EXPLOSION / OUT-OF-ACTION SPECTACLE ---
+    if (isOoa) {
+      // Dramatic Out-Of-Action takedown shockwave + volumetric fire burst + rising dark smoke column + ember fountain!
+      const groundPt = _vec3B.clone();
+      groundPt.y -= 0.72;
+      this.spawnShockwaveRing(groundPt, 0xef4444, 0.35, 5.2, 0.65);
+      this.spawnShockwaveRing(groundPt, 0xfacc15, 0.22, 3.8, 0.48);
+
+      const ooaFireColors = [0xfef08a, 0xf97316, 0xef4444, 0xdc2626];
+      for (let f = 0; f < 8; f++) {
+        const theta = (f / 8) * Math.PI * 2 + Math.random() * 0.4;
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(new THREE.Vector3(0, -0.15 + f * 0.08, 0)),
+          kind: 'fire',
+          color: ooaFireColors[f % ooaFireColors.length],
+          baseScale: 0.78 + Math.random() * 0.36,
+          expandRate: 2.2,
+          life: 0.55 + Math.random() * 0.28,
+          delay: f * 0.018,
+          velocity: new THREE.Vector3(
+            Math.cos(theta) * (1.2 + Math.random() * 1.4),
+            1.6 + Math.random() * 2.2,
+            Math.sin(theta) * (1.2 + Math.random() * 1.4)
+          ),
+          gravity: -1.4,
+          drag: 2.8,
+          maxOpacity: 0.9,
+          fadeInFrac: 0.1,
+          additive: true,
+        });
+      }
+      for (let s = 0; s < 8; s++) {
+        const theta = (s / 8) * Math.PI * 2;
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(new THREE.Vector3(Math.cos(theta) * 0.22, 0.05, Math.sin(theta) * 0.22)),
+          kind: 'smoke',
+          color: s % 2 === 0 ? 0x1e293b : 0x334155,
+          baseScale: 0.72 + Math.random() * 0.3,
+          expandRate: 2.1,
+          life: 1.15 + Math.random() * 0.45,
+          delay: 0.06 + s * 0.025,
+          velocity: new THREE.Vector3(
+            Math.cos(theta) * (0.9 + Math.random() * 0.8),
+            1.4 + Math.random() * 1.3,
+            Math.sin(theta) * (0.9 + Math.random() * 0.8)
+          ),
+          gravity: -0.9,
+          drag: 2.0,
+          maxOpacity: 0.66,
+          fadeInFrac: 0.2,
+          additive: false,
+        });
+      }
+
+      this.spawnSparkShower(_vec3B, 16, 0xf97316, 5.2, 4.2, 0.095);
+    } else if (isBlast) {
+      // Multi-stage Volumetric Grenade / Blast Detonation: blinding flash + 14 fireball plumes + 14 billowing mushroom smoke clouds!
+      const isGasOrAcid = ev.color === 0x2dd4bf || ev.color === 0x4ade80 || ev.color === 0xa3e635;
+      const isPlasmaBlast = ev.color === 0x38bdf8 || ev.color === 0x0ea5e9 || ev.color === 0x22d3ee;
+      const blastFireColors = isGasOrAcid
+        ? [0xd9f99d, 0x4ade80, 0x22c55e, 0x16a34a]
+        : isPlasmaBlast
+        ? [0xffffff, 0xe0f2fe, 0x38bdf8, 0x0284c7]
+        : [0xffffff, 0xfef08a, 0xf97316, 0xea580c, 0xdc2626];
+      const blastSmokeColors = isGasOrAcid
+        ? [0x14532d, 0x166534, 0x365314]
+        : [0x1e293b, 0x334155, 0x475569, 0x27272a];
+
+      // Blinding core detonation flash
+      this.spawnVolumetricPuff({
+        pos: _vec3B.clone(),
+        kind: 'fire',
+        color: 0xffffff,
+        baseScale: 1.55,
+        expandRate: 1.9,
+        life: 0.28,
+        maxOpacity: 1.0,
+        fadeInFrac: 0.06,
+        additive: true,
+      });
+
+      // 14 expanding volumetric fireball plumes bursting radially and curling upward
+      for (let f = 0; f < 14; f++) {
+        const theta = (f / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+        const speed = 2.4 + Math.random() * 4.4;
+        const vel = new THREE.Vector3(
+          Math.cos(theta) * speed,
+          1.4 + Math.random() * 3.8,
+          Math.sin(theta) * speed
+        );
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(
+            new THREE.Vector3((Math.random() - 0.5) * 0.35, (Math.random() - 0.3) * 0.25, (Math.random() - 0.5) * 0.35)
+          ),
+          kind: 'fire',
+          color: blastFireColors[f % blastFireColors.length],
+          baseScale: 0.78 + Math.random() * 0.55,
+          expandRate: 2.4 + Math.random() * 1.1,
+          life: 0.52 + Math.random() * 0.34,
+          delay: (f % 4) * 0.018,
+          velocity: vel,
+          gravity: -1.8,
+          drag: 3.1,
+          maxOpacity: 0.92,
+          fadeInFrac: 0.1,
+          spinRate: (Math.random() - 0.5) * 3.6,
+          additive: true,
+        });
+      }
+
+      // 14 thick billowing dark volumetric mushroom smoke clouds lingering above the blast
+      for (let s = 0; s < 14; s++) {
+        const theta = (s / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+        const radial = 1.6 + Math.random() * 3.2;
+        const isStem = s < 4;
+        const vel = new THREE.Vector3(
+          Math.cos(theta) * (isStem ? 0.6 : radial),
+          isStem ? 2.6 + Math.random() * 1.6 : 1.5 + Math.random() * 2.2,
+          Math.sin(theta) * (isStem ? 0.6 : radial)
+        );
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(
+            new THREE.Vector3((Math.random() - 0.5) * 0.4, (Math.random() - 0.2) * 0.3, (Math.random() - 0.5) * 0.4)
+          ),
+          kind: 'smoke',
+          color: blastSmokeColors[s % blastSmokeColors.length],
+          baseScale: 0.92 + Math.random() * 0.55,
+          expandRate: 2.15 + Math.random() * 0.75,
+          life: 1.28 + Math.random() * 0.52,
+          delay: 0.05 + (s % 5) * 0.025,
+          velocity: vel,
+          gravity: -1.2,
+          drag: 2.4,
+          maxOpacity: isGasOrAcid ? 0.6 : 0.72,
+          fadeInFrac: 0.18,
+          spinRate: (Math.random() - 0.5) * 1.6,
+          additive: false,
+        });
+      }
+
+      // Floating hot embers & shrapnel sparks
+      for (let e = 0; e < 10; e++) {
+        const theta = Math.random() * Math.PI * 2;
+        const spd = 2.5 + Math.random() * 3.8;
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone(),
+          kind: 'ember',
+          color: isGasOrAcid ? 0xa3e635 : isPlasmaBlast ? 0x7dd3fc : 0xfde047,
+          baseScale: 0.22 + Math.random() * 0.16,
+          expandRate: -0.4,
+          life: 0.68 + Math.random() * 0.42,
+          velocity: new THREE.Vector3(Math.cos(theta) * spd, 2.8 + Math.random() * 3.4, Math.sin(theta) * spd),
+          gravity: 4.5,
+          drag: 1.1,
+          maxOpacity: 0.96,
+          fadeInFrac: 0.08,
+          additive: true,
+        });
+      }
+
+      const groundPt = _vec3B.clone();
+      groundPt.y -= 0.72;
+      this.spawnShockwaveRing(groundPt, isPlasmaBlast ? 0x38bdf8 : 0xfacc15, 0.35, 6.2, 0.62);
+      this.spawnSparkShower(_vec3B, 14, isPlasmaBlast ? 0x7dd3fc : 0xf97316, 5.5, 3.4, 0.09);
+    } else if (!isMiss) {
+      // Standard Hit Volumetric Impact Flash + Dust/Smoke Puff + Spark Burst (Blue/Silver shimmer if Armor Saved!)
+      const hitColor = ev.isSaved ? 0x93c5fd : ev.isBlaze ? 0xf97316 : ev.color;
+      this.spawnVolumetricPuff({
+        pos: _vec3B.clone(),
+        kind: 'fire',
+        color: hitColor,
+        baseScale: ev.isCrit ? 1.1 : 0.72,
+        expandRate: 2.1,
+        life: 0.36,
+        maxOpacity: 0.92,
+        fadeInFrac: 0.08,
+        additive: true,
+      });
+      for (let d = 0; d < 2; d++) {
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(new THREE.Vector3((d - 0.5) * 0.18, 0.05, (d - 0.5) * 0.14)),
+          kind: 'smoke',
+          color: ev.isBlaze ? 0x334155 : 0x64748b,
+          baseScale: 0.48,
+          expandRate: 1.65,
+          life: 0.62 + d * 0.15,
+          velocity: new THREE.Vector3((d - 0.5) * 0.9, 0.9 + d * 0.3, (0.5 - d) * 0.8),
+          drag: 2.2,
+          maxOpacity: 0.45,
+          fadeInFrac: 0.16,
+          additive: false,
+        });
+      }
+      this.spawnShockwaveRing(_vec3B, hitColor, 0.22, 3.0, 0.4);
+      this.spawnSparkShower(_vec3B, ev.isCrit ? 12 : 7, hitColor, 3.8, 2.2, 0.075);
+    } else {
+      // Soft volumetric dust/ricochet puff on miss
+      for (let m = 0; m < 2; m++) {
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(new THREE.Vector3((m - 0.5) * 0.16, 0, (0.5 - m) * 0.16)),
+          kind: 'smoke',
+          color: 0x94a3b8,
+          baseScale: 0.46,
+          expandRate: 1.75,
+          life: 0.52,
+          velocity: new THREE.Vector3((m - 0.5) * 1.1, 0.65, (0.5 - m) * 0.9),
+          drag: 2.4,
+          maxOpacity: 0.42,
+          fadeInFrac: 0.14,
+          additive: false,
+        });
+      }
+    }
+
+    // Secondary Blast / Template splash bursts (volumetric fire + billowing smoke at every affected tile)
+    if (ev.secondaryPoints && ev.secondaryPoints.length > 0) {
+      ev.secondaryPoints.forEach((pt) => {
+        tileToWorld(pt.x, pt.z, pt.y, this.arena, _vec3C);
+        _vec3C.y += 0.95;
+        this.spawnVolumetricPuff({
+          pos: _vec3C.clone(),
+          kind: 'fire',
+          color: ev.color,
+          baseScale: 0.88,
+          expandRate: 2.1,
+          life: 0.48,
+          velocity: new THREE.Vector3(0, 1.2, 0),
+          drag: 2.6,
+          maxOpacity: 0.86,
+          fadeInFrac: 0.1,
+          additive: true,
+        });
+        this.spawnVolumetricPuff({
+          pos: _vec3C.clone().add(new THREE.Vector3(0, 0.18, 0)),
+          kind: 'smoke',
+          color: 0x334155,
+          baseScale: 0.82,
+          expandRate: 1.85,
+          life: 1.05,
+          delay: 0.06,
+          velocity: new THREE.Vector3((Math.random() - 0.5) * 0.8, 1.4, (Math.random() - 0.5) * 0.8),
+          drag: 2.1,
+          maxOpacity: 0.56,
+          fadeInFrac: 0.18,
+          additive: false,
+        });
+        this.spawnShockwaveRing(_vec3C, ev.color, 0.22, 3.2, 0.45);
+        this.spawnSparkShower(_vec3C, 6, ev.color, 3.4, 2.0, 0.07);
+      });
+    }
+
+    // --- 3. FLOATING 3D COMBAT CALLOUT SPRITE ---
+    if (ev.label) {
+      const textColor = isOoa
+        ? 0xfef08a
+        : isMiss
+        ? 0x94a3b8
+        : ev.isSaved
+        ? 0x93c5fd
+        : ev.isBlaze
+        ? 0xfb923c
+        : ev.damage && ev.damage > 0
+        ? 0xf87171
+        : 0xfacc15;
+      this.spawnFloatingCallout(
+        _vec3B,
+        ev.label,
+        ev.subLabel,
+        textColor,
+        Boolean(isOoa || ev.isCrit)
+      );
+    }
+    // --- 4. PERSISTENT BATTLE SCARS & DYNAMIC KILL-CAM ---
+    const groundImpact = tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena);
+    if (
+      !isMelee &&
+      (visual === 'bolter' || visual === 'stub' || visual === 'shotgun')
+    ) {
+      const shooterGround = this.fighterWorldPos(ev.from.x, ev.from.z, ev.from.y);
+      this.addPersistentBattleScar(shooterGround, 'shells');
+    }
+    if (isOoa) {
+      this.addPersistentBattleScar(groundImpact, 'casualty');
+      // Brief dramatic Kill-Cam zoom on Out-Of-Action takedowns!
+      this.cameraLerpTarget = groundImpact.clone().add(new THREE.Vector3(0, 0.75, 0));
+      this.cameraLerpPos = groundImpact.clone().add(new THREE.Vector3(4.2, 6.2, 6.6));
+    } else if (isBlast || isTemplate) {
+      this.addPersistentBattleScar(groundImpact, 'scorch');
+    } else if (ev.isCrit) {
+      // Subtle focus nudge on critical hits
+      this.cameraLerpTarget = groundImpact.clone().add(new THREE.Vector3(0, 0.7, 0));
+    }
+  }
+
+  public focusOnWorldTile(x: number, z: number, elevation: number) {
+    this.cameraTrackFighterId = null;
+    const target = this.fighterWorldPos(x, z, elevation);
+    target.y += 0.65;
+    // Preserve current camera viewing angle while gently centering on the acting fighter
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const dist = offset.length();
+    if (dist > 22) {
+      offset.multiplyScalar(16.5 / dist);
+    } else if (dist < 8.5) {
+      offset.multiplyScalar(11.5 / Math.max(0.1, dist));
+    }
+    this.cameraLerpTarget = target;
+    this.cameraLerpPos = target.clone().add(offset);
+  }
+
+  public focusActionSpan(
+    from: { x: number; z: number; elevation: number },
+    to: { x: number; z: number; elevation: number }
+  ) {
+    this.cameraTrackFighterId = null;
+    const pA = this.fighterWorldPos(from.x, from.z, from.elevation, new THREE.Vector3());
+    const pB = this.fighterWorldPos(to.x, to.z, to.elevation, new THREE.Vector3());
+    const mid = pA.clone().lerp(pB, 0.55);
+    mid.y += 0.65;
+    const span = pA.distanceTo(pB);
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const desiredDist = THREE.MathUtils.clamp(11.5 + span * 0.72, 12.5, 22.5);
+    const currDist = Math.max(0.1, offset.length());
+    offset.multiplyScalar(desiredDist / currDist);
+    this.cameraLerpTarget = mid;
+    this.cameraLerpPos = mid.clone().add(offset);
+  }
+
+  public setCameraPreset(
+    preset: 'iso' | 'top' | 'focus' | 'ots',
+    focusTile?: { x: number; z: number; elevation: number; facing?: number },
+    lookAtTile?: { x: number; z: number; elevation: number }
+  ) {
+    if (preset === 'iso') {
+      this.cameraLerpPos = new THREE.Vector3(0, 17.5, 20.5);
+      this.cameraLerpTarget = new THREE.Vector3(0, 0.6, 0);
+    } else if (preset === 'top') {
+      this.cameraLerpPos = new THREE.Vector3(0, 26, 4.5);
+      this.cameraLerpTarget = new THREE.Vector3(0, 0, 0);
+    } else if (preset === 'ots' && focusTile) {
+      // Low Over-the-Shoulder tactical camera behind the fighter looking toward target or facing!
+      const origin = tileToWorld(focusTile.x, focusTile.z, focusTile.elevation, this.arena);
+      let dirX = Math.sin(focusTile.facing ?? Math.PI);
+      let dirZ = Math.cos(focusTile.facing ?? Math.PI);
+      let targetPt = origin.clone().add(new THREE.Vector3(dirX * 6, 1.0, dirZ * 6));
+      if (lookAtTile) {
+        targetPt = tileToWorld(lookAtTile.x, lookAtTile.z, lookAtTile.elevation, this.arena);
+        targetPt.y += 0.95;
+        const dx = targetPt.x - origin.x;
+        const dz = targetPt.z - origin.z;
+        const len = Math.max(0.1, Math.hypot(dx, dz));
+        dirX = dx / len;
+        dirZ = dz / len;
+      }
+      this.cameraLerpPos = new THREE.Vector3(
+        origin.x - dirX * 4.4 - dirZ * 1.1,
+        origin.y + 3.1,
+        origin.z - dirZ * 4.4 + dirX * 1.1
+      );
+      this.cameraLerpTarget = targetPt;
+    } else if (preset === 'focus' && focusTile) {
+      const target = tileToWorld(focusTile.x, focusTile.z, focusTile.elevation, this.arena);
+      target.y += 0.6;
+      this.cameraLerpTarget = target.clone();
+      this.cameraLerpPos = new THREE.Vector3(target.x + 5.5, target.y + 8.5, target.z + 9.2);
+    }
+  }
+
+  private afterDraw(cb: () => void) {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = () => {
+    if (this.disposed) return;
+
+    const delta = Math.min(this.clock.getDelta(), 0.1);
+    const elapsed = this.clock.getElapsedTime();
+
+    // Smooth camera preset damping & live moving-fighter camera follow
+    if (this.cameraLerpPos && this.cameraLerpTarget) {
+      const factor = 1 - Math.exp(-5.2 * delta);
+      this.camera.position.lerp(this.cameraLerpPos, factor);
+      this.controls.target.lerp(this.cameraLerpTarget, factor);
+      if (
+        this.camera.position.distanceTo(this.cameraLerpPos) < 0.08 &&
+        this.controls.target.distanceTo(this.cameraLerpTarget) < 0.08
+      ) {
+        this.cameraLerpPos = null;
+        this.cameraLerpTarget = null;
+      }
+    } else if (this.cameraTrackFighterId) {
+      const tracked = this.miniatures.get(this.cameraTrackFighterId);
+      if (tracked && tracked.group.visible) {
+        _vec3A.set(tracked.group.position.x, tracked.group.position.y + 0.65, tracked.group.position.z);
+        _vec3B.subVectors(this.camera.position, this.controls.target);
+        const trackFactor = 1 - Math.exp(-5.0 * delta);
+        this.controls.target.lerp(_vec3A, trackFactor);
+        this.camera.position.copy(this.controls.target).add(_vec3B);
+        if (!this.moveQueues.has(this.cameraTrackFighterId) && this.controls.target.distanceTo(_vec3A) < 0.25) {
+          this.cameraTrackFighterId = null;
+        }
+      } else {
+        this.cameraTrackFighterId = null;
+      }
+    }
+
+    this.controls.update();
+
+    // Subtle camera impact shake on blasts, crits, and Out-Of-Action hits
+    let shakeOffX = 0;
+    let shakeOffY = 0;
+    if (this.shakeIntensity > 0.004) {
+      shakeOffX = (Math.random() - 0.5) * this.shakeIntensity;
+      shakeOffY = (Math.random() - 0.5) * this.shakeIntensity * 0.7;
+      this.camera.position.x += shakeOffX;
+      this.camera.position.y += shakeOffY;
+      this.shakeIntensity *= Math.exp(-9.5 * delta);
+    } else {
+      this.shakeIntensity = 0;
+    }
+
+    // Dynamic pooled muzzle/impact flash light decay
+    if (this.vfxFlashLife > 0) {
+      this.vfxFlashLife = Math.max(0, this.vfxFlashLife - delta);
+      const t = this.vfxFlashLife / Math.max(0.01, this.vfxFlashMax);
+      this.vfxFlashLight.intensity = this.vfxFlashIntensity * t * t;
+    } else {
+      this.vfxFlashLight.intensity = 0;
+    }
+
+    // Dramatic High-Contrast Chiaroscuro Lighting + Volumetric God-Ray Scaling
+    // Cuts flat ambient wash so spotlight pools & volumetric beams carve deep shadow contrast
+    const camDist = this.camera.position.distanceTo(this.controls.target);
+    const zoomFactor = THREE.MathUtils.clamp((camDist - 13) / 22, 0, 1);
+    const effectiveScale = this.pitchBlackActive
+      ? this.lightingScale * 0.32
+      : this.ashStormActive
+      ? this.lightingScale * 0.62
+      : this.lightingScale;
+
+    const zoomHemiBoost = 1 + zoomFactor * 0.42;
+    const zoomKeyBoost = 1 + zoomFactor * 0.22;
+    const zoomRimBoost = 1 + zoomFactor * 0.28;
+    const zoomEnvBoost = 1 + zoomFactor * 0.28;
+    const zoomExpBoost = zoomFactor * 0.09;
+
+    const hemiTarget = THREE.MathUtils.lerp(0.22, 0.66, effectiveScale) * zoomHemiBoost;
+    const keyTarget = THREE.MathUtils.lerp(1.45, 2.95, effectiveScale) * zoomKeyBoost;
+    const rimTarget = THREE.MathUtils.lerp(1.85, 1.38, effectiveScale) * zoomRimBoost;
+    const envTarget = THREE.MathUtils.lerp(0.32, 0.76, effectiveScale) * zoomEnvBoost;
+    const expTarget = Math.min(
+      1.32,
+      THREE.MathUtils.lerp(1.06, 1.24, effectiveScale) + zoomExpBoost
+    );
+
+    const sumpTarget = THREE.MathUtils.lerp(4.6, 2.2, effectiveScale);
+    const forgeTarget = THREE.MathUtils.lerp(1.85, 0.85, effectiveScale);
+    const focusTarget = THREE.MathUtils.lerp(3.4, 1.35, effectiveScale);
+
+    const baseFog = this.ashStormActive
+      ? 0.0155
+      : this.pitchBlackActive
+      ? 0.013
+      : 0.0092;
+    const lightFogMult = THREE.MathUtils.lerp(1.12, 0.56, this.lightingScale);
+    const zoomFogMult = 1 - zoomFactor * 0.70;
+    const fogDensityTarget = baseFog * lightFogMult * zoomFogMult;
+
+    const lightAlpha = 1 - Math.exp(-6.0 * delta);
+    this.hemiLight.intensity += (hemiTarget - this.hemiLight.intensity) * lightAlpha;
+    this.keyLight.intensity += (keyTarget - this.keyLight.intensity) * lightAlpha;
+    this.rimLight.intensity += (rimTarget - this.rimLight.intensity) * lightAlpha;
+    this.scene.environmentIntensity += (envTarget - this.scene.environmentIntensity) * lightAlpha;
+    this.renderer.toneMappingExposure += (expTarget - this.renderer.toneMappingExposure) * lightAlpha;
+
+    const sumpFlicker = 1 + Math.sin(elapsed * 2.6) * 0.06;
+    this.sumpGlow.intensity += (sumpTarget * sumpFlicker - this.sumpGlow.intensity) * lightAlpha;
+    this.forgeGlowWest.intensity += (forgeTarget - this.forgeGlowWest.intensity) * lightAlpha;
+    this.forgeGlowEast.intensity += (forgeTarget * 0.88 - this.forgeGlowEast.intensity) * lightAlpha;
+    this.tacticalFocusLight.intensity +=
+      (focusTarget - this.tacticalFocusLight.intensity) * lightAlpha;
+
+    // Focused overhead spotlight pools & animated Fresnel volumetric god-ray light shafts
+    const spotScale = THREE.MathUtils.lerp(1.32, 0.88, effectiveScale);
+    for (let i = 0; i < this.spotPools.length; i++) {
+      const sp = this.spotPools[i];
+      const hum = 1 + Math.sin(elapsed * (1.8 + i * 0.7) + i * 2.1) * 0.035;
+      const targetInt = sp.baseIntensity * spotScale * hum;
+      sp.light.intensity += (targetInt - sp.light.intensity) * lightAlpha;
+    }
+
+    const shaftMoodMult =
+      THREE.MathUtils.lerp(1.52, 0.86, effectiveScale) *
+      (this.ashStormActive ? 1.25 : this.pitchBlackActive ? 1.32 : 1.0);
+    for (let i = 0; i < this.volumetricBeamUniforms.length; i++) {
+      const u = this.volumetricBeamUniforms[i];
+      u.uTime.value = elapsed;
+      const targetOp = u.baseOpacity * shaftMoodMult;
+      u.uOpacity.value += (targetOp - u.uOpacity.value) * lightAlpha;
+    }
+
+    // Smoothly track selected or camera-tracked fighter with tactical focus light
+    const focusMini =
+      (this.cameraTrackFighterId ? this.miniatures.get(this.cameraTrackFighterId) : null) ||
+      (this.selectedFighterId ? this.miniatures.get(this.selectedFighterId) : null);
+    if (focusMini && focusMini.group.visible) {
+      _vec3C.set(focusMini.group.position.x, focusMini.group.position.y + 3.6, focusMini.group.position.z);
+    } else {
+      _vec3C.set(this.controls.target.x, this.controls.target.y + 4.2, this.controls.target.z);
+    }
+    this.tacticalFocusLight.position.lerp(_vec3C, lightAlpha);
+
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.lerp(this.bgColorTarget, lightAlpha);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.lerp(this.fogColorTarget, lightAlpha);
+      this.scene.fog.density += (fogDensityTarget - this.scene.fog.density) * lightAlpha;
+    }
+
+    // Animate miniatures along smooth curved Catmull-Rom splines with ease-in/out & turn banking
+    const moveAlpha = 1 - Math.exp(-8.0 * delta);
+    const speedMult = this.animSpeed === 2 ? 1.78 : 1.0;
+    this.miniatures.forEach((m, fighterId) => {
+      if (!m.group.visible) return;
+      const path = this.moveQueues.get(fighterId);
+      let isMoving = false;
+      let elevDelta = m.targetPos.y - m.group.position.y;
+      let turnBank = 0;
+
+      if (path) {
+        const baseSpeed = (path.isSprint ? 5.6 : 4.15) * speedMult;
+        const accelEase = THREE.MathUtils.smoothstep(path.distance, 0, Math.min(0.65, path.totalLength * 0.35));
+        const decelEase = THREE.MathUtils.smoothstep(
+          path.totalLength - path.distance,
+          0,
+          Math.min(0.75, path.totalLength * 0.35)
+        );
+        const paceFactor = 0.54 + 0.46 * Math.min(accelEase, decelEase);
+        path.distance = Math.min(path.totalLength, path.distance + baseSpeed * paceFactor * delta);
+
+        // Locate segment along precomputed arc-length table (Zero GC)
+        let segIdx = 0;
+        const lens = path.cumLengths;
+        while (segIdx < lens.length - 2 && lens[segIdx + 1] < path.distance) {
+          segIdx++;
+        }
+        const segStart = lens[segIdx];
+        const segEnd = lens[segIdx + 1];
+        const segT = segEnd > segStart ? (path.distance - segStart) / (segEnd - segStart) : 1;
+
+        _vec3A.copy(path.points[segIdx]).lerp(path.points[segIdx + 1], segT);
+        _vec3Dir.subVectors(_vec3A, m.group.position);
+        elevDelta = _vec3Dir.y;
+
+        // Look slightly ahead on the spline for smooth cornering yaw & banking
+        const lookIdx = Math.min(path.points.length - 1, segIdx + 2);
+        _vec3B.subVectors(path.points[lookIdx], _vec3A);
+        const horizAhead = Math.hypot(_vec3B.x, _vec3B.z);
+        if (horizAhead > 0.04) {
+          const desiredYaw = Math.atan2(_vec3B.x, _vec3B.z);
+          let yawErr = desiredYaw - m.group.rotation.y;
+          while (yawErr > Math.PI) yawErr -= Math.PI * 2;
+          while (yawErr < -Math.PI) yawErr += Math.PI * 2;
+          const targetBank = THREE.MathUtils.clamp(-yawErr * 0.18, -0.14, 0.14);
+          path.bankAngle += (targetBank - path.bankAngle) * Math.min(1, delta * 9);
+          turnBank = path.bankAngle;
+          m.targetFacing = desiredYaw;
+        }
+
+        m.group.position.copy(_vec3A);
+        isMoving = true;
+
+        if (path.distance >= path.totalLength - 0.01) {
+          m.group.position.copy(path.points[path.points.length - 1]);
+          this.moveQueues.delete(fighterId);
+        }
+      } else {
+        const horizDist = Math.hypot(
+          m.targetPos.x - m.group.position.x,
+          m.targetPos.z - m.group.position.z
+        );
+        m.group.position.lerp(m.targetPos, moveAlpha);
+        isMoving = horizDist > 0.06;
+      }
+
+      // Walk-stride bob & torso sway while moving across tiles; dramatic tumble arc when knocked off a gantry!
+      let strideBobY = 0;
+      let strideRollZ = turnBank;
+      if (elevDelta < -0.35 && !path) {
+        strideBobY = Math.sin(Math.min(1, Math.abs(elevDelta) / ELEVATION_STEP) * Math.PI) * 0.45;
+        strideRollZ = Math.sin(elapsed * 26) * 0.35;
+      } else if (isMoving) {
+        const strideFreq = (path?.isSprint ? 15.5 : 11.5) * (this.animSpeed === 2 ? 1.35 : 1.0);
+        const stride = Math.sin(elapsed * strideFreq + m.bobPhase);
+        strideBobY = Math.abs(stride) * 0.105;
+        strideRollZ += stride * 0.052;
+      }
+
+      // Combat lunge / recoil / flinch transient offsets on bodyPivot
+      let pivotOffsetX = 0;
+      let pivotOffsetZ = 0;
+      if (m.lungeTimer > 0) {
+        m.lungeTimer = Math.max(0, m.lungeTimer - delta);
+        const arc = Math.sin((m.lungeTimer / 0.28) * Math.PI);
+        pivotOffsetZ += arc * 0.46;
+      }
+      if (m.recoilTimer > 0) {
+        m.recoilTimer = Math.max(0, m.recoilTimer - delta);
+        const kick = Math.sin((m.recoilTimer / 0.22) * Math.PI);
+        pivotOffsetZ -= kick * 0.16;
+      }
+      if (m.flinchTimer > 0) {
+        m.flinchTimer = Math.max(0, m.flinchTimer - delta);
+        const jolt = Math.sin((m.flinchTimer / 0.26) * Math.PI);
+        pivotOffsetX += Math.sin(elapsed * 48) * 0.08 * jolt;
+        pivotOffsetZ -= jolt * 0.18;
+      }
+      m.bodyPivot.position.x = pivotOffsetX;
+      m.bodyPivot.position.z = pivotOffsetZ;
+      m.bodyPivot.rotation.z = strideRollZ;
+      const isStanding = m.bodyPivot.rotation.x < 0.1;
+      if (isStanding) {
+        m.bodyPivot.position.y = 0.11 + strideBobY;
+      }
+
+      // Smooth angular facing
+      let diff = m.targetFacing - m.group.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      m.group.rotation.y += diff * Math.min(1, delta * (isMoving ? 11 : 9));
+
+      // Compute head/spine look offset toward previewed shot target
+      let lookYawOffset = 0;
+      if (this.lookTarget && this.lookTarget.fighterId === fighterId && !isMoving) {
+        const dx = this.lookTarget.worldPos.x - m.group.position.x;
+        const dz = this.lookTarget.worldPos.z - m.group.position.z;
+        if (dx * dx + dz * dz > 0.04) {
+          const desiredYaw = Math.atan2(dx, dz);
+          let rel = desiredYaw - m.group.rotation.y;
+          while (rel > Math.PI) rel -= Math.PI * 2;
+          while (rel < -Math.PI) rel += Math.PI * 2;
+          lookYawOffset = rel;
+        }
+      }
+
+      // Articulated walk stride, idle breathing & target head tracking
+      animateMiniatureRig(m, elapsed, delta, isMoving, isStanding, lookYawOffset);
+
+      // Selection ring & Aim reticle spin
+      if (m.selectRing.visible) {
+        m.selectRing.rotation.z = elapsed * 1.6;
+      }
+      if (m.aimRing.visible) {
+        m.aimRing.rotation.z = -elapsed * 2.4;
+      }
+      // Flickering Blaze flames
+      if (m.fireGroup.visible) {
+        m.fireGroup.rotation.y = elapsed * 6.2;
+        const flicker = 0.85 + Math.sin(elapsed * 22 + m.bobPhase) * 0.22;
+        m.fireGroup.scale.set(1, flicker, 1);
+      }
+    });
+
+    // Smoothly slide Zone Mortalis Blast Door slabs up/down
+    const doorAlpha = 1 - Math.exp(-8 * delta);
+    this.terrain.doorMeshes.forEach((rig) => {
+      const targetY = rig.targetClosed ? rig.closedY : rig.openY;
+      const targetScaleY = rig.targetClosed ? 1 : 0.08;
+      rig.slab.position.y += (targetY - rig.slab.position.y) * doorAlpha;
+      rig.slab.scale.y += (targetScaleY - rig.slab.scale.y) * doorAlpha;
+    });
+
+    // Spin Sabotage Generator containment ring
+    if (this.terrain.generatorRig && this.terrain.generatorRig.group.visible) {
+      this.terrain.generatorRig.ringMesh.rotation.z = elapsed * 1.8;
+      this.terrain.generatorRig.ringMesh.position.y = 1.06 + Math.sin(elapsed * 3.1) * 0.08;
+    }
+
+    // Gently swirl & billow volumetric 3D Smoke Clouds
+    this.smokeMeshes.forEach((grp) => {
+      grp.rotation.y += delta * 0.22;
+      for (let c = 0; c < grp.children.length; c++) {
+        const child = grp.children[c];
+        if (child instanceof THREE.Sprite) {
+          const spinRate = child.userData.spinRate as number | undefined;
+          if (spinRate) {
+            (child.material as THREE.SpriteMaterial).rotation += spinRate * delta;
+          }
+          const baseY = child.userData.baseY as number | undefined;
+          const bobPhase = child.userData.bobPhase as number | undefined;
+          if (baseY !== undefined && bobPhase !== undefined) {
+            child.position.y = baseY + Math.sin(elapsed * 0.95 + bobPhase) * 0.08;
+          }
+        }
+      }
+    });
+
+    // Objective beacon hover & rotate
+    this.terrain.objectiveBeacons.forEach((b, idx) => {
+      b.rotation.y = elapsed * 1.4 + idx;
+      b.position.y = (b.userData.baseY as number) + Math.sin(elapsed * 2.4 + idx) * 0.1;
+    });
+
+    // Subtle toxic sump texture drift
+    if (this.textures.sumpAlbedo) {
+      this.textures.sumpAlbedo.offset.x = (elapsed * 0.03) % 1;
+      this.textures.sumpAlbedo.offset.y = (elapsed * 0.02) % 1;
+    }
+
+    // Rotate Underhive exhaust ventilation fans
+    for (let i = 0; i < this.terrain.spinningFans.length; i++) {
+      this.terrain.spinningFans[i].rotation.z -= delta * 2.1;
+    }
+
+    // Animate rising steam & toxic vapor plumes
+    for (let i = 0; i < this.terrain.steamPuffs.length; i++) {
+      const sp = this.terrain.steamPuffs[i];
+      const t = (elapsed * sp.speed + sp.phase) % 1;
+      sp.mesh.position.set(
+        sp.baseX + Math.sin(elapsed * 0.9 + i) * 0.25,
+        sp.baseY + t * 3.8,
+        sp.baseZ + Math.cos(elapsed * 0.7 + i) * 0.2
+      );
+      const scale = 0.55 + t * 1.45;
+      sp.mesh.scale.setScalar(scale);
+    }
+
+    // Gentle upward drift on floating ash motes
+    if (this.ashMotes) {
+      this.ashMotes.rotation.y = elapsed * 0.025;
+      this.ashMotes.position.y = Math.sin(elapsed * 0.4) * 0.35;
+    }
+
+    // Flickering industrial hazard work-lights & rotating blocked-LOS markers
+    for (let i = 0; i < this.terrain.beaconLights.length; i++) {
+      const lamp = this.terrain.beaconLights[i];
+      const pulse = 0.65 + 0.35 * Math.sin(elapsed * 4.2 + i * 1.9);
+      lamp.scale.setScalar(0.92 + pulse * 0.14);
+    }
+    for (let i = 0; i < this.previewGroup.children.length; i++) {
+      const obj = this.previewGroup.children[i];
+      if (obj.userData.spinY) {
+        obj.rotation.y = elapsed * 2.8;
+      }
+      if (obj.userData.pulseScale) {
+        const s = 0.94 + Math.sin(elapsed * 4.5) * 0.08;
+        obj.scale.setScalar(s);
+      }
+    }
+
+    // Subtle danger pulse on active Enemy Overwatch killzones
+    if (this.overwatchPulseMats.length > 0) {
+      const owOpacity = 0.54 + Math.sin(elapsed * 4.2) * 0.18;
+      for (let i = 0; i < this.overwatchPulseMats.length; i++) {
+        this.overwatchPulseMats[i].opacity = owOpacity;
+      }
+    }
+
+    // Rising volumetric smoke wisps over persistent casualty battle scars
+    for (let i = 0; i < this.scarSmokePuffs.length; i++) {
+      const sp = this.scarSmokePuffs[i];
+      const t = (elapsed * sp.speed + sp.phase) % 1;
+      sp.sprite.position.set(
+        sp.baseX + Math.sin(elapsed * 1.3 + i * 2.1) * 0.16,
+        sp.baseY + t * 1.55,
+        sp.baseZ + Math.cos(elapsed * 1.05 + i * 1.7) * 0.14
+      );
+      const s = 0.38 + t * 0.92;
+      sp.sprite.scale.set(s, s, 1);
+      const sm = sp.sprite.material as THREE.SpriteMaterial;
+      sm.rotation += sp.spinRate * delta;
+      const fadeIn = t < 0.18 ? t / 0.18 : 1;
+      sm.opacity = fadeIn * (1 - t) * 0.36;
+    }
+
+    // Update all active 3D combat VFX (volumetric plumes, beams, tracers, sparks, shockwaves, floating sprites)
+    for (let i = this.activeVfx.length - 1; i >= 0; i--) {
+      const fx = this.activeVfx[i];
+      if (fx.delay && fx.delay > 0) {
+        fx.delay -= delta;
+        if (fx.delay <= 0) {
+          fx.obj.visible = true;
+        }
+        continue;
+      }
+
+      fx.life -= delta;
+      if (fx.life <= 0) {
+        this.vfxGroup.remove(fx.obj);
+        this.disposeVfxObject(fx.obj, Boolean(fx.sharedTex));
+        this.activeVfx.splice(i, 1);
+      } else {
+        const t = fx.life / fx.maxLife;
+        const ageFrac = 1 - t;
+        if (fx.velocity) {
+          fx.obj.position.addScaledVector(fx.velocity, delta);
+          if (fx.drag) {
+            fx.velocity.multiplyScalar(Math.exp(-fx.drag * delta));
+          }
+          if (fx.gravity) {
+            fx.velocity.y -= fx.gravity * delta;
+          }
+        }
+        if (fx.isVolumetric) {
+          const base = fx.baseScale ?? 1;
+          const s = Math.max(0.04, base * (1 + ageFrac * (fx.expandRate ?? 1.4)));
+          fx.obj.scale.set(s, s, 1);
+          const sprMat = (fx.obj as THREE.Sprite).material as THREE.SpriteMaterial;
+          if (fx.spinRate) {
+            sprMat.rotation += fx.spinRate * delta;
+          }
+          const fi = fx.fadeInFrac ?? 0.14;
+          const fadeIn = ageFrac < fi ? ageFrac / fi : 1;
+          const fadeOut = Math.pow(t, 1.35);
+          sprMat.opacity = (fx.maxOpacity ?? 0.85) * fadeIn * fadeOut;
+        } else {
+          if (fx.expandRate) {
+            const s = 1 + ageFrac * fx.expandRate;
+            fx.obj.scale.setScalar(s);
+          }
+          if (fx.spinSpeed && fx.spinAxis) {
+            fx.obj.rotation[fx.spinAxis] += fx.spinSpeed * delta;
+          }
+          if (fx.isSprite) {
+            const sprMat = (fx.obj as THREE.Sprite).material as THREE.SpriteMaterial;
+            // Hold crisp opacity then fade cleanly on last 35%
+            sprMat.opacity = t < 0.35 ? t / 0.35 : 1;
+          } else {
+            const meshMat = (fx.obj as THREE.Mesh).material as THREE.MeshBasicMaterial;
+            if (meshMat && typeof meshMat.opacity === 'number') {
+              meshMat.opacity = Math.min(1, t * 1.15);
+            }
+          }
+        }
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    // Undo transient shake offset after render so OrbitControls target never drifts
+    if (shakeOffX !== 0 || shakeOffY !== 0) {
+      this.camera.position.x -= shakeOffX;
+      this.camera.position.y -= shakeOffY;
+    }
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private disposeVfxObject(obj: THREE.Object3D, sharedTex = false) {
+    if (obj instanceof THREE.Sprite) {
+      const mat = obj.material as THREE.SpriteMaterial;
+      if (!sharedTex) {
+        mat.map?.dispose();
+      }
+      mat.dispose();
+    } else if (obj instanceof THREE.Mesh) {
+      obj.geometry.dispose();
+      const mat = obj.material;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else mat.dispose();
+    }
+  }
+
+  public dispose() {
+    this.disposed = true;
+    this.clearLongPressTimer();
+    this.activePointers.clear();
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.resizeObserver.disconnect();
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerCancel);
+    dom.removeEventListener('pointermove', this.onPointerMove);
+    dom.removeEventListener('contextmenu', this.onContextMenu);
+    dom.removeEventListener('webglcontextlost', this.onContextLost);
+
+    this.clearPreviewGroup();
+    this.smokeMeshes.forEach((grp) => {
+      grp.traverse((o) => {
+        if (o instanceof THREE.Sprite) {
+          o.material.dispose();
+        } else if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material.dispose();
+        }
+      });
+    });
+    this.smokeMeshes.clear();
+    this.smokeInspectProxies.clear();
+
+    this.scarsList.forEach((scar) => {
+      scar.traverse((o) => {
+        if (o instanceof THREE.Sprite) {
+          o.material.dispose();
+        } else if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material.dispose();
+        }
+      });
+    });
+    this.scarsList = [];
+    this.scarSmokePuffs = [];
+
+    this.miniatures.forEach((handle) => {
+      const spMat = handle.statusPlate.material as THREE.SpriteMaterial;
+      spMat.map?.dispose();
+      spMat.dispose();
+    });
+    this.miniatures.clear();
+
+    this.activeVfx.forEach((fx) => {
+      this.disposeVfxObject(fx.obj, Boolean(fx.sharedTex));
+    });
+    this.activeVfx = [];
+
+    this.volumetricBeamsGroup.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+        else o.material.dispose();
+      }
+    });
+    this.volumetricBeamsGroup.clear();
+    this.volumetricBeamUniforms = [];
+    this.spotPools = [];
+
+    if (this.ashMotes) {
+      this.ashMotes.geometry.dispose();
+      (this.ashMotes.material as THREE.Material).dispose();
+    }
+
+    this.volSmokeTex?.dispose();
+    this.volFireTex?.dispose();
+    this.volEmberTex?.dispose();
+
+    this.controls.dispose();
+    this.terrain.dispose();
+    this.textures.dispose();
+    this.envTexture.dispose();
+    this.renderer.dispose();
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}
+
+export { ELEVATION_STEP };
