@@ -47,16 +47,50 @@ jobs:
           npx cap sync android
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
-      - name: Assemble Debug APK
+      - name: Assemble APK (Signed Release if secrets set, else Debug)
+        id: build
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x android/gradlew
-          cd android
-          ./gradlew assembleDebug --no-daemon
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Signing secrets detected — building signed release APK..."
+            KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
+            cd android
+            ./gradlew assembleRelease --no-daemon
+            BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+            SIGNED_APK="app/build/outputs/apk/release/underhive-dominion-release.apk"
+            "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --out "$SIGNED_APK" \
+              "$ALIGNED_APK"
+            "$BUILD_TOOLS/apksigner" verify "$SIGNED_APK"
+            rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+            ls -lh "$SIGNED_APK"
+            echo "artifact_name=underhive-dominion-release-apk" >> "$GITHUB_OUTPUT"
+            echo "apk_path=android/$SIGNED_APK" >> "$GITHUB_OUTPUT"
+          else
+            echo "No signing secrets configured — building debug APK..."
+            cd android
+            ./gradlew assembleDebug --no-daemon
+            ls -lh app/build/outputs/apk/debug/app-debug.apk
+            echo "artifact_name=underhive-dominion-debug-apk" >> "$GITHUB_OUTPUT"
+            echo "apk_path=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: underhive-dominion-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ steps.build.outputs.apk_path }}
           if-no-files-found: error
