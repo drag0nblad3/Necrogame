@@ -1,4 +1,5 @@
 import { HOUSES } from '../data/houses';
+import { BOARD_SIZES } from '../data/missions';
 import {
   HOUSE_ACTIVE_RULES,
   SKILL_CATALOG,
@@ -8,13 +9,17 @@ import {
 } from '../data/skills';
 import { CAWDOR_FAITH_ACTS, WARGEAR_CATALOG, WYRD_POWERS, getWyrdPowersForFighter } from '../data/wargear';
 import { WEAPON_CATALOG } from '../data/weapons';
+import { createEmptyBattleStats } from './battleAwards';
 import {
+  AiDifficulty,
   ArenaBlueprint,
   ArenaTile,
+  BattleKillEvent,
   BionicId,
   CombatLogEntry,
   FaithActId,
   Fighter,
+  FighterBattleStats,
   HouseId,
   SkillId,
   SkirmishFighter,
@@ -28,6 +33,41 @@ import {
   WeaponAttachmentId,
   WyrdPowerId,
 } from '../types/game';
+
+function addBattleStats(
+  f: SkirmishFighter,
+  delta: Partial<FighterBattleStats>
+): FighterBattleStats {
+  const prev = f.battleStats || createEmptyBattleStats();
+  return {
+    shotsFired: prev.shotsFired + (delta.shotsFired || 0),
+    shotsHit: prev.shotsHit + (delta.shotsHit || 0),
+    meleeSwings: prev.meleeSwings + (delta.meleeSwings || 0),
+    meleeHits: prev.meleeHits + (delta.meleeHits || 0),
+    woundsDealt: prev.woundsDealt + (delta.woundsDealt || 0),
+    rangedWounds: prev.rangedWounds + (delta.rangedWounds || 0),
+    meleeWounds: prev.meleeWounds + (delta.meleeWounds || 0),
+    kills: prev.kills + (delta.kills || 0),
+    meleeKills: prev.meleeKills + (delta.meleeKills || 0),
+    savesMade: prev.savesMade + (delta.savesMade || 0),
+    barrelsDetonated: prev.barrelsDetonated + (delta.barrelsDetonated || 0),
+    objectivesSecured: prev.objectivesSecured + (delta.objectivesSecured || 0),
+    damageTaken: prev.damageTaken + (delta.damageTaken || 0),
+  };
+}
+
+function appendKillEvents(
+  state: SkirmishState,
+  events: Omit<BattleKillEvent, 'id'>[]
+): BattleKillEvent[] {
+  if (events.length === 0) return state.killFeed || [];
+  const base = state.killFeed || [];
+  const stamped = events.map((ev, idx) => ({
+    ...ev,
+    id: `kill_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+  }));
+  return [...base, ...stamped];
+}
 
 function d6(): number {
   return Math.floor(Math.random() * 6) + 1;
@@ -252,6 +292,7 @@ export function toSkirmishFighter(
     killsThisBattle: 0,
     xpEarnedThisBattle: 0,
     xp: source.xp,
+    battleStats: createEmptyBattleStats(),
   };
 }
 
@@ -276,25 +317,28 @@ function getDeployZoneCandidates(
 
   if (arena.missionId === 'ambush') {
     if (side === 'enemy') {
-      const zMin = infiltrate ? 3 : 4;
-      const zMax = infiltrate ? 8 : 7;
+      const midZ = Math.floor(arena.depth / 2);
+      const halfSpan = Math.max(2, Math.round(arena.depth * (infiltrate ? 0.25 : 0.16)));
+      const zMin = Math.max(2, midZ - halfSpan);
+      const zMax = Math.min(arena.depth - 3, midZ + halfSpan - 1);
       for (let z = zMin; z <= zMax; z++) {
         for (let x = 2; x <= arena.width - 3; x++) {
           considerTile(getTile(arena, x, z));
         }
       }
     } else {
-      const zRows = infiltrate
-        ? [arena.depth - 1, arena.depth - 2, arena.depth - 3, arena.depth - 4]
-        : [arena.depth - 1, arena.depth - 2];
-      for (const z of zRows) {
+      const baseEdgeRows = arena.depth >= 24 ? 4 : arena.depth >= 18 ? 3 : 2;
+      const edgeRows = infiltrate ? baseEdgeRows + 2 : baseEdgeRows;
+      for (let i = 0; i < edgeRows; i++) {
+        const z = arena.depth - 1 - i;
         for (let x = 1; x < arena.width - 1; x++) {
           considerTile(getTile(arena, x, z));
         }
       }
     }
   } else {
-    const baseDepth = infiltrate ? 5 : 3;
+    const normalDepth = arena.depth >= 24 ? 6 : arena.depth >= 18 ? 4 : 3;
+    const baseDepth = infiltrate ? normalDepth + 2 : normalDepth;
     const zRows: number[] = [];
     for (let i = 0; i < baseDepth; i++) {
       zRows.push(side === 'player' ? arena.depth - 1 - i : i);
@@ -335,6 +379,7 @@ function drawUnderdogCards(count: number): TacticsCardId[] {
 export function createSkirmishState(params: {
   arena: ArenaBlueprint;
   playMode?: 'solo' | 'hotseat';
+  aiDifficulty?: AiDifficulty;
   playerRoster: Fighter[];
   enemyRoster: Fighter[];
   playerGangId?: string;
@@ -359,15 +404,21 @@ export function createSkirmishState(params: {
   enemyBloodFeast?: boolean;
 }): SkirmishState {
   const playMode = params.playMode || 'solo';
+  const inferredSize =
+    params.arena.boardSize ||
+    (params.arena.width >= 24 ? 'large' : params.arena.width >= 18 ? 'standard' : 'compact');
+  const sizeSpec = BOARD_SIZES[inferredSize];
+  const deployCap = sizeSpec.deployCap;
+
   const eligiblePlayer = params.playerRoster.filter((f) => !f.inRecovery);
   const fullPlayerPool = eligiblePlayer.length > 0 ? eligiblePlayer : params.playerRoster;
-  const deployPlayer = fullPlayerPool.slice(0, 6);
-  const playerReinforcements = fullPlayerPool.slice(6, 8);
+  const deployPlayer = fullPlayerPool.slice(0, deployCap);
+  const playerReinforcements = fullPlayerPool.slice(deployCap, deployCap + 2);
 
   const eligibleEnemy = params.enemyRoster.filter((f) => !f.inRecovery);
   const fullEnemyPool = eligibleEnemy.length > 0 ? eligibleEnemy : params.enemyRoster;
   const enemyInitialCap =
-    playMode === 'hotseat' ? 6 : Math.min(6, Math.max(4, deployPlayer.length));
+    playMode === 'hotseat' ? deployCap : Math.min(deployCap, Math.max(4, deployPlayer.length));
   const deployEnemy = fullEnemyPool.slice(0, enemyInitialCap);
   const enemyReinforcements = fullEnemyPool.slice(enemyInitialCap, enemyInitialCap + 2);
 
@@ -474,13 +525,14 @@ export function createSkirmishState(params: {
   return {
     arena: params.arena,
     playMode,
+    aiDifficulty: params.aiDifficulty || 'ganger',
     phase: 'deploy',
     deployZones,
     territoryId: params.territoryId,
     territoryName: params.territoryName,
     rescueFighterId: params.rescueFighterId,
     round: 1,
-    maxRounds: 6,
+    maxRounds: sizeSpec.maxRounds,
     priorityTeam,
     activeTeam: openingTeam,
     selectedFighterId: firstFighter?.id ?? null,
@@ -539,6 +591,7 @@ export function createSkirmishState(params: {
     enemyBloodFeast: Boolean(params.enemyBloodFeast),
     status: 'active',
     logs: initLogs,
+    killFeed: [],
     lastVfx: null,
     aiThinking: false,
   };
@@ -1143,6 +1196,7 @@ export interface TileSafetyReport {
   elevation: number;
   coverLabel: 'High Ground + Cover' | 'High Ground' | 'Half Cover' | 'Smoke Cover' | 'Exposed';
   exposedToEnemies: number;
+  overwatchThreats: number;
   rating: 'safe' | 'caution' | 'danger';
 }
 
@@ -1163,6 +1217,7 @@ export function evaluateTileSafety(
     (e) => e.team !== fighter.team && e.condition !== 'out_of_action' && e.condition !== 'seriously_injured'
   );
   let exposedToEnemies = 0;
+  let overwatchThreats = 0;
   const ghost: SkirmishFighter = { ...fighter, x, z, elevation: elev };
   for (const enemy of enemies) {
     const ranged = enemy.weapons.find(
@@ -1170,7 +1225,10 @@ export function evaluateTileSafety(
     );
     if (!ranged) continue;
     const ev = evaluateShot(state, enemy, ghost, ranged);
-    if (ev.canShoot) exposedToEnemies++;
+    if (ev.canShoot) {
+      exposedToEnemies++;
+      if (enemy.onOverwatch) overwatchThreats++;
+    }
   }
 
   let coverLabel: TileSafetyReport['coverLabel'] = 'Exposed';
@@ -1188,7 +1246,7 @@ export function evaluateTileSafety(
       ? 'danger'
       : 'caution';
 
-  return { x, z, elevation: elev, coverLabel, exposedToEnemies, rating };
+  return { x, z, elevation: elev, coverLabel, exposedToEnemies, overwatchThreats, rating };
 }
 
 export interface DestinationTacticsPreview {
@@ -2764,6 +2822,7 @@ export function executeCoupDeGrace(
         activated: remaining <= 0,
         killsThisBattle: f.killsThisBattle + 1,
         xpEarnedThisBattle: f.xpEarnedThisBattle + 2,
+        battleStats: addBattleStats(f, { kills: 1, meleeKills: 1 }),
       };
     }
     if (f.id === targetId) {
@@ -2795,6 +2854,21 @@ export function executeCoupDeGrace(
     fighters,
     actionMode: 'select',
     lastVfx: vfx,
+    killFeed: appendKillEvents(state, [
+      {
+        round: state.round,
+        killerId: attacker.id,
+        killerName: attacker.name,
+        killerTeam: attacker.team,
+        killerHouseId: attacker.houseId,
+        victimId: target.id,
+        victimName: target.name,
+        victimTeam: target.team,
+        victimHouseId: target.houseId,
+        weaponName: 'Coup de Grâce',
+        method: 'coup_de_grace',
+      },
+    ]),
     logs: appendLog(state, {
       round: state.round,
       team: attacker.team,
@@ -2913,6 +2987,7 @@ export function executeInteractObjective(state: SkirmishState, fighterId: string
           actionsRemaining: remaining,
           activated: remaining <= 0,
           xpEarnedThisBattle: f.xpEarnedThisBattle + 1,
+          battleStats: addBattleStats(f, { objectivesSecured: 1 }),
         }
       : f
   );
@@ -2990,6 +3065,10 @@ export function executeAttackGenerator(state: SkirmishState, fighterId: string):
           actionsRemaining: remaining,
           activated: remaining <= 0,
           xpEarnedThisBattle: f.xpEarnedThisBattle + (destroyed ? 3 : dmg > 0 ? 1 : 0),
+          battleStats: addBattleStats(f, {
+            woundsDealt: dmg,
+            objectivesSecured: destroyed ? 1 : 0,
+          }),
         }
       : f
   );
@@ -3599,6 +3678,7 @@ function resolveShootCore(
   let killed = false;
   let totalUnsaved = 0;
   let savedAny = false;
+  let savesMadeCount = 0;
   let blazeTriggered = false;
   let knockbackTriggered = false;
   let resistedPin = false;
@@ -3643,6 +3723,7 @@ function resolveShootCore(
             totalUnsaved += perHitDamage;
           } else {
             savedAny = true;
+            savesMadeCount++;
           }
         } else {
           totalUnsaved += perHitDamage;
@@ -3657,6 +3738,7 @@ function resolveShootCore(
       if (d6() >= 4) {
         totalUnsaved = Math.max(0, totalUnsaved - perHitDamage);
         savedAny = true;
+        savesMadeCount++;
         traitNotes.push('One-in-a-Million Lucky negated wound!');
       }
     }
@@ -3831,10 +3913,19 @@ function resolveShootCore(
   // Blast & Template splash hits
   const splashAffected = new Map<
     string,
-    { wounds: number; cond: SkirmishFighter['condition']; onFire: boolean; concussed: boolean; killed: boolean }
+    {
+      wounds: number;
+      cond: SkirmishFighter['condition'];
+      onFire: boolean;
+      concussed: boolean;
+      killed: boolean;
+      dmgDealt: number;
+      saved: number;
+    }
   >();
   const secondaryPoints: { x: number; y: number; z: number }[] = [];
   let extraKills = 0;
+  let splashTotalWounds = 0;
 
   if (numHits > 0 && (isBlast || isTemplate)) {
     const splashCandidates = state.fighters.filter(
@@ -3855,6 +3946,8 @@ function resolveShootCore(
       let sFire = Boolean(sf.onFire) || (isBlaze && d6() >= blazeNeed);
       const sConc = Boolean(sf.concussed) || (isConcussion && sf.houseId !== 'goliath');
       let sKilled = false;
+      let sDmgDealt = 0;
+      let sSaved = 0;
 
       const sRespBonus = isGas && hasWargear(sf, 'respirator') ? 2 : 0;
       const sEffT = Math.max(1, sf.stats.t - sf.fleshWounds + sRespBonus);
@@ -3867,17 +3960,21 @@ function resolveShootCore(
         if (!isGas && hasWargear(sf, 'refractor_field')) sSvNeed = Math.min(sSvNeed, 5);
         if (sSvNeed > 6 || d6() < sSvNeed) {
           const sDmg = hasSkill(sf, 'true_grit') ? Math.max(1, weapon.damage - 1) : weapon.damage;
+          sDmgDealt = sDmg;
+          if (sf.team !== attacker.team) splashTotalWounds += sDmg;
           sWounds = Math.max(0, sWounds - sDmg);
           if (sWounds === 0) {
             if (d6() >= 5 || sf.condition === 'seriously_injured') {
               sCond = 'out_of_action';
               sFire = false;
               sKilled = true;
-              extraKills++;
+              if (sf.team !== attacker.team) extraKills++;
             } else {
               sCond = 'seriously_injured';
             }
           }
+        } else {
+          sSaved = 1;
         }
       }
       splashAffected.set(sf.id, {
@@ -3886,6 +3983,8 @@ function resolveShootCore(
         onFire: sFire,
         concussed: sConc,
         killed: sKilled,
+        dmgDealt: sDmgDealt,
+        saved: sSaved,
       });
     }
     if (splashed.length > 0) {
@@ -3921,6 +4020,44 @@ function resolveShootCore(
   const apSpent = isOverwatchShot ? 1 : shot.apCost;
   const remaining = Math.max(0, attacker.actionsRemaining - apSpent);
 
+  const totalShotWounds = (meltaAutoOoa ? Math.max(1, target.currentWounds) : totalUnsaved) + splashTotalWounds;
+  const shootKillEvents: Omit<BattleKillEvent, 'id'>[] = [];
+  if (killed) {
+    shootKillEvents.push({
+      round: state.round,
+      killerId: attacker.id,
+      killerName: attacker.name,
+      killerTeam: attacker.team,
+      killerHouseId: attacker.houseId,
+      victimId: target.id,
+      victimName: target.name,
+      victimTeam: target.team,
+      victimHouseId: target.houseId,
+      weaponName: weapon.name,
+      method: isBlast ? 'blast' : 'ranged',
+    });
+  }
+  for (const [sfId, sp] of splashAffected.entries()) {
+    if (sp.killed) {
+      const vf = state.fighters.find((x) => x.id === sfId);
+      if (vf) {
+        shootKillEvents.push({
+          round: state.round,
+          killerId: attacker.id,
+          killerName: attacker.name,
+          killerTeam: attacker.team,
+          killerHouseId: attacker.houseId,
+          victimId: vf.id,
+          victimName: vf.name,
+          victimTeam: vf.team,
+          victimHouseId: vf.houseId,
+          weaponName: weapon.name,
+          method: isBlast ? 'blast' : 'ranged',
+        });
+      }
+    }
+  }
+
   const fighters = state.fighters.map((f) => {
     if (f.id === attackerId) {
       return {
@@ -3938,6 +4075,13 @@ function resolveShootCore(
         killsThisBattle: f.killsThisBattle + (killed ? 1 : 0) + extraKills,
         xpEarnedThisBattle:
           f.xpEarnedThisBattle + (killed ? 2 : numHits > 0 ? 1 : 0) + extraKills * 2,
+        battleStats: addBattleStats(f, {
+          shotsFired: 1,
+          shotsHit: numHits > 0 ? 1 : 0,
+          woundsDealt: totalShotWounds,
+          rangedWounds: totalShotWounds,
+          kills: (killed ? 1 : 0) + extraKills,
+        }),
       };
     }
     if (f.id === target.id) {
@@ -3954,6 +4098,10 @@ function resolveShootCore(
         familiarUsedThisRound: f.familiarUsedThisRound || familiarTriggered,
         luckyUsed:
           f.luckyUsed || (target.legendaryName === 'lucky' && traitNotes.some((n) => n.includes('Lucky'))),
+        battleStats: addBattleStats(f, {
+          savesMade: savesMadeCount,
+          damageTaken: meltaAutoOoa ? Math.max(1, target.currentWounds) : totalUnsaved,
+        }),
       };
     }
     if (strayVictimId && f.id === strayVictimId) {
@@ -3971,6 +4119,10 @@ function resolveShootCore(
         condition: sp.cond,
         onFire: sp.onFire,
         concussed: sp.concussed,
+        battleStats: addBattleStats(f, {
+          savesMade: sp.saved,
+          damageTaken: sp.dmgDealt,
+        }),
       };
     }
     return f;
@@ -4039,6 +4191,7 @@ function resolveShootCore(
     collapsedTiles: nextCollapsedTiles,
     actionMode: 'select',
     lastVfx: vfx,
+    killFeed: appendKillEvents(state, shootKillEvents),
     logs: appendLog(state, {
       round: state.round,
       team: attacker.team,
@@ -4263,6 +4416,7 @@ function resolveMeleeExchange(
 
   let hits = 0;
   let unsaved = 0;
+  let targetSavesMade = 0;
   let shockAuto = false;
   let rendingTriggered = false;
   let disarmedTarget = false;
@@ -4303,7 +4457,10 @@ function resolveMeleeExchange(
         if (svNeed > 6 || d6() < svNeed) {
           if (target.legendaryName === 'lucky' && !target.luckyUsed && !luckyUsedNow) {
             luckyUsedNow = true;
-            if (d6() >= 4) continue;
+            if (d6() >= 4) {
+              targetSavesMade++;
+              continue;
+            }
           }
           let hitDmg = perHitDamage;
           if (isRending && wRoll === 6) {
@@ -4311,6 +4468,8 @@ function resolveMeleeExchange(
             rendingTriggered = true;
           }
           unsaved += hitDmg;
+        } else {
+          targetSavesMade++;
         }
       }
     }
@@ -4356,6 +4515,9 @@ function resolveMeleeExchange(
   let attackerWounds = attacker.currentWounds;
   let attackerCond: SkirmishFighter['condition'] = attacker.condition;
   let counterNote = '';
+  let counterDamage = 0;
+  let counterSaved = 0;
+  let counterKilled = false;
   const immuneToCounter = isVersatileReach || hasSkill(attacker, 'combat_master');
   if (!targetKilled && targetCond === 'standing' && !immuneToCounter) {
     const cRoll = d6();
@@ -4367,10 +4529,14 @@ function resolveMeleeExchange(
         if (hasWargear(attacker, 'refractor_field')) atkSv = Math.min(atkSv, 5);
         if (d6() < atkSv) {
           attackerWounds = Math.max(0, attackerWounds - 1);
+          counterDamage = 1;
           counterNote = ` ${target.name} landed a reaction blow!`;
           if (attackerWounds === 0) {
             attackerCond = d6() >= 5 ? 'out_of_action' : 'seriously_injured';
+            if (attackerCond === 'out_of_action') counterKilled = true;
           }
+        } else {
+          counterSaved = 1;
         }
       }
     }
@@ -4394,6 +4560,38 @@ function resolveMeleeExchange(
   const spyrerHeal = attacker.houseId === 'spyrers' && targetKilled ? 1 : 0;
   const remaining = isCharge ? 0 : Math.max(0, attacker.actionsRemaining - 1);
 
+  const meleeKillEvents: Omit<BattleKillEvent, 'id'>[] = [];
+  if (targetKilled) {
+    meleeKillEvents.push({
+      round: state.round,
+      killerId: attacker.id,
+      killerName: attacker.name,
+      killerTeam: attacker.team,
+      killerHouseId: attacker.houseId,
+      victimId: target.id,
+      victimName: target.name,
+      victimTeam: target.team,
+      victimHouseId: target.houseId,
+      weaponName: isDisarmed ? 'Unarmed Strike' : meleeWeapon.name,
+      method: 'melee',
+    });
+  }
+  if (counterKilled) {
+    meleeKillEvents.push({
+      round: state.round,
+      killerId: target.id,
+      killerName: target.name,
+      killerTeam: target.team,
+      killerHouseId: target.houseId,
+      victimId: attacker.id,
+      victimName: attacker.name,
+      victimTeam: attacker.team,
+      victimHouseId: attacker.houseId,
+      weaponName: getBestMeleeWeapon(target).name,
+      method: 'melee',
+    });
+  }
+
   const meleeBlazeIgnite = !targetKilled && hits > 0 && Boolean(attacker.blessedWrath) && d6() >= 3;
   const fighters = state.fighters.map((f) => {
     if (f.id === attackerId) {
@@ -4411,6 +4609,16 @@ function resolveMeleeExchange(
         aimed: false,
         killsThisBattle: f.killsThisBattle + (targetKilled ? 1 : 0),
         xpEarnedThisBattle: f.xpEarnedThisBattle + (targetKilled ? 2 : unsaved > 0 ? 1 : 0),
+        battleStats: addBattleStats(f, {
+          meleeSwings: attacks,
+          meleeHits: hits,
+          woundsDealt: unsaved,
+          meleeWounds: unsaved,
+          kills: targetKilled ? 1 : 0,
+          meleeKills: targetKilled ? 1 : 0,
+          savesMade: counterSaved,
+          damageTaken: counterDamage,
+        }),
       };
     }
     if (f.id === targetId) {
@@ -4423,6 +4631,16 @@ function resolveMeleeExchange(
         familiarUsedThisRound: f.familiarUsedThisRound || familiarUsedNow,
         luckyUsed: f.luckyUsed || luckyUsedNow,
         onFire: targetKilled ? false : f.onFire || meleeBlazeIgnite,
+        killsThisBattle: f.killsThisBattle + (counterKilled ? 1 : 0),
+        xpEarnedThisBattle: f.xpEarnedThisBattle + (counterKilled ? 2 : 0),
+        battleStats: addBattleStats(f, {
+          savesMade: targetSavesMade,
+          damageTaken: unsaved,
+          woundsDealt: counterDamage,
+          meleeWounds: counterDamage,
+          kills: counterKilled ? 1 : 0,
+          meleeKills: counterKilled ? 1 : 0,
+        }),
       };
     }
     return f;
@@ -4482,6 +4700,8 @@ function resolveMeleeExchange(
     damage: unsaved,
     isCrit: targetKilled || unsaved >= 2,
     isMiss: hits === 0,
+    isSaved: hits > 0 && unsaved === 0 && targetSavesMade > 0,
+    isBlaze: meleeBlazeIgnite,
   };
 
   return advanceTurnIfNeeded({
@@ -4489,6 +4709,7 @@ function resolveMeleeExchange(
     fighters,
     actionMode: 'select',
     lastVfx: vfx,
+    killFeed: appendKillEvents(state, meleeKillEvents),
     logs: appendLog(state, {
       round: state.round,
       team: attacker.team,
@@ -4874,6 +5095,7 @@ export function executeWyrdPower(
     }
   }
 
+  const wyrdDmg = Math.max(0, target.currentWounds - newWounds);
   const fighters = state.fighters.map((f) => {
     if (f.id === casterId) {
       return {
@@ -4882,10 +5104,20 @@ export function executeWyrdPower(
         activated: remaining <= 0,
         killsThisBattle: f.killsThisBattle + (killed ? 1 : 0),
         xpEarnedThisBattle: f.xpEarnedThisBattle + (killed ? 2 : 1),
+        battleStats: addBattleStats(f, {
+          woundsDealt: wyrdDmg,
+          rangedWounds: wyrdDmg,
+          kills: killed ? 1 : 0,
+        }),
       };
     }
     if (f.id === target.id) {
-      return { ...f, currentWounds: newWounds, condition: newCond };
+      return {
+        ...f,
+        currentWounds: newWounds,
+        condition: newCond,
+        battleStats: addBattleStats(f, { damageTaken: wyrdDmg }),
+      };
     }
     return f;
   });
@@ -4895,6 +5127,23 @@ export function executeWyrdPower(
     fighters,
     pendingWyrdPower: null,
     actionMode: 'select',
+    killFeed: killed
+      ? appendKillEvents(state, [
+          {
+            round: state.round,
+            killerId: caster.id,
+            killerName: caster.name,
+            killerTeam: caster.team,
+            killerHouseId: caster.houseId,
+            victimId: target.id,
+            victimName: target.name,
+            victimTeam: target.team,
+            victimHouseId: target.houseId,
+            weaponName: 'Telepathic Spike',
+            method: 'wyrd',
+          },
+        ])
+      : state.killFeed,
     lastVfx: {
       id: `vfx_wyrd_${Date.now()}`,
       type: killed ? 'ooa' : 'shot',
@@ -5228,9 +5477,18 @@ export function executeShootBarrel(
   );
   const victimUpdates = new Map<
     string,
-    { wounds: number; cond: SkirmishFighter['condition']; onFire: boolean; killed: boolean }
+    {
+      wounds: number;
+      cond: SkirmishFighter['condition'];
+      onFire: boolean;
+      killed: boolean;
+      dmg: number;
+      saved: number;
+    }
   >();
   let killsByBlast = 0;
+  let blastWoundsDealt = 0;
+  const barrelKillEvents: Omit<BattleKillEvent, 'id'>[] = [];
   const hitNames: string[] = [];
 
   for (const v of victims) {
@@ -5239,11 +5497,15 @@ export function executeShootBarrel(
     let cond: SkirmishFighter['condition'] = v.condition === 'standing' ? 'pinned' : v.condition;
     let fire = Boolean(v.onFire) || d6() >= 4;
     let killed = false;
+    let dmg = 0;
+    let saved = 0;
     const effT = Math.max(1, v.stats.t - v.fleshWounds);
     if (d6() >= woundTargetRoll(5, effT)) {
       let sv = Math.max(2, v.stats.sv + 1);
       if (hasWargear(v, 'refractor_field')) sv = Math.min(sv, 5);
       if (sv > 6 || d6() < sv) {
+        dmg = Math.min(w, 2);
+        if (v.team !== fighter.team) blastWoundsDealt += dmg;
         w = Math.max(0, w - 2);
         if (w === 0) {
           if (d6() >= 5 || v.condition === 'seriously_injured') {
@@ -5251,13 +5513,28 @@ export function executeShootBarrel(
             fire = false;
             killed = true;
             if (v.team !== fighter.team) killsByBlast++;
+            barrelKillEvents.push({
+              round: state.round,
+              killerId: fighter.id,
+              killerName: fighter.name,
+              killerTeam: fighter.team,
+              killerHouseId: fighter.houseId,
+              victimId: v.id,
+              victimName: v.name,
+              victimTeam: v.team,
+              victimHouseId: v.houseId,
+              weaponName: 'Promethium Barrel',
+              method: 'blast',
+            });
           } else {
             cond = 'seriously_injured';
           }
         }
+      } else {
+        saved = 1;
       }
     }
-    victimUpdates.set(v.id, { wounds: w, cond, onFire: fire, killed });
+    victimUpdates.set(v.id, { wounds: w, cond, onFire: fire, killed, dmg, saved });
   }
 
   const fighters = state.fighters.map((f) => {
@@ -5275,6 +5552,16 @@ export function executeShootBarrel(
         aimed: false,
         killsThisBattle: f.killsThisBattle + killsByBlast,
         xpEarnedThisBattle: f.xpEarnedThisBattle + 1 + killsByBlast * 2,
+        battleStats: addBattleStats(f, {
+          shotsFired: 1,
+          shotsHit: 1,
+          barrelsDetonated: 1,
+          woundsDealt: blastWoundsDealt,
+          rangedWounds: blastWoundsDealt,
+          kills: killsByBlast,
+          savesMade: u.saved,
+          damageTaken: u.dmg,
+        }),
       };
     }
     if (isShooter) {
@@ -5286,10 +5573,24 @@ export function executeShootBarrel(
         aimed: false,
         killsThisBattle: f.killsThisBattle + killsByBlast,
         xpEarnedThisBattle: f.xpEarnedThisBattle + 1 + killsByBlast * 2,
+        battleStats: addBattleStats(f, {
+          shotsFired: 1,
+          shotsHit: 1,
+          barrelsDetonated: 1,
+          woundsDealt: blastWoundsDealt,
+          rangedWounds: blastWoundsDealt,
+          kills: killsByBlast,
+        }),
       };
     }
     if (u) {
-      return { ...f, currentWounds: u.wounds, condition: u.cond, onFire: u.onFire };
+      return {
+        ...f,
+        currentWounds: u.wounds,
+        condition: u.cond,
+        onFire: u.onFire,
+        battleStats: addBattleStats(f, { savesMade: u.saved, damageTaken: u.dmg }),
+      };
     }
     return f;
   });
@@ -5299,6 +5600,7 @@ export function executeShootBarrel(
     fighters,
     detonatedBarrels: [...(state.detonatedBarrels || []), key],
     actionMode: 'select',
+    killFeed: appendKillEvents(state, barrelKillEvents),
     lastVfx: {
       id: `vfx_barrel_${Date.now()}`,
       type: 'explosion',
@@ -5338,6 +5640,278 @@ const AIM_PREFERRED_WEAPONS = new Set([
   'needle_rifle',
 ]);
 
+interface HouseAiDoctrine {
+  idealDist: number;
+  prefersMelee: boolean;
+  coverWeight: number;
+  elevationWeight: number;
+  objectiveWeight: number;
+  flankWeight: number;
+  cohesionWeight: number;
+  isolatedTargetBonus: number;
+  aimBias: boolean;
+  overwatchBias: number;
+  smokeBias: number;
+  barrelBias: number;
+}
+
+function getHouseAiDoctrine(fighter: SkirmishFighter): HouseAiDoctrine {
+  const onlyMelee = fighter.weapons.every(
+    (w) => w.category === 'Melee' || w.traits.includes('Smoke')
+  );
+  const hasLongRifle = fighter.weapons.some((w) => w.longRange >= 9);
+  const base: HouseAiDoctrine = {
+    idealDist: hasLongRifle ? 5.8 : 4.4,
+    prefersMelee: onlyMelee || fighter.role === 'Brute',
+    coverWeight: 1.0,
+    elevationWeight: 1.0,
+    objectiveWeight: 1.0,
+    flankWeight: 0.4,
+    cohesionWeight: 0.35,
+    isolatedTargetBonus: 8,
+    aimBias: false,
+    overwatchBias: 0.5,
+    smokeBias: 0.5,
+    barrelBias: 1.0,
+  };
+
+  switch (fighter.houseId) {
+    case 'vansaar':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 6.6,
+        coverWeight: 1.25,
+        elevationWeight: 1.9,
+        objectiveWeight: 0.85,
+        aimBias: true,
+        overwatchBias: 1.4,
+        barrelBias: 1.2,
+      };
+    case 'goliath':
+      return {
+        ...base,
+        idealDist: 1.2,
+        prefersMelee: true,
+        coverWeight: 1.2,
+        elevationWeight: 0.45,
+        cohesionWeight: 0.7,
+        overwatchBias: 0.3,
+        smokeBias: 0.85,
+      };
+    case 'corpsegrinder':
+      return {
+        ...base,
+        idealDist: 1.0,
+        prefersMelee: true,
+        coverWeight: 1.3,
+        elevationWeight: 0.3,
+        flankWeight: 1.2,
+        isolatedTargetBonus: 20,
+        overwatchBias: 0.15,
+        smokeBias: 1.1,
+      };
+    case 'escher':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 3.6,
+        coverWeight: 1.1,
+        elevationWeight: 1.15,
+        flankWeight: 1.5,
+        isolatedTargetBonus: 18,
+        smokeBias: 1.5,
+      };
+    case 'delaque':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 4.8,
+        coverWeight: 1.65,
+        elevationWeight: 1.35,
+        flankWeight: 1.35,
+        isolatedTargetBonus: 26,
+        aimBias: true,
+        overwatchBias: 1.1,
+        smokeBias: 1.6,
+      };
+    case 'orlock':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 4.2,
+        coverWeight: 1.15,
+        objectiveWeight: 1.7,
+        cohesionWeight: 1.1,
+        overwatchBias: 0.9,
+      };
+    case 'squats':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 4.6,
+        coverWeight: 1.25,
+        objectiveWeight: 1.65,
+        cohesionWeight: 1.2,
+        aimBias: true,
+        overwatchBias: 1.15,
+      };
+    case 'cawdor':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 2.6,
+        prefersMelee: onlyMelee || fighter.role === 'Juve',
+        objectiveWeight: 1.55,
+        cohesionWeight: 1.35,
+        overwatchBias: 0.35,
+      };
+    case 'enforcers':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 4.8,
+        coverWeight: 1.45,
+        elevationWeight: 1.25,
+        objectiveWeight: 1.3,
+        cohesionWeight: 1.0,
+        aimBias: true,
+        overwatchBias: 1.45,
+        barrelBias: 1.5,
+      };
+    case 'genestealer':
+      return {
+        ...base,
+        idealDist: fighter.role === 'Ganger' && !onlyMelee ? 3.8 : 1.0,
+        prefersMelee: onlyMelee || fighter.role !== 'Ganger',
+        coverWeight: 1.2,
+        flankWeight: 1.3,
+        isolatedTargetBonus: 20,
+      };
+    case 'spyrers':
+      return {
+        ...base,
+        idealDist: 1.4,
+        prefersMelee: true,
+        coverWeight: 1.1,
+        elevationWeight: 1.45,
+        flankWeight: 1.6,
+        isolatedTargetBonus: 28,
+      };
+    case 'nomads':
+      return {
+        ...base,
+        idealDist: onlyMelee ? 1.0 : 6.0,
+        coverWeight: 1.3,
+        elevationWeight: 1.55,
+        flankWeight: 1.25,
+        aimBias: true,
+        overwatchBias: 1.2,
+      };
+    default:
+      return base;
+  }
+}
+
+function getAiDifficultyConfig(difficulty: AiDifficulty) {
+  if (difficulty === 'recruit') {
+    return {
+      smartActivationOrder: false,
+      useBarrels: false,
+      useSmoke: false,
+      focusFireBonus: 12,
+      safetySafeBonus: 5,
+      safetyDangerPenalty: 4,
+      overwatchTrapPenalty: 8,
+      lookaheadFinalists: 14,
+      shootThreshold: 22,
+      doctrineScale: 0.45,
+      useSmartOverwatch: false,
+    };
+  }
+  if (difficulty === 'veteran') {
+    return {
+      smartActivationOrder: true,
+      useBarrels: true,
+      useSmoke: true,
+      focusFireBonus: 42,
+      safetySafeBonus: 14,
+      safetyDangerPenalty: 22,
+      overwatchTrapPenalty: 34,
+      lookaheadFinalists: 38,
+      shootThreshold: 34,
+      doctrineScale: 1.25,
+      useSmartOverwatch: true,
+    };
+  }
+  // 'ganger' (default balanced)
+  return {
+    smartActivationOrder: true,
+    useBarrels: true,
+    useSmoke: true,
+    focusFireBonus: 28,
+    safetySafeBonus: 10,
+    safetyDangerPenalty: 13,
+    overwatchTrapPenalty: 22,
+    lookaheadFinalists: 28,
+    shootThreshold: 28,
+    doctrineScale: 1.0,
+    useSmartOverwatch: true,
+  };
+}
+
+function pickBestAiFighter(
+  state: SkirmishState,
+  readyEnemies: SkirmishFighter[],
+  playerTargets: SkirmishFighter[],
+  difficulty: AiDifficulty
+): SkirmishFighter {
+  // Always continue an already-started activation (actionsRemaining < 2)
+  const midActivation = readyEnemies.find(
+    (f) => f.id === state.selectedFighterId && f.actionsRemaining < 2
+  );
+  if (midActivation) return midActivation;
+
+  if (difficulty === 'recruit' || readyEnemies.length <= 1) {
+    return readyEnemies.find((f) => f.id === state.selectedFighterId) || readyEnemies[0];
+  }
+
+  let best = readyEnemies[0];
+  let bestPriority = -9999;
+
+  for (const f of readyEnemies) {
+    let p = 0;
+    if (f.onFire) p += 95;
+    if (f.broken) p += 60;
+    if (f.condition === 'pinned') p += f.role === 'Leader' || f.role === 'Champion' ? 42 : 24;
+    if (getCoupDeGraceTargets(state, f).length > 0) p += 110;
+    if (getFightTargets(state, f).length > 0) p += 85;
+    if (getChargeTargets(state, f).length > 0 && getHouseAiDoctrine(f).prefersMelee) p += 78;
+
+    // Quick check if fighter currently has a strong shot
+    const ranged = f.weapons.filter(
+      (w) => w.category !== 'Melee' && !w.traits.includes('Smoke') && !f.outOfAmmoIds.includes(w.id)
+    );
+    let maxHit = 0;
+    for (const w of ranged) {
+      for (const t of playerTargets) {
+        const ev = evaluateShot(state, f, t, w);
+        if (ev.canShoot) {
+          const hitScore = ev.hitChancePct + (t.currentWounds === 1 ? 25 : 0);
+          if (hitScore > maxHit) maxHit = hitScore;
+        }
+      }
+    }
+    p += maxHit * 0.65;
+
+    // Threatened fighters (in player LOS) prefer to act before getting shot
+    const safety = evaluateTileSafety(state, f, f.x, f.z);
+    if (safety.rating === 'danger') p += 26;
+    if (f.carryingLoot) p += 32;
+    if (f.role === 'Leader' || f.role === 'Champion') p += 10;
+
+    if (p > bestPriority) {
+      bestPriority = p;
+      best = f;
+    }
+  }
+
+  return best;
+}
+
 export function runAiActivationStep(state: SkirmishState): SkirmishState {
   if (state.status !== 'active' || state.phase !== 'battle' || state.activeTeam !== 'enemy') return state;
 
@@ -5346,8 +5920,16 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
   );
   if (readyEnemies.length === 0) return advanceTurnIfNeeded(state);
 
-  const aiFighter =
-    readyEnemies.find((f) => f.id === state.selectedFighterId) || readyEnemies[0];
+  const difficulty: AiDifficulty = state.aiDifficulty || 'ganger';
+  const diffCfg = getAiDifficultyConfig(difficulty);
+
+  const playerTargetsInitial = state.fighters.filter(
+    (f) => f.team === 'player' && f.condition !== 'out_of_action'
+  );
+  if (playerTargetsInitial.length === 0) return advanceTurnIfNeeded(state);
+
+  const aiFighter = pickBestAiFighter(state, readyEnemies, playerTargetsInitial, difficulty);
+  const doctrine = getHouseAiDoctrine(aiFighter);
 
   // 0. If AI is Broken, flee toward home edge!
   if (aiFighter.broken) {
@@ -5421,6 +6003,10 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
   );
   if (playerTargets.length === 0) return advanceTurnIfNeeded(workState);
 
+  const alliedEnemies = workState.fighters.filter(
+    (f) => f.team === 'enemy' && f.id !== activeAi.id && f.condition !== 'out_of_action'
+  );
+
   // 4. Coup de Grâce on adjacent Seriously Injured player fighter!
   const cdgTargets = getCoupDeGraceTargets(workState, activeAi);
   if (cdgTargets.length > 0) {
@@ -5448,14 +6034,22 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
   if (fightOptions.length > 0) {
     const isWeakShooter =
       isEngaged(workState, activeAi) &&
+      !doctrine.prefersMelee &&
       activeAi.stats.ws >= 4 &&
       activeAi.stats.s <= 3 &&
-      activeAi.currentWounds === 1 &&
+      (activeAi.currentWounds === 1 || difficulty === 'veteran') &&
       getRetreatTiles(workState, activeAi).length > 0;
     if (isWeakShooter) {
       return executeRetreat(workState, activeAi.id);
     }
-    return executeFight(workState, activeAi.id, fightOptions[0].target.id);
+    // Pick best melee target (lowest wounds / carrying loot)
+    const bestMelee = [...fightOptions].sort(
+      (a, b) =>
+        (a.target.currentWounds - b.target.currentWounds) * 20 +
+        (b.target.carryingLoot ? 15 : 0) -
+        (a.target.carryingLoot ? 15 : 0)
+    )[0];
+    return executeFight(workState, activeAi.id, bestMelee.target.id);
   }
 
   // 6b. Wyrd Powers for Delaque / Genestealer Leaders & Champions
@@ -5473,25 +6067,71 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
     }
   }
 
-  // 7. Melee specialists check Charge (2 AP)
-  const prefersMelee =
-    activeAi.houseId === 'corpsegrinder' ||
-    activeAi.houseId === 'goliath' ||
-    activeAi.houseId === 'spyrers' ||
-    activeAi.role === 'Brute' ||
-    (activeAi.houseId === 'genestealer' && activeAi.role !== 'Ganger') ||
-    activeAi.weapons.every((w) => w.category === 'Melee' || w.traits.includes('Smoke'));
-
+  // 7. Melee specialists check Charge (2 AP) — target wounded/isolated/loot carriers first
+  const prefersMelee = doctrine.prefersMelee;
   const chargeOptions = getChargeTargets(workState, activeAi);
-  if (chargeOptions.length > 0 && prefersMelee) {
-    const pick = chargeOptions[0];
+  if (chargeOptions.length > 0 && (prefersMelee || chargeOptions.some((c) => c.target.condition === 'pinned' && activeAi.stats.ws <= 3))) {
+    const pick = [...chargeOptions].sort((a, b) => {
+      const scoreA =
+        (a.target.condition === 'pinned' ? 25 : 0) +
+        (a.target.currentWounds === 1 ? 22 : 0) +
+        (a.target.carryingLoot ? 30 : 0);
+      const scoreB =
+        (b.target.condition === 'pinned' ? 25 : 0) +
+        (b.target.currentWounds === 1 ? 22 : 0) +
+        (b.target.carryingLoot ? 30 : 0);
+      return scoreB - scoreA;
+    })[0];
     return executeCharge(workState, activeAi.id, pick.target.id, pick.landingTile.x, pick.landingTile.z);
   }
 
-  // 8. Evaluate best current shot
+  // 7b. Tactical Promethium Barrel Detonation (Ganger / Veteran)
   const rangedWeapons = activeAi.weapons.filter(
     (w) => w.category !== 'Melee' && !w.traits.includes('Smoke') && !activeAi.outOfAmmoIds.includes(w.id)
   );
+  if (diffCfg.useBarrels && rangedWeapons.length > 0 && !isEngaged(workState, activeAi)) {
+    const barrelShooter = { ...activeAi, selectedWeaponId: rangedWeapons[0].id };
+    const barrels = getShootableBarrels(workState, barrelShooter);
+    const safeBarrel = barrels.find((b) => {
+      if (b.nearbyEnemies < 1) return false;
+      const friendlyInBlast = workState.fighters.some(
+        (f) =>
+          f.team === 'enemy' &&
+          f.condition !== 'out_of_action' &&
+          tileDistance(f.x, f.z, b.x, b.z) <= 2.35
+      );
+      return !friendlyInBlast && (b.nearbyEnemies >= 2 || doctrine.barrelBias >= 1.2 || difficulty === 'veteran');
+    });
+    if (safeBarrel) {
+      const withWeapon: SkirmishState = {
+        ...workState,
+        fighters: workState.fighters.map((f) =>
+          f.id === activeAi.id ? { ...f, selectedWeaponId: rangedWeapons[0].id } : f
+        ),
+      };
+      return executeShootBarrel(withWeapon, activeAi.id, safeBarrel.x, safeBarrel.z);
+    }
+  }
+
+  // 7c. Tactical Smoke Grenade Screening (Escher / Delaque / advancing melee gangs on Ganger+)
+  if (diffCfg.useSmoke && canThrowSmoke(activeAi) && !isEngaged(workState, activeAi)) {
+    const currentSafety = evaluateTileSafety(workState, activeAi, activeAi.x, activeAi.z);
+    const alreadyInSmoke = workState.smokeClouds.some(
+      (sc) => tileDistance(activeAi.x, activeAi.z, sc.x, sc.z) <= 1.6
+    );
+    const shouldSmokeSelf =
+      !alreadyInSmoke &&
+      currentSafety.exposedToEnemies >= (doctrine.smokeBias >= 1.2 ? 1 : 2) &&
+      (currentSafety.rating === 'danger' || (doctrine.smokeBias >= 1.3 && currentSafety.overwatchThreats > 0));
+    if (shouldSmokeSelf) {
+      const tile = getTile(workState.arena, activeAi.x, activeAi.z);
+      if (tile) {
+        return executeThrowSmoke(workState, activeAi.id, tile.x, tile.z);
+      }
+    }
+  }
+
+  // 8. Evaluate best current shot with Faction target priorities & focus-fire
   let bestShot: { target: SkirmishFighter; weapon: Weapon; score: number; apCost: number } | null = null;
 
   for (const w of rangedWeapons) {
@@ -5500,12 +6140,28 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
     for (const t of playerTargets) {
       const ev = evaluateShot(workState, activeAi, t, w);
       if (ev.canShoot) {
+        const targetIsolated = !playerTargets.some(
+          (other) => other.id !== t.id && tileDistance(t.x, t.z, other.x, other.z) <= 3.0
+        );
+        const woundBonus =
+          t.currentWounds === 1
+            ? diffCfg.focusFireBonus
+            : t.currentWounds < t.stats.w
+            ? Math.round(diffCfg.focusFireBonus * 0.55)
+            : 0;
+        const chemVsToughBonus =
+          (w.traits.includes('Gas') || w.traits.includes('Toxin')) && t.stats.t >= 4 ? 18 : 0;
+        const standingThreatBonus = t.condition === 'standing' && !t.activated ? 12 : 0;
         const score =
           ev.hitChancePct * w.damage +
-          (t.currentWounds === 1 ? 28 : 0) +
-          (t.carryingLoot ? 35 : 0) +
-          ev.splashVictimIds.length * 25 -
-          (ev.shootingIntoMelee ? 20 : 0);
+          woundBonus +
+          chemVsToughBonus +
+          standingThreatBonus +
+          (targetIsolated ? doctrine.isolatedTargetBonus * diffCfg.doctrineScale : 0) +
+          (t.carryingLoot ? 38 : 0) +
+          (t.role === 'Leader' || t.role === 'Champion' ? 10 : 0) +
+          ev.splashVictimIds.length * 26 -
+          (ev.shootingIntoMelee ? 22 : 0);
         if (!bestShot || score > bestShot.score) {
           bestShot = { target: t, weapon: w, score, apCost };
         }
@@ -5519,12 +6175,13 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
     bestShot.apCost === 1 &&
     activeAi.actionsRemaining >= 2 &&
     !activeAi.aimed &&
-    (activeAi.houseId === 'vansaar' || AIM_PREFERRED_WEAPONS.has(bestShot.weapon.id))
+    difficulty !== 'recruit' &&
+    (doctrine.aimBias || AIM_PREFERRED_WEAPONS.has(bestShot.weapon.id) || (difficulty === 'veteran' && bestShot.score < 70))
   ) {
     return executeAim(workState, activeAi.id);
   }
 
-  if (bestShot && bestShot.score >= 30) {
+  if (bestShot && bestShot.score >= diffCfg.shootThreshold) {
     const withWeapon: SkirmishState = {
       ...workState,
       fighters: workState.fighters.map((f) =>
@@ -5558,7 +6215,7 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
     return executeToggleDoor(workState, activeAi.id, closedDoors[0].x, closedDoors[0].z);
   }
 
-  // 11. 1-Step Move-then-Shoot Lookahead (2-stage fast heuristic + quarter-inch refinement)!
+  // 11. Faction-Aware Move-then-Shoot Lookahead & Threat-Aware Positioning
   const reachable = getReachableTiles(workState, activeAi);
   if (reachable.length > 0) {
     const nearestPlayer = playerTargets.reduce((best, curr) =>
@@ -5568,38 +6225,59 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
         : best
     );
 
-    const idealDist = prefersMelee
-      ? 1.0
-      : workState.pitchBlack && !hasWargear(activeAi, 'photo_goggles')
-      ? 3.0
-      : 4.5;
+    const idealDist =
+      workState.pitchBlack && !hasWargear(activeAi, 'photo_goggles')
+        ? Math.min(3.0, doctrine.idealDist)
+        : doctrine.idealDist;
+    const ds = diffCfg.doctrineScale;
 
-    // Stage 1: Fast heuristic pre-score across all quarter-inch reachable points
+    // Stage 1: Fast faction-weighted heuristic across all quarter-inch reachable points
     const preScored: { r: ReachableTile; tile: ArenaTile; baseScore: number }[] = [];
+    const boardMidX = (workState.arena.width - 1) * 0.5;
     for (let i = 0; i < reachable.length; i++) {
       const r = reachable[i];
       const tile = getTile(workState.arena, r.x, r.z);
       if (!tile) continue;
       let baseScore = 0;
       if (activeAi.carryingLoot && workState.arena.missionId === 'looters') {
-        baseScore += (workState.arena.depth - r.z) * 28;
+        baseScore += (workState.arena.depth - r.z) * 30;
       } else {
         const distAfter = tileDistance(r.x, r.z, nearestPlayer.x, nearestPlayer.z);
         baseScore += -Math.abs(distAfter - idealDist) * 9;
       }
-      if (tile.cover === 'half') baseScore += 12;
-      if (tile.cover === 'full') baseScore += 16;
-      if (tile.elevation > 0 && !prefersMelee) baseScore += tile.elevation * 14;
-      if (tile.objective) baseScore += 14;
+      if (tile.cover === 'half') baseScore += 12 * doctrine.coverWeight * ds;
+      if (tile.cover === 'full') baseScore += 17 * doctrine.coverWeight * ds;
+      if (tile.elevation > 0) {
+        baseScore += tile.elevation * 14 * doctrine.elevationWeight * ds;
+      }
+      if (tile.objective) {
+        baseScore += 16 * doctrine.objectiveWeight * ds;
+      }
+      // Flank preference (Escher, Delaque, Spyrer, Corpse Grinder): reward lateral angles off center
+      if (doctrine.flankWeight > 0.5) {
+        const lateralDelta = Math.abs(r.x - nearestPlayer.x) / Math.max(1, boardMidX);
+        baseScore += lateralDelta * 10 * doctrine.flankWeight * ds;
+      }
+      // Squad cohesion (Orlock, Squats, Cawdor, Enforcers): reward mutual-support spacing (1.5-4 tiles)
+      if (doctrine.cohesionWeight > 0.6 && alliedEnemies.length > 0) {
+        const hasNearbyAlly = alliedEnemies.some((a) => {
+          const d = tileDistance(r.x, r.z, a.x, a.z);
+          return d >= 1.3 && d <= 4.0;
+        });
+        if (hasNearbyAlly) baseScore += 7 * doctrine.cohesionWeight * ds;
+      }
       if (r.isLeap) baseScore -= 8;
+      if (tile.fragile && !(workState.collapsedTiles || []).includes(`${tile.x},${tile.z}`)) {
+        baseScore -= difficulty === 'veteran' ? 10 : 5;
+      }
       preScored.push({ r, tile, baseScore });
     }
 
-    // Pick diverse top candidates (best quarter-grid point per integer tile + top 16 overall)
+    // Pick diverse top candidates (best quarter-grid point per integer tile + top overall)
     preScored.sort((a, b) => b.baseScore - a.baseScore);
     const finalists: { r: ReachableTile; tile: ArenaTile; baseScore: number }[] = [];
     const seenTile = new Set<string>();
-    for (let i = 0; i < preScored.length && finalists.length < 28; i++) {
+    for (let i = 0; i < preScored.length && finalists.length < diffCfg.lookaheadFinalists; i++) {
       const cand = preScored[i];
       const tKey = `${cand.tile.x},${cand.tile.z}`;
       if (finalists.length < 10 || !seenTile.has(tKey)) {
@@ -5611,7 +6289,7 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
     let bestTile = finalists[0]?.r ?? reachable[0];
     let bestTileScore = -9999;
 
-    // Stage 2: Full LOS, shot lookahead & safety check on top quarter-inch spots
+    // Stage 2: Full LOS, shot lookahead & enemy-threat safety check on top quarter-inch spots
     for (let i = 0; i < finalists.length; i++) {
       const { r, tile, baseScore } = finalists[i];
       let score = baseScore;
@@ -5629,19 +6307,23 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
           if (getShootApCost(ghost, w) > 1) continue;
           for (const t of playerTargets) {
             const ev = evaluateShot(workState, ghost, t, w);
-            if (ev.canShoot && ev.hitChancePct > bestFutureHit) {
-              bestFutureHit = ev.hitChancePct;
+            if (ev.canShoot) {
+              const adjHit = ev.hitChancePct + (t.currentWounds === 1 ? 18 : 0);
+              if (adjHit > bestFutureHit) bestFutureHit = adjHit;
             }
           }
         }
         if (bestFutureHit > 0) {
-          score += 24 + bestFutureHit * 0.3;
+          score += 24 + bestFutureHit * 0.34;
         }
       }
 
       const safety = evaluateTileSafety(workState, activeAi, r.x, r.z);
-      if (safety.rating === 'safe') score += 8;
-      if (safety.rating === 'danger') score -= 10;
+      if (safety.rating === 'safe') score += diffCfg.safetySafeBonus * doctrine.coverWeight;
+      if (safety.rating === 'danger') score -= diffCfg.safetyDangerPenalty * doctrine.coverWeight;
+      if (safety.overwatchThreats > 0) {
+        score -= diffCfg.overwatchTrapPenalty * safety.overwatchThreats;
+      }
 
       if (score > bestTileScore) {
         bestTileScore = score;
@@ -5649,7 +6331,16 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
       }
     }
 
-    if (canUseOverwatch(activeAi) && bestTileScore < 18 && activeAi.actionsRemaining === 1) {
+    // Strategic Overwatch if already well-positioned (e.g. Van Saar / Enforcers on high ground/cover)
+    const currentSafety = evaluateTileSafety(workState, activeAi, activeAi.x, activeAi.z);
+    const holdForOverwatch =
+      diffCfg.useSmartOverwatch &&
+      canUseOverwatch(activeAi) &&
+      activeAi.actionsRemaining === 1 &&
+      !prefersMelee &&
+      (bestTileScore < 18 + doctrine.overwatchBias * 10 ||
+        (activeAi.elevation > 0 && currentSafety.rating !== 'danger' && doctrine.overwatchBias >= 1.1));
+    if (holdForOverwatch) {
       return executeOverwatch(workState, activeAi.id);
     }
 

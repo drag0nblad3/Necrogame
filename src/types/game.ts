@@ -273,6 +273,67 @@ export interface Fighter {
   injuries: LastingInjury[];
   inRecovery: boolean;
   skills: string[];
+  careerStats?: FighterCareerStats;
+}
+
+export interface FighterCareerStats {
+  battles: number;
+  woundsDealt: number;
+  shotsFired: number;
+  shotsHit: number;
+  barrelsDetonated: number;
+  mvpAwards: number;
+  awardHistory: string[];
+}
+
+export interface FighterBattleStats {
+  shotsFired: number;
+  shotsHit: number;
+  meleeSwings: number;
+  meleeHits: number;
+  woundsDealt: number;
+  rangedWounds: number;
+  meleeWounds: number;
+  kills: number;
+  meleeKills: number;
+  savesMade: number;
+  barrelsDetonated: number;
+  objectivesSecured: number;
+  damageTaken: number;
+}
+
+export interface BattleKillEvent {
+  id: string;
+  round: number;
+  killerId?: string;
+  killerName: string;
+  killerTeam: 'player' | 'enemy' | 'hazard';
+  killerHouseId?: HouseId;
+  victimId: string;
+  victimName: string;
+  victimTeam: 'player' | 'enemy';
+  victimHouseId: HouseId;
+  weaponName: string;
+  method: 'ranged' | 'melee' | 'blast' | 'blaze' | 'fall' | 'coup_de_grace' | 'wyrd';
+}
+
+export type BattleAwardId =
+  | 'mvp'
+  | 'deadeye'
+  | 'butcher'
+  | 'ironclad'
+  | 'demolitionist'
+  | 'scavenger';
+
+export interface BattleAward {
+  id: BattleAwardId;
+  title: string;
+  fighterId: string;
+  sourceFighterId: string;
+  fighterName: string;
+  team: 'player' | 'enemy';
+  houseId: HouseId;
+  statLine: string;
 }
 
 export interface SavedGang {
@@ -325,6 +386,8 @@ export interface HouseDefinition {
 // --- 3D TERRAIN & SKIRMISH TYPES ---
 
 export type BoardStyle = 'sector_mechanicus' | 'zone_mortalis';
+export type BoardSize = 'compact' | 'standard' | 'large';
+export type AiDifficulty = 'recruit' | 'ganger' | 'veteran';
 
 export type MissionId =
   | 'stand_off'
@@ -339,6 +402,7 @@ export interface BookMission {
   name: string;
   bookRef: string;
   defaultStyle: BoardStyle;
+  defaultSize: BoardSize;
   deployment: 'opposing' | 'ambush' | 'breach';
   objectiveCount: number;
   summary: string;
@@ -379,6 +443,7 @@ export interface ArenaBlueprint {
   name: string;
   subtitle: string;
   boardStyle: BoardStyle;
+  boardSize: BoardSize;
   missionId: MissionId;
   seed: number;
   maxSightlineInches: number;
@@ -444,6 +509,7 @@ export interface SkirmishFighter {
   killsThisBattle: number;
   xpEarnedThisBattle: number;
   xp: number;
+  battleStats?: FighterBattleStats;
 }
 
 export type SkirmishActionMode =
@@ -509,6 +575,7 @@ export interface SkirmishVfxEvent {
 export interface SkirmishState {
   arena: ArenaBlueprint;
   playMode: PlayMode;
+  aiDifficulty?: AiDifficulty;
   phase: 'deploy' | 'battle';
   deployZones: {
     player: { x: number; z: number }[];
@@ -580,6 +647,7 @@ export interface SkirmishState {
   status: 'active' | 'victory' | 'defeat';
   endReason?: string;
   logs: CombatLogEntry[];
+  killFeed?: BattleKillEvent[];
   lastVfx: SkirmishVfxEvent | null;
   aiThinking: boolean;
 }
@@ -708,5 +776,7 @@ export interface PostBattleReport {
   }[];
   attackerSummary?: PostBattleGangSummary;
   defenderSummary?: PostBattleGangSummary;
+  awards?: BattleAward[];
+  killFeed?: BattleKillEvent[];
   rivalEvent?: string;
 }

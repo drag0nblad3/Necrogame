@@ -20,6 +20,21 @@
   button,
   [role="button"] {
     touch-action: manipulation;
+    transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  button:not(:disabled):active,
+  [role="button"]:not([aria-disabled="true"]):active {
+    transform: scale(0.985);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #e89b2d;
+    outline-offset: 2px;
   }
 }
 
@@ -38,6 +53,42 @@
 
 .pt-safe {
   padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+/* Compositor-only Round & Turn Callout Banner animation */
+@keyframes underhive-banner-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -10px, 0) scale(0.96);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -6px, 0) scale(0.98);
+  }
+}
+
+.animate-turn-banner {
+  animation: underhive-banner-in 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-turn-banner {
+    animation: none;
+  }
+
+  button:not(:disabled):active,
+  [role="button"]:not([aria-disabled="true"]):active {
+    transform: none;
+  }
 }
 
 /* Custom subtle scrollbar for dark industrial lists */

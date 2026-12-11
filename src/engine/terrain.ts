@@ -305,9 +305,10 @@ export function buildArenaTerrain(
   // --- 1. DEEP UNDERHIVE CHASM, SUB-DECK SUMP RIVER & EXTENDED APRON ---
   const boardW = arena.width * TILE_SIZE;
   const boardD = arena.depth * TILE_SIZE;
+  const abyssSpan = Math.max(180, Math.max(boardW, boardD) * 4.5);
 
   const abyssPlane = new THREE.Mesh(
-    track(new THREE.PlaneGeometry(160, 160)),
+    track(new THREE.PlaneGeometry(abyssSpan, abyssSpan)),
     track(
       new THREE.MeshStandardMaterial({
         color: 0x090c10,
@@ -322,7 +323,7 @@ export function buildArenaTerrain(
   terrainGroup.add(abyssPlane);
 
   // Glowing toxic sump drainage channels flanking the arena below deck level
-  const canalGeo = track(new THREE.PlaneGeometry(120, 6.5));
+  const canalGeo = track(new THREE.PlaneGeometry(Math.max(120, boardW * 3.5), 6.5));
   [-boardD * 0.5 - 4.4, boardD * 0.5 + 4.4].forEach((cz) => {
     const canal = new THREE.Mesh(canalGeo, sumpMat);
     canal.rotation.x = -Math.PI / 2;
@@ -646,14 +647,16 @@ export function buildArenaTerrain(
       metalness: 0.38,
     })
   );
+  const halfW = boardW * 0.5;
+  const halfD = boardD * 0.5;
   const bgPillars = [
-    [-25, 11, -24, 6, 26, 6],
-    [25, 13, -25, 7, 30, 7],
-    [-28, 9, 20, 6, 22, 6],
-    [27, 11, 21, 7, 25, 7],
-    [0, 15, -30, 18, 34, 5],
-    [-30, 8, -2, 5, 20, 16],
-    [30, 8, 2, 5, 20, 16],
+    [-(halfW + 13), 11, -(halfD + 12), 6, 26, 6],
+    [halfW + 13, 13, -(halfD + 13), 7, 30, 7],
+    [-(halfW + 16), 9, halfD + 8, 6, 22, 6],
+    [halfW + 15, 11, halfD + 9, 7, 25, 7],
+    [0, 15, -(halfD + 18), Math.max(18, boardW * 0.72), 34, 5],
+    [-(halfW + 18), 8, -2, 5, 20, Math.max(16, boardD * 0.65)],
+    [halfW + 18, 8, 2, 5, 20, Math.max(16, boardD * 0.65)],
   ];
   bgPillars.forEach(([px, py, pz, sx, sy, sz]) => {
     const p = new THREE.Mesh(spireGeo, spireMat);

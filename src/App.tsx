@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Map, Play, Swords, Wrench } from 'lucide-react';
+import { Map, Play, Swords, Wrench, X } from 'lucide-react';
 import { AppNavDrawer, AppNavMenuButton, CampaignNavTab } from './components/AppNavMenu';
 import { CampaignHub } from './components/CampaignHub';
 import { GangBuilderModal } from './components/GangBuilderModal';
@@ -27,6 +27,14 @@ import { cloneRosterForBattle, loadSavedGangs } from './game/customGangs';
 import { generateProceduralArena } from './game/mapGenerator';
 import { createSkirmishState } from './game/skirmishLogic';
 import {
+  clearActiveSkirmish,
+  loadActiveSkirmish,
+  loadAiDifficultyPref,
+  SavedSkirmishSession,
+} from './game/skirmishPersistence';
+import {
+  AiDifficulty,
+  BoardSize,
   BoardStyle,
   CampaignState,
   CapturedFighterRecord,
@@ -41,6 +49,9 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>('home');
   const [campaign, setCampaign] = useState<CampaignState | null>(() => loadCampaign());
   const [activeSkirmish, setActiveSkirmish] = useState<SkirmishState | null>(null);
+  const [savedSkirmish, setSavedSkirmish] = useState<SavedSkirmishSession | null>(() =>
+    loadActiveSkirmish()
+  );
   const [isCampaignBattle, setIsCampaignBattle] = useState(false);
   const [selectModalMode, setSelectModalMode] = useState<'campaign' | 'skirmish' | null>(null);
   const [showGangBuilder, setShowGangBuilder] = useState(false);
@@ -110,6 +121,7 @@ export default function App() {
       const skirmish = createSkirmishState({
         arena,
         playMode: config.playMode,
+        aiDifficulty: config.aiDifficulty || loadAiDifficultyPref(),
         playerRoster,
         enemyRoster,
         playerHouseId: config.playerHouseId,
@@ -131,6 +143,10 @@ export default function App() {
       });
       saveCampaign(nextCampaign);
       setCampaign(nextCampaign);
+      if (savedSkirmish?.isCampaignBattle) {
+        clearActiveSkirmish();
+        setSavedSkirmish(null);
+      }
       setActiveSkirmish(null);
       setScreen('campaign');
     }
@@ -138,12 +154,18 @@ export default function App() {
 
   const handleLaunchTerritoryBattle = (
     territory: Territory,
-    options?: { boardStyle?: BoardStyle; defenderPlayerId?: string | null }
+    options?: {
+      boardStyle?: BoardStyle;
+      boardSize?: BoardSize;
+      defenderPlayerId?: string | null;
+      aiDifficulty?: AiDifficulty;
+    }
   ) => {
     if (!campaign) return;
     const arena = generateProceduralArena({
       missionId: territory.missionId || 'stand_off',
       boardStyle: options?.boardStyle || territory.preferredStyle || 'sector_mechanicus',
+      boardSize: options?.boardSize,
       sectorName: territory.name,
     });
 
@@ -229,6 +251,7 @@ export default function App() {
     const skirmish = createSkirmishState({
       arena,
       playMode: 'solo',
+      aiDifficulty: options?.aiDifficulty || loadAiDifficultyPref(),
       playerGangId: activePlayer.id,
       enemyGangId: rival.id,
       playerRoster: activePlayer.roster,
@@ -275,6 +298,7 @@ export default function App() {
     const skirmish = createSkirmishState({
       arena,
       playMode: captorHuman ? 'hotseat' : 'solo',
+      aiDifficulty: loadAiDifficultyPref(),
       playerGangId: activePlayer.id,
       enemyGangId: record.capturedById,
       playerRoster: activePlayer.roster,
@@ -303,7 +327,22 @@ export default function App() {
     setScreen('skirmish');
   };
 
+  const handleResumeSavedBattle = () => {
+    const latest = loadActiveSkirmish() || savedSkirmish;
+    if (!latest) return;
+    setIsCampaignBattle(Boolean(latest.isCampaignBattle && campaign));
+    setActiveSkirmish(latest.state);
+    setScreen('skirmish');
+  };
+
+  const handleDiscardSavedBattle = () => {
+    clearActiveSkirmish();
+    setSavedSkirmish(null);
+  };
+
   const handleFinishBattle = (finalSkirmish: SkirmishState) => {
+    clearActiveSkirmish();
+    setSavedSkirmish(null);
     if (isCampaignBattle && campaign) {
       const { updatedCampaign, report } = resolvePostBattle(campaign, finalSkirmish);
       setCampaign(updatedCampaign);
@@ -317,6 +356,7 @@ export default function App() {
   };
 
   const handleExitSkirmish = () => {
+    setSavedSkirmish(loadActiveSkirmish());
     setActiveSkirmish(null);
     setScreen(isCampaignBattle && campaign ? 'campaign' : 'home');
   };
@@ -330,6 +370,7 @@ export default function App() {
       setActiveCampaignTab(tab);
       setCampaignTabRequest({ tab, seq: Date.now() });
     }
+    setSavedSkirmish(loadActiveSkirmish());
     setActiveSkirmish(null);
     setScreen('campaign');
   };
@@ -350,8 +391,14 @@ export default function App() {
           onUpdateCampaign={setCampaign}
           onLaunchTerritoryBattle={handleLaunchTerritoryBattle}
           onLaunchRescueBattle={handleLaunchRescueBattle}
+          savedBattle={savedSkirmish}
+          onResumeBattle={handleResumeSavedBattle}
+          onDiscardSavedBattle={handleDiscardSavedBattle}
           onStartNewCampaign={() => setSelectModalMode('campaign')}
-          onReturnHome={() => setScreen('home')}
+          onReturnHome={() => {
+            setSavedSkirmish(loadActiveSkirmish());
+            setScreen('home');
+          }}
           onOpenMenu={() => setNavMenuOpen(true)}
           requestedTab={campaignTabRequest}
           onActiveTabChange={setActiveCampaignTab}
@@ -388,6 +435,47 @@ export default function App() {
                 <p className="text-xs sm:text-sm text-[#cbd5e1] max-w-lg leading-snug">
                   All 12 Houses & Hive Factions across procedural Zone Mortalis and Sector Mechanicus boards — with custom gangs and Hot-Seat campaigns.
                 </p>
+
+                {/* Auto-Saved Mid-Battle Resume Bar */}
+                {savedSkirmish && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#0f1d29]/95 border border-[#38bdf8]/65 max-w-lg">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <HouseCrest
+                        houseId={savedSkirmish.state.playerHouseId}
+                        size={24}
+                        className="shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-display font-bold text-white truncate">
+                          Resume: {savedSkirmish.state.territoryName}
+                        </div>
+                        <div className="text-[10px] font-mono-tabular text-[#94a3b8] truncate">
+                          {savedSkirmish.state.playerGangName} vs {savedSkirmish.state.enemyGangName} ·{' '}
+                          {savedSkirmish.state.phase === 'deploy'
+                            ? 'Deploy'
+                            : `R${savedSkirmish.state.round}/${savedSkirmish.state.maxRounds}`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={handleResumeSavedBattle}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#0b1320] text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>Resume</span>
+                      </button>
+                      <button
+                        onClick={handleDiscardSavedBattle}
+                        title="Discard saved battle"
+                        aria-label="Discard saved battle"
+                        className="min-h-[34px] min-w-[34px] rounded-lg bg-[#162330] hover:bg-[#2a1719] text-[#94a3b8] hover:text-[#fca5a5] flex items-center justify-center transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Primary Actions */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -458,6 +546,10 @@ export default function App() {
                           const nextCamp = createNewCampaign(h.id);
                           saveCampaign(nextCamp);
                           setCampaign(nextCamp);
+                          if (savedSkirmish?.isCampaignBattle) {
+                            clearActiveSkirmish();
+                            setSavedSkirmish(null);
+                          }
                           setScreen('campaign');
                         }}
                         className="w-full px-2 py-1.5 rounded-lg bg-[#171e27] hover:bg-[#212b38] border border-[#242f3d] flex items-center gap-1.5 text-left transition-colors min-h-[38px]"
@@ -485,6 +577,7 @@ export default function App() {
         activeCampaignTab={activeCampaignTab}
         savedGangCount={savedGangCount}
         onGoHome={() => {
+          setSavedSkirmish(loadActiveSkirmish());
           setActiveSkirmish(null);
           setScreen('home');
         }}

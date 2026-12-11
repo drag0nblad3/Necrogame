@@ -80,9 +80,12 @@ interface ActiveVfxItem {
   maxOpacity?: number;
   fadeInFrac?: number;
   isSprite?: boolean;
+  isCallout?: boolean;
   isVolumetric?: boolean;
   sharedTex?: boolean;
   baseScale?: number;
+  baseWidth?: number;
+  baseHeight?: number;
   startScale?: number;
 }
 
@@ -121,12 +124,62 @@ function createFloatingCalloutTexture(
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `900 ${isBig ? 54 : 44}px "Barlow Condensed", "Oswald", sans-serif`;
-    const mainY = subLine ? 72 : 96;
 
-    // Thick dark outline for instant legibility over 3D terrain
-    ctx.lineWidth = 10;
-    ctx.strokeStyle = 'rgba(8, 11, 16, 0.96)';
+    const mainFont = `900 ${isBig ? 50 : 40}px "Barlow Condensed", "Oswald", sans-serif`;
+    const subFont = '800 24px "JetBrains Mono", monospace';
+    ctx.font = mainFont;
+    const headWidth = ctx.measureText(headline).width;
+    let subWidth = 0;
+    if (subLine) {
+      ctx.font = subFont;
+      subWidth = ctx.measureText(subLine).width;
+    }
+
+    const contentW = Math.max(headWidth, subWidth);
+    const padX = isBig ? 44 : 34;
+    const plaqueW = Math.min(488, Math.max(180, contentW + padX * 2));
+    const plaqueH = subLine ? (isBig ? 132 : 118) : (isBig ? 90 : 78);
+    const x0 = (canvas.width - plaqueW) / 2;
+    const y0 = (canvas.height - plaqueH) / 2;
+    const cut = 14;
+
+    // Chamfered industrial dark-slate tactical plaque
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x0 + cut, y0);
+    ctx.lineTo(x0 + plaqueW - cut, y0);
+    ctx.lineTo(x0 + plaqueW, y0 + cut);
+    ctx.lineTo(x0 + plaqueW, y0 + plaqueH - cut);
+    ctx.lineTo(x0 + plaqueW - cut, y0 + plaqueH);
+    ctx.lineTo(x0 + cut, y0 + plaqueH);
+    ctx.lineTo(x0, y0 + plaqueH - cut);
+    ctx.lineTo(x0, y0 + cut);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, y0, 0, y0 + plaqueH);
+    grad.addColorStop(0, 'rgba(13, 18, 28, 0.95)');
+    grad.addColorStop(1, 'rgba(6, 9, 15, 0.93)');
+    ctx.fillStyle = grad;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 5;
+    ctx.fill();
+
+    // Crisp rim highlight & top accent bar
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.lineWidth = isBig ? 3.5 : 2.5;
+    ctx.strokeStyle = hexStr;
+    ctx.stroke();
+
+    ctx.fillStyle = hexStr;
+    ctx.fillRect(x0 + cut + 4, y0 + 2, plaqueW - (cut + 4) * 2, isBig ? 5 : 4);
+    ctx.restore();
+
+    const mainY = subLine ? y0 + plaqueH * 0.39 : y0 + plaqueH * 0.53;
+    ctx.font = mainFont;
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(4, 6, 10, 0.96)';
     ctx.lineJoin = 'round';
     ctx.strokeText(headline, 256, mainY);
 
@@ -134,16 +187,194 @@ function createFloatingCalloutTexture(
     ctx.fillText(headline, 256, mainY);
 
     if (subLine) {
-      ctx.font = '800 28px "JetBrains Mono", monospace';
-      ctx.lineWidth = 7;
-      ctx.strokeStyle = 'rgba(8, 11, 16, 0.95)';
-      ctx.strokeText(subLine, 256, 134);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(subLine, 256, 134);
+      ctx.font = subFont;
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(4, 6, 10, 0.92)';
+      ctx.strokeText(subLine, 256, y0 + plaqueH * 0.75);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(subLine, 256, y0 + plaqueH * 0.75);
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createScorchCraterTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const cx = size / 2;
+    const cy = size / 2;
+    ctx.clearRect(0, 0, size, size);
+
+    // Outer irregular soot halo
+    const sootGrad = ctx.createRadialGradient(cx, cy, 12, cx, cy, 122);
+    sootGrad.addColorStop(0, 'rgba(5, 6, 9, 0.94)');
+    sootGrad.addColorStop(0.42, 'rgba(12, 14, 19, 0.82)');
+    sootGrad.addColorStop(0.72, 'rgba(18, 20, 26, 0.36)');
+    sootGrad.addColorStop(1, 'rgba(18, 20, 26, 0)');
+    ctx.fillStyle = sootGrad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Radiating blast streaks (deterministic seeded look)
+    for (let i = 0; i < 28; i++) {
+      const ang = (i / 28) * Math.PI * 2 + (i % 3) * 0.08;
+      const len = 72 + ((i * 37) % 48);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(ang);
+      const streak = ctx.createLinearGradient(16, 0, len, 0);
+      streak.addColorStop(0, 'rgba(6, 7, 10, 0.75)');
+      streak.addColorStop(0.65, 'rgba(18, 20, 24, 0.35)');
+      streak.addColorStop(1, 'rgba(18, 20, 24, 0)');
+      ctx.fillStyle = streak;
+      ctx.beginPath();
+      ctx.moveTo(14, -4 - (i % 3));
+      ctx.lineTo(len, -1);
+      ctx.lineTo(len, 1);
+      ctx.lineTo(14, 4 + (i % 3));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Inner blasted crater depression + glowing cooling ember cracks
+    const craterGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 44);
+    craterGrad.addColorStop(0, 'rgba(2, 3, 5, 0.98)');
+    craterGrad.addColorStop(0.75, 'rgba(22, 16, 14, 0.9)');
+    craterGrad.addColorStop(1, 'rgba(22, 16, 14, 0)');
+    ctx.fillStyle = craterGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 44, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing cooling ember fissures near rim
+    for (let e = 0; e < 14; e++) {
+      const ang = (e / 14) * Math.PI * 2 + 0.2;
+      const r0 = 18 + (e % 4) * 5;
+      const r1 = r0 + 18 + (e % 3) * 8;
+      ctx.strokeStyle = e % 2 === 0 ? 'rgba(249, 115, 22, 0.62)' : 'rgba(234, 88, 12, 0.45)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      ctx.lineTo(cx + Math.cos(ang + 0.08) * r1, cy + Math.sin(ang + 0.08) * r1);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createPlasmaBurnTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const cx = size / 2;
+    const cy = size / 2;
+    ctx.clearRect(0, 0, size, size);
+
+    // Dark vitrified slag perimeter
+    const base = ctx.createRadialGradient(cx, cy, 8, cx, cy, 116);
+    base.addColorStop(0, 'rgba(8, 28, 46, 0.94)');
+    base.addColorStop(0.42, 'rgba(6, 14, 24, 0.85)');
+    base.addColorStop(0.75, 'rgba(8, 14, 22, 0.38)');
+    base.addColorStop(1, 'rgba(8, 14, 22, 0)');
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, size, size);
+
+    // Superheated cyan plasma core glow
+    const core = ctx.createRadialGradient(cx, cy, 2, cx, cy, 52);
+    core.addColorStop(0, 'rgba(224, 242, 254, 0.92)');
+    core.addColorStop(0.35, 'rgba(56, 189, 248, 0.72)');
+    core.addColorStop(0.75, 'rgba(2, 132, 199, 0.25)');
+    core.addColorStop(1, 'rgba(2, 132, 199, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 52, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Molten plasma veins
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2 + (i % 2) * 0.14;
+      const len = 48 + ((i * 23) % 44);
+      ctx.strokeStyle = i % 3 === 0 ? 'rgba(186, 230, 253, 0.78)' : 'rgba(56, 189, 248, 0.56)';
+      ctx.lineWidth = i % 2 === 0 ? 2.6 : 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * 10, cy + Math.sin(ang) * 10);
+      ctx.quadraticCurveTo(
+        cx + Math.cos(ang + 0.18) * (len * 0.55),
+        cy + Math.sin(ang + 0.18) * (len * 0.55),
+        cx + Math.cos(ang - 0.05) * len,
+        cy + Math.sin(ang - 0.05) * len
+      );
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createChemPoolTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const cx = size / 2;
+    const cy = size / 2;
+    ctx.clearRect(0, 0, size, size);
+
+    // Organic splattered chem puddle lobes
+    const lobes = [
+      { x: 0, y: 0, r: 78 },
+      { x: 34, y: -18, r: 48 },
+      { x: -32, y: 24, r: 52 },
+      { x: 22, y: 36, r: 40 },
+      { x: -28, y: -26, r: 44 },
+      { x: 56, y: 12, r: 24 },
+      { x: -54, y: -4, r: 22 },
+    ];
+    for (const l of lobes) {
+      const g = ctx.createRadialGradient(cx + l.x, cy + l.y, 4, cx + l.x, cy + l.y, l.r);
+      g.addColorStop(0, 'rgba(74, 222, 128, 0.68)');
+      g.addColorStop(0.55, 'rgba(21, 128, 61, 0.58)');
+      g.addColorStop(0.85, 'rgba(20, 83, 45, 0.36)');
+      g.addColorStop(1, 'rgba(20, 83, 45, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx + l.x, cy + l.y, l.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Bright acidic bubbles & corrosive sheen speckles
+    for (let b = 0; b < 14; b++) {
+      const ang = (b / 14) * Math.PI * 2 + 0.4;
+      const dist = 12 + ((b * 19) % 52);
+      const rad = 2.5 + (b % 4) * 1.4;
+      ctx.fillStyle = 'rgba(217, 249, 157, 0.72)';
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAnisotropy);
   tex.needsUpdate = true;
   return tex;
 }
@@ -285,10 +516,14 @@ export class NecromundaEngine {
   private vfxFlashMax = 0.28;
   private vfxFlashIntensity = 0;
   private shakeIntensity = 0;
+  private hitStopTimer = 0;
+  private fovPunch = 0;
+  private readonly baseFov = 44;
   private ashMotes: THREE.Points | null = null;
   private raycaster = new THREE.Raycaster();
   private callbacks: EngineCallbacks;
   private arena: ArenaBlueprint;
+  private readonly boardScale: number;
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
@@ -317,6 +552,9 @@ export class NecromundaEngine {
   private volSmokeTex!: THREE.CanvasTexture;
   private volFireTex!: THREE.CanvasTexture;
   private volEmberTex!: THREE.CanvasTexture;
+  private scorchDecalTex!: THREE.CanvasTexture;
+  private plasmaScarTex!: THREE.CanvasTexture;
+  private chemPoolTex!: THREE.CanvasTexture;
   private scarSmokePuffs: {
     sprite: THREE.Sprite;
     baseX: number;
@@ -333,9 +571,14 @@ export class NecromundaEngine {
   private disposed = false;
   private dioramaMode = false;
 
-  // Smooth camera transition state
+  // Smooth camera transition & Cinematic Action Cam state
   private cameraLerpPos: THREE.Vector3 | null = null;
   private cameraLerpTarget: THREE.Vector3 | null = null;
+  private cameraLerpSpeed = 5.2;
+  private cinematicCamEnabled = true;
+  private preActionCamPos: THREE.Vector3 | null = null;
+  private preActionCamTarget: THREE.Vector3 | null = null;
+  private cinematicReturnTimer = 0;
 
   // Tap vs drag detection, multi-touch guard, long-press inspect & hover throttle
   private pointerDownPos = { x: 0, y: 0, time: 0 };
@@ -393,15 +636,21 @@ export class NecromundaEngine {
     pmrem.dispose();
 
     // 3. Camera (raised near plane to 0.5 for crisp mobile depth buffer precision)
-    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 160);
-    this.camera.position.set(0, 17.5, 20.5);
+    const boardW = arena.width * TILE_SIZE;
+    const boardD = arena.depth * TILE_SIZE;
+    const boardSpan = Math.max(boardW, boardD);
+    this.boardScale = boardSpan / 24;
+    const isoScale = 1 + (this.boardScale - 1) * 0.68;
+
+    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.5, Math.max(220, boardSpan * 6.5));
+    this.camera.position.set(0, 17.5 * isoScale, 20.5 * isoScale);
 
     // 4. Touch-friendly OrbitControls
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 8;
-    this.controls.maxDistance = 36;
+    this.controls.maxDistance = Math.max(58, Math.hypot(arena.width, arena.depth) * TILE_SIZE * 1.6);
     this.controls.maxPolarAngle = Math.PI * 0.44;
     this.controls.minPolarAngle = 0.18;
     this.controls.screenSpacePanning = false;
@@ -417,44 +666,50 @@ export class NecromundaEngine {
       this.cameraLerpPos = null;
       this.cameraLerpTarget = null;
       this.cameraTrackFighterId = null;
+      this.preActionCamPos = null;
+      this.preActionCamTarget = null;
+      this.cinematicReturnTimer = 0;
     });
 
     // 5. High-Contrast Underhive Chiaroscuro Lighting Rig + Volumetric God-Ray Pools
     this.hemiLight = new THREE.HemisphereLight(0x7ba4cc, 0x24160e, 0.48);
     this.scene.add(this.hemiLight);
 
+    const lightScaleSqrt = Math.sqrt(this.boardScale);
     this.keyLight = new THREE.DirectionalLight(arena.keyLightColor, 2.35);
-    this.keyLight.position.set(12, 16.5, 9.5);
+    this.keyLight.position.set(12 * this.boardScale, 16.5 * lightScaleSqrt, 9.5 * this.boardScale);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.width = 1024;
-    this.keyLight.shadow.mapSize.height = 1024;
-    const d = 18;
+    const shadowRes = this.isSoftwareGl ? 512 : 2048;
+    this.keyLight.shadow.mapSize.width = shadowRes;
+    this.keyLight.shadow.mapSize.height = shadowRes;
+    this.keyLight.shadow.radius = 2.5;
+    const d = Math.ceil(boardSpan * 0.78);
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 54;
-    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.camera.far = Math.ceil(boardSpan * 2.8);
+    this.keyLight.shadow.bias = -0.00045;
     this.keyLight.shadow.normalBias = 0.022;
     this.scene.add(this.keyLight);
 
     // Cool sump rim backlight for crisp miniature silhouette separation against deep shadows
     this.rimLight = new THREE.DirectionalLight(0x5eead4, 1.55);
-    this.rimLight.position.set(-16, 10.5, -14);
+    this.rimLight.position.set(-16 * this.boardScale, 10.5 * lightScaleSqrt, -14 * this.boardScale);
     this.scene.add(this.rimLight);
 
     // Center toxic sump underglow + restrained warm furnace perimeter accents
-    this.sumpGlow = new THREE.PointLight(arena.sumpColor, 3.2, 20, 1.75);
+    this.sumpGlow = new THREE.PointLight(arena.sumpColor, 3.2, 20 * this.boardScale, 1.75);
     this.sumpGlow.position.set(0, 1.5, 0);
     this.scene.add(this.sumpGlow);
 
-    this.forgeGlowWest = new THREE.PointLight(0xff7d32, 1.4, 18, 1.85);
-    this.forgeGlowWest.position.set(-13.5, 4.0, -9.5);
+    this.forgeGlowWest = new THREE.PointLight(0xff7d32, 1.4, 18 * this.boardScale, 1.85);
+    this.forgeGlowWest.position.set(-(boardW * 0.5 + 1.5), 4.0, -(boardD * 0.4));
     this.scene.add(this.forgeGlowWest);
 
-    this.forgeGlowEast = new THREE.PointLight(0xff9a3c, 1.2, 18, 1.85);
-    this.forgeGlowEast.position.set(13.5, 3.8, 9.5);
+    this.forgeGlowEast = new THREE.PointLight(0xff9a3c, 1.2, 18 * this.boardScale, 1.85);
+    this.forgeGlowEast.position.set(boardW * 0.5 + 1.5, 3.8, boardD * 0.4);
     this.scene.add(this.forgeGlowEast);
 
     // Non-shadow tactical focus pool tracking selected fighter or camera target
@@ -470,34 +725,40 @@ export class NecromundaEngine {
     this.vfxFlashLight.position.set(0, 2, 0);
     this.scene.add(this.vfxFlashLight);
 
-    // Floating Underhive ash embers & smog motes
-    const moteCount = 165;
+    // 6. Procedural Textures, Volumetric VFX Maps & Terrain
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createProceduralTextures(maxAniso, arena.sumpColor);
+    this.volSmokeTex = createVolumetricCloudTexture();
+    this.volFireTex = createVolumetricFireTexture();
+    this.volEmberTex = createVolumetricEmberTexture();
+    this.scorchDecalTex = createScorchCraterTexture(maxAniso);
+    this.plasmaScarTex = createPlasmaBurnTexture(maxAniso);
+    this.chemPoolTex = createChemPoolTexture(maxAniso);
+
+    // Floating Underhive ash embers & warm furnace sparks (soft circular additive sprites)
+    const baseMoteCount = this.isSoftwareGl ? 90 : 185;
+    const moteCount = Math.min(300, Math.round(baseMoteCount * lightScaleSqrt));
+    const moteSpread = boardSpan + 10;
     const motePositions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
-      motePositions[i * 3] = (Math.random() - 0.5) * 34;
+      motePositions[i * 3] = (Math.random() - 0.5) * moteSpread;
       motePositions[i * 3 + 1] = 0.5 + Math.random() * 11;
-      motePositions[i * 3 + 2] = (Math.random() - 0.5) * 34;
+      motePositions[i * 3 + 2] = (Math.random() - 0.5) * moteSpread;
     }
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
     const moteMat = new THREE.PointsMaterial({
       color: 0xffb366,
-      size: 0.14,
+      map: this.volEmberTex,
+      size: 0.36,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.65,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.ashMotes = new THREE.Points(moteGeo, moteMat);
     this.scene.add(this.ashMotes);
 
-    // 6. Procedural Textures, Volumetric VFX Maps & Terrain
-    this.textures = createProceduralTextures(
-      this.renderer.capabilities.getMaxAnisotropy(),
-      arena.sumpColor
-    );
-    this.volSmokeTex = createVolumetricCloudTexture();
-    this.volFireTex = createVolumetricFireTexture();
-    this.volEmberTex = createVolumetricEmberTexture();
     this.terrain = buildArenaTerrain(arena, this.textures);
     this.scene.add(this.terrain.terrainGroup);
     this.scene.add(this.scarsGroup);
@@ -520,6 +781,7 @@ export class NecromundaEngine {
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('contextmenu', this.onContextMenu);
     dom.addEventListener('webglcontextlost', this.onContextLost);
+    dom.addEventListener('webglcontextrestored', this.onContextRestored);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -582,49 +844,51 @@ export class NecromundaEngine {
       phase: number;
     }
 
+    const bs = this.boardScale;
+    const rs = Math.sqrt(bs);
     const shafts: ShaftSpec[] = [
       // 1. Primary warm sodium-amber high-bay shaft cutting diagonally across central arena
       {
-        origin: [5.4, 15.2, 4.2],
-        target: [1.1, 0.0, 0.8],
-        topR: 1.05,
-        botR: 4.35,
+        origin: [5.4 * bs, 15.2 * rs, 4.2 * bs],
+        target: [1.1 * bs, 0.0, 0.8 * bs],
+        topR: 1.05 * rs,
+        botR: 4.35 * rs,
         color: 0xffb35c,
         opacity: 0.17,
-        spotIntensity: 34,
+        spotIntensity: 34 * rs,
         spotAngle: 0.50,
         phase: 0.4,
       },
       // 2. Cool cyan plasma-conduit skylight shaft over NW gantry sector
       {
-        origin: [-9.2, 14.8, -8.4],
-        target: [-5.2, 0.0, -4.4],
-        topR: 0.9,
-        botR: 3.7,
+        origin: [-9.2 * bs, 14.8 * rs, -8.4 * bs],
+        target: [-5.2 * bs, 0.0, -4.4 * bs],
+        topR: 0.9 * rs,
+        botR: 3.7 * rs,
         color: 0x5eead4,
         opacity: 0.145,
-        spotIntensity: 26,
+        spotIntensity: 26 * rs,
         spotAngle: 0.48,
         phase: 2.1,
       },
       // 3. Warm forge-amber shaft cutting into SE chokepoint
       {
-        origin: [9.8, 14.4, 7.6],
-        target: [5.6, 0.0, 3.8],
-        topR: 0.88,
-        botR: 3.6,
+        origin: [9.8 * bs, 14.4 * rs, 7.6 * bs],
+        target: [5.6 * bs, 0.0, 3.8 * bs],
+        topR: 0.88 * rs,
+        botR: 3.6 * rs,
         color: 0xff8c3a,
         opacity: 0.15,
-        spotIntensity: 28,
+        spotIntensity: 28 * rs,
         spotAngle: 0.48,
         phase: 4.3,
       },
       // 4. Secondary amber high-bay vent beam over northern catwalk
       {
-        origin: [2.8, 14.6, -9.2],
-        target: [0.4, 0.0, -5.2],
-        topR: 0.72,
-        botR: 2.95,
+        origin: [2.8 * bs, 14.6 * rs, -9.2 * bs],
+        target: [0.4 * bs, 0.0, -5.2 * bs],
+        topR: 0.72 * rs,
+        botR: 2.95 * rs,
         color: 0xffcc7a,
         opacity: 0.125,
         phase: 1.3,
@@ -632,9 +896,9 @@ export class NecromundaEngine {
       // 5. Rising toxic sump vapor glow column from central sump pit
       {
         origin: [0.0, 0.2, 0.0],
-        target: [0.0, 7.2, 0.0],
-        topR: 3.1,
-        botR: 1.65,
+        target: [0.0, 7.2 * rs, 0.0],
+        topR: 3.1 * rs,
+        botR: 1.65 * rs,
         color: arena.sumpColor,
         opacity: 0.11,
         phase: 3.5,
@@ -698,6 +962,32 @@ export class NecromundaEngine {
     this.animSpeed = speed;
   }
 
+  public setCinematicCam(enabled: boolean) {
+    this.cinematicCamEnabled = enabled;
+    if (!enabled) {
+      this.preActionCamPos = null;
+      this.preActionCamTarget = null;
+      this.cinematicReturnTimer = 0;
+    }
+  }
+
+  public getCameraSnapshot(): { pos: THREE.Vector3; target: THREE.Vector3 } {
+    return {
+      pos: (this.preActionCamPos ?? this.cameraLerpPos ?? this.camera.position).clone(),
+      target: (this.preActionCamTarget ?? this.cameraLerpTarget ?? this.controls.target).clone(),
+    };
+  }
+
+  public restoreCameraSnapshot(pos: THREE.Vector3, target: THREE.Vector3) {
+    this.cameraTrackFighterId = null;
+    this.preActionCamPos = null;
+    this.preActionCamTarget = null;
+    this.cinematicReturnTimer = 0;
+    this.cameraLerpSpeed = 4.6;
+    this.cameraLerpPos = pos.clone();
+    this.cameraLerpTarget = target.clone();
+  }
+
   public isAnyFighterMoving(): boolean {
     return this.moveQueues.size > 0;
   }
@@ -711,6 +1001,7 @@ export class NecromundaEngine {
     if (fighterId) {
       this.cameraLerpPos = null;
       this.cameraLerpTarget = null;
+      this.cinematicReturnTimer = 0;
     }
   }
 
@@ -757,6 +1048,12 @@ export class NecromundaEngine {
 
   private onContextLost = (e: Event) => {
     e.preventDefault();
+  };
+
+  private onContextRestored = () => {
+    if (this.disposed) return;
+    this.handleResize();
+    this.renderer.render(this.scene, this.camera);
   };
 
   private handleResize() {
@@ -1140,15 +1437,16 @@ export class NecromundaEngine {
         handle.statusRingMat.opacity = 0.85;
       }
 
-      // Pinned or Seriously Injured tilts miniature prone cleanly
+      // Pinned or Seriously Injured smoothly tilts miniature prone in tick()
       const targetTilt =
         f.condition === 'seriously_injured'
           ? Math.PI * 0.46
           : f.condition === 'pinned'
           ? Math.PI * 0.34
           : 0;
-      handle.bodyPivot.rotation.x = targetTilt;
-      handle.bodyPivot.position.y = f.condition === 'standing' ? 0.11 : 0.22;
+      const targetPivotY = f.condition === 'standing' ? 0.11 : 0.22;
+      handle.targetTilt = targetTilt;
+      handle.targetPivotY = targetPivotY;
 
       // Update wound pips & cached world-space overhead plate
       handle.woundPips.forEach((pip, idx) => {
@@ -1619,7 +1917,7 @@ export class NecromundaEngine {
 
   private addPersistentBattleScar(
     pos: THREE.Vector3,
-    kind: 'scorch' | 'casualty' | 'shells'
+    kind: 'scorch' | 'plasma_burn' | 'chem_pool' | 'casualty' | 'shells'
   ) {
     const scarGroup = new THREE.Group();
     if (kind === 'shells') {
@@ -1640,62 +1938,152 @@ export class NecromundaEngine {
         scarGroup.add(shell);
       }
     } else if (kind === 'scorch') {
-      // Multi-ring industrial blast scorch: outer soot halo + inner dark crater + glowing embers
-      const radius = 0.88 + Math.random() * 0.34;
-      const outerSoot = new THREE.Mesh(
-        new THREE.CircleGeometry(radius * 1.24, 16),
+      // Procedural blast crater decal + scattered charred rubble chunks + rising smoldering wisp
+      const diameter = 2.05 + Math.random() * 0.65;
+      const decal = new THREE.Mesh(
+        new THREE.PlaneGeometry(diameter, diameter),
         new THREE.MeshBasicMaterial({
-          color: 0x0b0d12,
+          map: this.scorchDecalTex,
           transparent: true,
-          opacity: 0.38,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-        })
-      );
-      outerSoot.rotation.x = -Math.PI / 2;
-      outerSoot.position.set(pos.x, pos.y + 0.022, pos.z);
-
-      const charDisc = new THREE.Mesh(
-        new THREE.CircleGeometry(radius * 0.82, 14),
-        new THREE.MeshBasicMaterial({
-          color: 0x050608,
-          transparent: true,
-          opacity: 0.76,
+          opacity: 0.92,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -2,
         })
       );
-      charDisc.rotation.x = -Math.PI / 2;
-      charDisc.position.set(pos.x, pos.y + 0.026, pos.z);
+      decal.rotation.x = -Math.PI / 2;
+      decal.rotation.z = Math.random() * Math.PI * 2;
+      decal.position.set(pos.x, pos.y + 0.028, pos.z);
+      scarGroup.add(decal);
 
-      const emberRing = new THREE.Mesh(
-        new THREE.RingGeometry(radius * 0.42, radius * 0.56, 14),
+      // Scattered charred masonry / metal debris chunks around the blast lip
+      const debrisMat = new THREE.MeshStandardMaterial({
+        color: 0x1e2028,
+        roughness: 0.9,
+        metalness: 0.28,
+      });
+      const chunkGeo = new THREE.DodecahedronGeometry(0.075, 0);
+      const chunkCount = 4 + Math.floor(Math.random() * 3);
+      for (let c = 0; c < chunkCount; c++) {
+        const ang = (c / chunkCount) * Math.PI * 2 + Math.random() * 0.6;
+        const dist = diameter * (0.24 + Math.random() * 0.2);
+        const chunk = new THREE.Mesh(chunkGeo, debrisMat);
+        chunk.position.set(pos.x + Math.cos(ang) * dist, pos.y + 0.04, pos.z + Math.sin(ang) * dist);
+        chunk.scale.set(
+          0.7 + Math.random() * 0.9,
+          0.45 + Math.random() * 0.45,
+          0.7 + Math.random() * 0.85
+        );
+        chunk.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+        scarGroup.add(chunk);
+      }
+
+      // Faint smoldering smoke wisp rising from the blast crater
+      const wispMat = new THREE.SpriteMaterial({
+        map: this.volSmokeTex,
+        color: 0x475569,
+        transparent: true,
+        opacity: 0.3,
+        depthWrite: false,
+        rotation: Math.random() * Math.PI * 2,
+      });
+      const wisp = new THREE.Sprite(wispMat);
+      wisp.position.set(pos.x, pos.y + 0.14, pos.z);
+      wisp.scale.set(0.55, 0.55, 1);
+      scarGroup.add(wisp);
+      this.scarSmokePuffs.push({
+        sprite: wisp,
+        baseX: pos.x,
+        baseY: pos.y + 0.12,
+        baseZ: pos.z,
+        phase: Math.random(),
+        speed: 0.2 + Math.random() * 0.08,
+        spinRate: 0.38,
+        owner: scarGroup,
+      });
+    } else if (kind === 'plasma_burn') {
+      // Vitrified molten plasma slag crater with glowing cyan veins + superheated vapor wisp
+      const diameter = 1.65 + Math.random() * 0.45;
+      const decal = new THREE.Mesh(
+        new THREE.PlaneGeometry(diameter, diameter),
         new THREE.MeshBasicMaterial({
-          color: 0xea580c,
+          map: this.plasmaScarTex,
           transparent: true,
-          opacity: 0.45,
-          side: THREE.DoubleSide,
+          opacity: 0.95,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
         })
       );
-      emberRing.rotation.x = -Math.PI / 2;
-      emberRing.position.set(pos.x, pos.y + 0.032, pos.z);
+      decal.rotation.x = -Math.PI / 2;
+      decal.rotation.z = Math.random() * Math.PI * 2;
+      decal.position.set(pos.x, pos.y + 0.03, pos.z);
+      scarGroup.add(decal);
 
-      const innerEmber = new THREE.Mesh(
-        new THREE.RingGeometry(radius * 0.16, radius * 0.25, 10),
+      const wispMat = new THREE.SpriteMaterial({
+        map: this.volSmokeTex,
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        rotation: Math.random() * Math.PI * 2,
+      });
+      const wisp = new THREE.Sprite(wispMat);
+      wisp.position.set(pos.x, pos.y + 0.14, pos.z);
+      wisp.scale.set(0.45, 0.45, 1);
+      scarGroup.add(wisp);
+      this.scarSmokePuffs.push({
+        sprite: wisp,
+        baseX: pos.x,
+        baseY: pos.y + 0.14,
+        baseZ: pos.z,
+        phase: Math.random(),
+        speed: 0.28,
+        spinRate: -0.5,
+        owner: scarGroup,
+      });
+    } else if (kind === 'chem_pool') {
+      // Corrosive chem-toxin puddle + rising acidic vapor wisp
+      const diameter = 1.8 + Math.random() * 0.5;
+      const decal = new THREE.Mesh(
+        new THREE.PlaneGeometry(diameter, diameter),
         new THREE.MeshBasicMaterial({
-          color: 0xf97316,
+          map: this.chemPoolTex,
           transparent: true,
-          opacity: 0.52,
-          side: THREE.DoubleSide,
+          opacity: 0.9,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
         })
       );
-      innerEmber.rotation.x = -Math.PI / 2;
-      innerEmber.position.set(pos.x, pos.y + 0.034, pos.z);
-      scarGroup.add(outerSoot, charDisc, emberRing, innerEmber);
+      decal.rotation.x = -Math.PI / 2;
+      decal.rotation.z = Math.random() * Math.PI * 2;
+      decal.position.set(pos.x, pos.y + 0.027, pos.z);
+      scarGroup.add(decal);
+
+      const wispMat = new THREE.SpriteMaterial({
+        map: this.volSmokeTex,
+        color: 0x4ade80,
+        transparent: true,
+        opacity: 0.22,
+        depthWrite: false,
+        rotation: Math.random() * Math.PI * 2,
+      });
+      const wisp = new THREE.Sprite(wispMat);
+      wisp.position.set(pos.x, pos.y + 0.12, pos.z);
+      wisp.scale.set(0.5, 0.5, 1);
+      scarGroup.add(wisp);
+      this.scarSmokePuffs.push({
+        sprite: wisp,
+        baseX: pos.x,
+        baseY: pos.y + 0.12,
+        baseZ: pos.z,
+        phase: Math.random(),
+        speed: 0.18,
+        spinRate: 0.3,
+        owner: scarGroup,
+      });
     } else {
       // Dropped gear / casualty marker on Out-of-Action tile + rising smoke wisps
       const plate = new THREE.Mesh(
@@ -1763,8 +2151,8 @@ export class NecromundaEngine {
     this.scarsGroup.add(scarGroup);
     this.scarsList.push(scarGroup);
 
-    // Cap persistent battle scars at 34 to stay fast on mobile GPUs
-    if (this.scarsList.length > 34) {
+    // Cap persistent battle scars at 38 to stay fast on mobile GPUs
+    if (this.scarsList.length > 38) {
       const oldest = this.scarsList.shift()!;
       this.scarSmokePuffs = this.scarSmokePuffs.filter((p) => p.owner !== oldest);
       this.scarsGroup.remove(oldest);
@@ -1782,6 +2170,7 @@ export class NecromundaEngine {
             disposedGeos.add(o.geometry);
             o.geometry.dispose();
           }
+          // Do not dispose shared decal textures (scorchDecalTex / plasmaScarTex / chemPoolTex)
           const mats = Array.isArray(o.material) ? o.material : [o.material];
           mats.forEach((m) => {
             if (!disposedMats.has(m)) {
@@ -1923,7 +2312,14 @@ export class NecromundaEngine {
     label: string,
     subLabel: string | undefined,
     color: number,
-    isBig: boolean
+    isBig: boolean,
+    opts?: {
+      delay?: number;
+      offsetX?: number;
+      offsetY?: number;
+      offsetZ?: number;
+      compact?: boolean;
+    }
   ) {
     const tex = createFloatingCalloutTexture(label, subLabel, color, isBig);
     const mat = new THREE.SpriteMaterial({
@@ -1934,19 +2330,33 @@ export class NecromundaEngine {
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(mat);
-    sprite.position.set(pos.x, pos.y + 1.35, pos.z);
-    const scaleW = isBig ? 2.85 : 2.25;
-    sprite.scale.set(scaleW, scaleW * (192 / 512), 1);
-    sprite.renderOrder = 50;
+    sprite.position.set(
+      pos.x + (opts?.offsetX ?? 0),
+      pos.y + 1.32 + (opts?.offsetY ?? 0),
+      pos.z + (opts?.offsetZ ?? 0)
+    );
+    const scaleW = opts?.compact ? 1.85 : isBig ? 2.95 : 2.35;
+    const scaleH = scaleW * (192 / 512);
+    sprite.scale.set(scaleW * 0.4, scaleH * 0.4, 1);
+    sprite.renderOrder = opts?.compact ? 52 : 50;
+    const dur = opts?.compact ? 1.15 : isBig ? 1.55 : 1.25;
     this.addVfxMesh(sprite, {
-      life: isBig ? 1.45 : 1.15,
-      maxLife: isBig ? 1.45 : 1.15,
-      velocity: new THREE.Vector3(0, 1.15, 0),
+      life: dur,
+      maxLife: dur,
+      delay: opts?.delay,
+      velocity: new THREE.Vector3(0, isBig ? 1.9 : 1.55, 0),
+      drag: 2.1,
       isSprite: true,
+      isCallout: true,
+      baseWidth: scaleW,
+      baseHeight: scaleH,
     });
   }
 
-  public spawnVfx(ev: SkirmishVfxEvent) {
+  public spawnVfx(
+    ev: SkirmishVfxEvent,
+    opts?: { replay?: boolean; skipCamera?: boolean }
+  ) {
     tileToWorld(ev.from.x, ev.from.z, ev.from.y, this.arena, _vec3A);
     tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena, _vec3B);
     _vec3A.y += 1.08;
@@ -1992,11 +2402,16 @@ export class NecromundaEngine {
     this.vfxFlashLife = this.vfxFlashMax;
 
     if (isOoa) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.34);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.36);
+      this.hitStopTimer = Math.max(this.hitStopTimer, 0.065);
+      this.fovPunch = Math.min(this.fovPunch, -1.75);
     } else if (isBlast || ev.isCrit) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.22);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.23);
+      this.hitStopTimer = Math.max(this.hitStopTimer, 0.038);
+      this.fovPunch = Math.min(this.fovPunch, -1.05);
     } else if (!isMiss) {
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.1);
+      this.fovPunch = Math.min(this.fovPunch, -0.45);
     }
 
     // --- 1. WEAPON-SPECIFIC PROJECTILE / BEAM / CONE / MELEE ARC ---
@@ -2283,7 +2698,78 @@ export class NecromundaEngine {
       // Impact plasma ring
       this.spawnShockwaveRing(_vec3B, ev.color, 0.28, 4.2, 0.52);
       this.spawnSparkShower(_vec3B, 10, 0x7dd3fc, 4.4, 2.0, 0.08);
-    } else if (visual === 'las' || visual === 'sniper') {
+    } else if (visual === 'sniper') {
+      // Sniper / Long-Las: crimson target-lock beam + high-velocity supersonic crack shock ring + vapor trail!
+      _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
+      _quat.setFromUnitVectors(_upVec, _vec3Dir);
+
+      // Thin razor white core + crimson outer halo
+      const core = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.024, 0.024, dist, 6),
+        new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 1,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      const sheath = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.072, 0.072, dist, 8),
+        new THREE.MeshBasicMaterial({
+          color: 0xf43f5e,
+          transparent: true,
+          opacity: 0.85,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      core.position.copy(_vec3Mid);
+      core.quaternion.copy(_quat);
+      sheath.position.copy(_vec3Mid);
+      sheath.quaternion.copy(_quat);
+      this.addVfxMesh(core, { life: 0.32, maxLife: 0.32 });
+      this.addVfxMesh(sheath, { life: 0.44, maxLife: 0.44 });
+
+      // Supersonic Mach shock ring pulsing forward from barrel
+      const machRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.2, 0.032, 6, 20),
+        new THREE.MeshBasicMaterial({
+          color: 0xfecdd3,
+          transparent: true,
+          opacity: 0.92,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      machRing.position.copy(_vec3A).addScaledVector(_vec3Dir, 0.45);
+      machRing.lookAt(_vec3B);
+      this.addVfxMesh(machRing, {
+        life: 0.28,
+        maxLife: 0.28,
+        expandRate: 3.4,
+        velocity: _vec3Dir.clone().multiplyScalar(2.4),
+      });
+
+      // Lingering supersonic vapor puffs along the shot path
+      const puffSteps = Math.min(5, Math.max(2, Math.floor(dist / 2.2)));
+      for (let p = 1; p <= puffSteps; p++) {
+        const pt = _vec3A.clone().lerp(_vec3B, p / (puffSteps + 1));
+        this.spawnVolumetricPuff({
+          pos: pt,
+          kind: 'smoke',
+          color: 0xcbd5e1,
+          baseScale: 0.28,
+          expandRate: 1.5,
+          life: 0.65,
+          delay: p * 0.025,
+          velocity: new THREE.Vector3(0, 0.35, 0),
+          maxOpacity: 0.34,
+          fadeInFrac: 0.12,
+          additive: false,
+        });
+      }
+    } else if (visual === 'las') {
       // Twin-layer Las Beam: razor white-hot inner core + wide glowing outer beam!
       const shots = Math.max(1, ev.hitCount || 1);
       for (let s = 0; s < shots; s++) {
@@ -2330,13 +2816,15 @@ export class NecromundaEngine {
       muzzle.position.copy(_vec3A);
       this.addVfxMesh(muzzle, { life: 0.16, maxLife: 0.16, expandRate: 2.2 });
     } else {
-      // Bolter / Stub / Shotgun / Seismic — High-Velocity Multi-Round Tracer Volley + Muzzle Star!
-      const volleyCount =
-        visual === 'shotgun' ? 4 : Math.max(2, (ev.hitCount || 1) + 1);
+      // Bolter / Stub / Shotgun / Seismic — Distinct Ballistic Volley Signatures!
+      const isShotgun = visual === 'shotgun';
+      const isBolter = visual === 'bolter';
+      const volleyCount = isShotgun ? 6 : Math.max(2, (ev.hitCount || 1) + 1);
       for (let v = 0; v < volleyCount; v++) {
-        const slugLen = visual === 'bolter' ? 0.95 : 0.72;
+        const slugLen = isBolter ? 1.05 : isShotgun ? 0.52 : 0.72;
+        const slugRadius = isBolter ? 0.056 : isShotgun ? 0.028 : 0.04;
         const slug = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.036, 0.048, slugLen, 6),
+          new THREE.CylinderGeometry(slugRadius * 0.85, slugRadius * 1.15, slugLen, 6),
           new THREE.MeshBasicMaterial({
             color: v === 0 ? 0xffffff : ev.color,
             transparent: true,
@@ -2347,25 +2835,78 @@ export class NecromundaEngine {
         );
         slug.position.copy(_vec3A);
         const spreadDir = _vec3Dir.clone();
-        if (visual === 'shotgun' || isMiss) {
-          spreadDir.x += (Math.random() - 0.5) * 0.16;
-          spreadDir.y += (Math.random() - 0.5) * 0.1;
-          spreadDir.z += (Math.random() - 0.5) * 0.16;
+        if (isShotgun || isMiss) {
+          const spreadAmp = isShotgun ? 0.22 : 0.16;
+          spreadDir.x += (Math.random() - 0.5) * spreadAmp;
+          spreadDir.y += (Math.random() - 0.5) * (spreadAmp * 0.65);
+          spreadDir.z += (Math.random() - 0.5) * spreadAmp;
           spreadDir.normalize();
         }
         _quat.setFromUnitVectors(_upVec, spreadDir);
         slug.quaternion.copy(_quat);
-        const travel = Math.min(0.22, Math.max(0.1, dist / 34));
+        const travel = Math.min(0.24, Math.max(0.1, dist / (isBolter ? 30 : 35)));
         this.addVfxMesh(slug, {
           life: travel,
           maxLife: travel,
-          delay: visual === 'shotgun' ? 0 : v * 0.06,
+          delay: isShotgun ? 0 : v * 0.06,
           velocity: spreadDir.multiplyScalar(dist / travel),
         });
       }
+
+      // Bolter gyrojet rocket smoke trail + mass-reactive micro-detonation on hit!
+      if (isBolter) {
+        const trailPts = Math.min(4, Math.max(2, Math.floor(dist / 2.4)));
+        for (let t = 1; t <= trailPts; t++) {
+          const pt = _vec3A.clone().lerp(_vec3B, t / (trailPts + 1));
+          this.spawnVolumetricPuff({
+            pos: pt,
+            kind: 'smoke',
+            color: 0x64748b,
+            baseScale: 0.34,
+            expandRate: 1.6,
+            life: 0.55,
+            delay: t * 0.03,
+            velocity: new THREE.Vector3(0, 0.45, 0),
+            maxOpacity: 0.4,
+            fadeInFrac: 0.12,
+            additive: false,
+          });
+        }
+        if (!isMiss) {
+          this.spawnVolumetricPuff({
+            pos: _vec3B.clone(),
+            kind: 'fire',
+            color: 0xf97316,
+            baseScale: 0.92,
+            expandRate: 2.3,
+            life: 0.34,
+            delay: 0.1,
+            maxOpacity: 0.95,
+            fadeInFrac: 0.08,
+            additive: true,
+          });
+        }
+      }
+
+      // Shotgun wide fiery muzzle cone + scatter embers
+      if (isShotgun) {
+        this.spawnVolumetricPuff({
+          pos: _vec3A.clone().addScaledVector(_vec3Dir, 0.25),
+          kind: 'fire',
+          color: 0xfb923c,
+          baseScale: 0.85,
+          expandRate: 2.0,
+          life: 0.22,
+          velocity: _vec3Dir.clone().multiplyScalar(4.2),
+          maxOpacity: 0.94,
+          fadeInFrac: 0.08,
+          additive: true,
+        });
+      }
+
       // Muzzle star burst
       const muzzleFlash = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.28, 0),
+        new THREE.OctahedronGeometry(isShotgun ? 0.36 : isBolter ? 0.32 : 0.26, 0),
         new THREE.MeshBasicMaterial({
           color: 0xfef08a,
           transparent: true,
@@ -2635,7 +3176,7 @@ export class NecromundaEngine {
       });
     }
 
-    // --- 3. FLOATING 3D COMBAT CALLOUT SPRITE ---
+    // --- 3. FLOATING 3D COMBAT CALLOUT SPRITES (Primary + Staggered Status Plaques) ---
     if (ev.label) {
       const textColor = isOoa
         ? 0xfef08a
@@ -2656,25 +3197,227 @@ export class NecromundaEngine {
         Boolean(isOoa || ev.isCrit)
       );
     }
-    // --- 4. PERSISTENT BATTLE SCARS & DYNAMIC KILL-CAM ---
-    const groundImpact = tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena);
-    if (
-      !isMelee &&
-      (visual === 'bolter' || visual === 'stub' || visual === 'shotgun')
-    ) {
-      const shooterGround = this.fighterWorldPos(ev.from.x, ev.from.z, ev.from.y);
-      this.addPersistentBattleScar(shooterGround, 'shells');
+
+    // Staggered secondary status & reward callouts so key rules pop clearly in 3D space
+    let secondaryDelay = 0.22;
+    if (isOoa && ev.attackerId && ev.attackerId !== ev.targetId) {
+      this.spawnFloatingCallout(_vec3A, '+2 XP', 'TAKEDOWN', 0xfbbf24, false, {
+        delay: 0.26,
+        offsetY: 0.25,
+        compact: true,
+      });
     }
-    if (isOoa) {
-      this.addPersistentBattleScar(groundImpact, 'casualty');
-      // Brief dramatic Kill-Cam zoom on Out-Of-Action takedowns!
-      this.cameraLerpTarget = groundImpact.clone().add(new THREE.Vector3(0, 0.75, 0));
-      this.cameraLerpPos = groundImpact.clone().add(new THREE.Vector3(4.2, 6.2, 6.6));
-    } else if (isBlast || isTemplate) {
-      this.addPersistentBattleScar(groundImpact, 'scorch');
-    } else if (ev.isCrit) {
-      // Subtle focus nudge on critical hits
-      this.cameraLerpTarget = groundImpact.clone().add(new THREE.Vector3(0, 0.7, 0));
+    if (ev.isBlaze && (!ev.label || !ev.label.toUpperCase().includes('BLAZE'))) {
+      this.spawnFloatingCallout(_vec3B, 'BLAZE!', 'ON FIRE', 0xf97316, false, {
+        delay: secondaryDelay,
+        offsetX: 0.42,
+        offsetY: 0.2,
+        compact: true,
+      });
+      secondaryDelay += 0.18;
+    }
+    if (ev.isKnockback && (!ev.label || !ev.label.toUpperCase().includes('KNOCK'))) {
+      this.spawnFloatingCallout(_vec3B, 'KNOCKBACK!', 'PUSHED 1"', 0x38bdf8, false, {
+        delay: secondaryDelay,
+        offsetX: -0.42,
+        offsetY: 0.18,
+        compact: true,
+      });
+      secondaryDelay += 0.18;
+    }
+    if (ev.isJammed) {
+      this.spawnFloatingCallout(_vec3A, 'OUT OF AMMO!', 'RELOAD', 0xef4444, false, {
+        delay: 0.28,
+        offsetY: 0.35,
+        compact: true,
+      });
+    }
+
+    // --- 4. PERSISTENT BATTLE SCARS & CINEMATIC ACTION CAMERA ---
+    const groundImpact = tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena);
+    const isChemHit =
+      ev.color === 0x2dd4bf || ev.color === 0x4ade80 || ev.color === 0xa3e635;
+    const isPlasmaHit =
+      visual === 'plasma' ||
+      ev.color === 0x38bdf8 ||
+      ev.color === 0x0ea5e9 ||
+      ev.color === 0x22d3ee;
+
+    // Never duplicate persistent scars when replaying a recorded AI turn moment
+    if (!opts?.replay) {
+      if (
+        !isMelee &&
+        (visual === 'bolter' || visual === 'stub' || visual === 'shotgun')
+      ) {
+        const shooterGround = this.fighterWorldPos(ev.from.x, ev.from.z, ev.from.y);
+        this.addPersistentBattleScar(shooterGround, 'shells');
+      }
+
+      const impactScarKind: 'scorch' | 'plasma_burn' | 'chem_pool' = isChemHit
+        ? 'chem_pool'
+        : isPlasmaHit
+        ? 'plasma_burn'
+        : 'scorch';
+
+      if (isOoa) {
+        if (isBlast || isTemplate || isPlasmaHit || isChemHit) {
+          this.addPersistentBattleScar(groundImpact, impactScarKind);
+        }
+        this.addPersistentBattleScar(groundImpact, 'casualty');
+      } else if (isBlast || isTemplate) {
+        this.addPersistentBattleScar(groundImpact, impactScarKind);
+      } else if (!isMiss && (isPlasmaHit || isChemHit)) {
+        this.addPersistentBattleScar(groundImpact, impactScarKind);
+      }
+
+      // Also scar up to 3 secondary tiles hit by blast / template weapons
+      if ((isBlast || isTemplate) && ev.secondaryPoints && ev.secondaryPoints.length > 0) {
+        const maxSecondaryScars = Math.min(3, ev.secondaryPoints.length);
+        for (let s = 0; s < maxSecondaryScars; s++) {
+          const pt = ev.secondaryPoints[s];
+          const secGround = tileToWorld(pt.x, pt.z, pt.y, this.arena);
+          this.addPersistentBattleScar(secGround, impactScarKind);
+        }
+      }
+    }
+
+    // Dynamic Cinematic Action Camera framing for shots, melee clashes, explosions & takedowns
+    if (!opts?.skipCamera) {
+      this.playCinematicAction(ev, {
+        force: Boolean(opts?.replay),
+        returnAfter: !opts?.replay,
+      });
+    }
+  }
+
+  /** Smoothly choreographs an action camera angle tailored to the shot, melee clash, or blast */
+  public playCinematicAction(
+    ev: SkirmishVfxEvent,
+    opts?: { force?: boolean; returnAfter?: boolean }
+  ) {
+    if (!this.cinematicCamEnabled && !opts?.force) return;
+
+    const fromPt = tileToWorld(ev.from.x, ev.from.z, ev.from.y, this.arena);
+    const toPt = tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena);
+    fromPt.y += 0.9;
+    toPt.y += 0.85;
+
+    const dx = toPt.x - fromPt.x;
+    const dz = toPt.z - fromPt.z;
+    const horizDist = Math.hypot(dx, dz);
+
+    // Save tactical overview angle once before diving in, so we can glide back cleanly
+    if (opts?.returnAfter !== false && !this.preActionCamPos && !this.preActionCamTarget) {
+      this.preActionCamPos = (this.cameraLerpPos ?? this.camera.position).clone();
+      this.preActionCamTarget = (this.cameraLerpTarget ?? this.controls.target).clone();
+    }
+
+    const visual = ev.weaponVisual || 'bolter';
+    const isMelee = ev.type === 'melee' || visual === 'blade' || visual === 'heavyaxe';
+    const isOoa = ev.type === 'ooa';
+    const isBlast = Boolean(ev.isBlast || ev.type === 'explosion' || ev.isTemplate || visual === 'flamer');
+
+    // Choose a deterministic side sign based on current camera position so the camera never whips 180°
+    const dirX = horizDist > 0.15 ? dx / horizDist : 0;
+    const dirZ = horizDist > 0.15 ? dz / horizDist : 1;
+    const perpX = -dirZ;
+    const perpZ = dirX;
+    const toCamX = this.camera.position.x - toPt.x;
+    const toCamZ = this.camera.position.z - toPt.z;
+    const sideSign = toCamX * perpX + toCamZ * perpZ >= 0 ? 1 : -1;
+
+    let camTarget: THREE.Vector3;
+    let camPos: THREE.Vector3;
+    let holdSeconds = 1.25;
+
+    if (isBlast) {
+      // Wide-angle dramatic blast framing centered on detonation zone
+      camTarget = toPt.clone();
+      camPos = new THREE.Vector3(
+        toPt.x + (perpX * sideSign * 6.8 - dirX * 6.2),
+        Math.max(toPt.y + 6.4, 7.2),
+        toPt.z + (perpZ * sideSign * 6.8 - dirZ * 6.2)
+      );
+      holdSeconds = isOoa ? 1.85 : 1.5;
+    } else if (isOoa) {
+      // Tight dramatic kill-cam framing the fallen fighter and strike vector
+      camTarget = toPt.clone();
+      camPos = new THREE.Vector3(
+        toPt.x + (perpX * sideSign * 4.4 - dirX * 5.2),
+        Math.max(toPt.y + 4.4, 5.0),
+        toPt.z + (perpZ * sideSign * 4.4 - dirZ * 5.2)
+      );
+      holdSeconds = 1.75;
+    } else if (isMelee || horizDist < 2.2) {
+      // Low 3/4 flanking duel cam right beside the melee clash
+      camTarget = fromPt.clone().lerp(toPt, 0.52);
+      camPos = new THREE.Vector3(
+        camTarget.x + perpX * sideSign * 6.2 - dirX * 2.8,
+        Math.max(camTarget.y + 4.0, 4.6),
+        camTarget.z + perpZ * sideSign * 6.2 - dirZ * 2.8
+      );
+      holdSeconds = 1.35;
+    } else {
+      // Dynamic over-the-shoulder gun-cam looking past the shooter toward the target
+      camTarget = fromPt.clone().lerp(toPt, 0.62);
+      const backPull = THREE.MathUtils.clamp(4.4 + horizDist * 0.14, 4.4, 6.8);
+      const sidePull = 3.2 * sideSign;
+      camPos = new THREE.Vector3(
+        fromPt.x - dirX * backPull + perpX * sidePull,
+        Math.max(fromPt.y + 3.4, toPt.y + 2.8, 3.8),
+        fromPt.z - dirZ * backPull + perpZ * sidePull
+      );
+      holdSeconds = ev.isCrit ? 1.55 : 1.2;
+    }
+
+    // Clamp camera height & horizontal reach within safe arena bounds
+    const maxBound = Math.max(this.arena.width, this.arena.depth) * TILE_SIZE * 0.95;
+    camPos.x = THREE.MathUtils.clamp(camPos.x, -maxBound, maxBound);
+    camPos.z = THREE.MathUtils.clamp(camPos.z, -maxBound, maxBound);
+    camPos.y = THREE.MathUtils.clamp(camPos.y, 3.2, 24);
+
+    this.cameraTrackFighterId = null;
+    this.cameraLerpSpeed = 6.6;
+    this.cameraLerpTarget = camTarget;
+    this.cameraLerpPos = camPos;
+    this.cinematicReturnTimer =
+      opts?.returnAfter === false ? 0 : holdSeconds / (this.animSpeed === 2 ? 1.4 : 1);
+  }
+
+  /** Spawns a temporary glowing movement/charge arc & landing ring during AI Turn Replay */
+  public spawnReplayMoveArc(
+    from: { x: number; z: number; elevation: number },
+    to: { x: number; z: number; elevation: number },
+    color = 0xf87171,
+    label?: string
+  ) {
+    const pA = tileToWorld(from.x, from.z, from.elevation, this.arena);
+    const pB = tileToWorld(to.x, to.z, to.elevation, this.arena);
+    pA.y += 0.18;
+    pB.y += 0.18;
+
+    const mid = pA.clone().lerp(pB, 0.5);
+    mid.y = Math.max(pA.y, pB.y) + Math.min(1.6, 0.45 + pA.distanceTo(pB) * 0.14);
+
+    if (pA.distanceTo(pB) > 0.25) {
+      const curve = new THREE.QuadraticBezierCurve3(pA, mid, pB);
+      const tubeGeo = new THREE.TubeGeometry(curve, 18, 0.055, 6, false);
+      const tubeMat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const arcMesh = new THREE.Mesh(tubeGeo, tubeMat);
+      this.addVfxMesh(arcMesh, { life: 1.45, maxLife: 1.45 });
+    }
+
+    this.spawnShockwaveRing(pB.clone().add(new THREE.Vector3(0, 0.08, 0)), color, 0.28, 2.2, 0.9);
+    if (label) {
+      this.spawnFloatingCallout(pB.clone().add(new THREE.Vector3(0, 0.95, 0)), label, undefined, color, false, {
+        compact: true,
+      });
     }
   }
 
@@ -2717,11 +3460,18 @@ export class NecromundaEngine {
     focusTile?: { x: number; z: number; elevation: number; facing?: number },
     lookAtTile?: { x: number; z: number; elevation: number }
   ) {
+    this.cameraTrackFighterId = null;
+    this.preActionCamPos = null;
+    this.preActionCamTarget = null;
+    this.cinematicReturnTimer = 0;
+    this.cameraLerpSpeed = 5.2;
     if (preset === 'iso') {
-      this.cameraLerpPos = new THREE.Vector3(0, 17.5, 20.5);
+      const isoScale = 1 + (this.boardScale - 1) * 0.68;
+      this.cameraLerpPos = new THREE.Vector3(0, 17.5 * isoScale, 20.5 * isoScale);
       this.cameraLerpTarget = new THREE.Vector3(0, 0.6, 0);
     } else if (preset === 'top') {
-      this.cameraLerpPos = new THREE.Vector3(0, 26, 4.5);
+      const topScale = this.boardScale * 0.94;
+      this.cameraLerpPos = new THREE.Vector3(0, 32 * topScale, 5.0 * topScale);
       this.cameraLerpTarget = new THREE.Vector3(0, 0, 0);
     } else if (preset === 'ots' && focusTile) {
       // Low Over-the-Shoulder tactical camera behind the fighter looking toward target or facing!
@@ -2752,6 +3502,27 @@ export class NecromundaEngine {
     }
   }
 
+  /** Smoothly orbits the tactical camera ±45° around the current look target */
+  public rotateCameraStep(direction: -1 | 1) {
+    this.cameraTrackFighterId = null;
+    this.preActionCamPos = null;
+    this.preActionCamTarget = null;
+    this.cinematicReturnTimer = 0;
+    this.cameraLerpSpeed = 5.6;
+    const target = (this.cameraLerpTarget ?? this.controls.target).clone();
+    const pos = (this.cameraLerpPos ?? this.camera.position).clone();
+    const offset = pos.sub(target);
+    const angle = direction * (Math.PI / 4);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const nextX = offset.x * cos - offset.z * sin;
+    const nextZ = offset.x * sin + offset.z * cos;
+    offset.x = nextX;
+    offset.z = nextZ;
+    this.cameraLerpTarget = target;
+    this.cameraLerpPos = target.clone().add(offset);
+  }
+
   private afterDraw(cb: () => void) {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (!gl || typeof gl.fenceSync !== 'function') {
@@ -2779,9 +3550,20 @@ export class NecromundaEngine {
     const delta = Math.min(this.clock.getDelta(), 0.1);
     const elapsed = this.clock.getElapsedTime();
 
-    // Smooth camera preset damping & live moving-fighter camera follow
+    // Smooth camera preset damping, Cinematic Action return-to-overview & live moving-fighter follow
+    if (this.cinematicReturnTimer > 0) {
+      this.cinematicReturnTimer -= delta;
+      if (this.cinematicReturnTimer <= 0 && this.preActionCamPos && this.preActionCamTarget) {
+        this.cameraLerpSpeed = 3.8;
+        this.cameraLerpPos = this.preActionCamPos.clone();
+        this.cameraLerpTarget = this.preActionCamTarget.clone();
+        this.preActionCamPos = null;
+        this.preActionCamTarget = null;
+      }
+    }
+
     if (this.cameraLerpPos && this.cameraLerpTarget) {
-      const factor = 1 - Math.exp(-5.2 * delta);
+      const factor = 1 - Math.exp(-this.cameraLerpSpeed * delta);
       this.camera.position.lerp(this.cameraLerpPos, factor);
       this.controls.target.lerp(this.cameraLerpTarget, factor);
       if (
@@ -2809,7 +3591,7 @@ export class NecromundaEngine {
 
     this.controls.update();
 
-    // Subtle camera impact shake on blasts, crits, and Out-Of-Action hits
+    // Subtle camera impact shake & micro FOV punch on blasts, crits, and Out-Of-Action hits
     let shakeOffX = 0;
     let shakeOffY = 0;
     if (this.shakeIntensity > 0.004) {
@@ -2820,6 +3602,23 @@ export class NecromundaEngine {
       this.shakeIntensity *= Math.exp(-9.5 * delta);
     } else {
       this.shakeIntensity = 0;
+    }
+
+    if (Math.abs(this.fovPunch) > 0.012) {
+      this.fovPunch *= Math.exp(-8.5 * delta);
+      this.camera.fov = this.baseFov + this.fovPunch;
+      this.camera.updateProjectionMatrix();
+    } else if (this.camera.fov !== this.baseFov) {
+      this.fovPunch = 0;
+      this.camera.fov = this.baseFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Brief tactile hit-stop on dramatic crits/OOA impacts
+    let simDelta = delta;
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer = Math.max(0, this.hitStopTimer - delta);
+      simDelta = delta * 0.14;
     }
 
     // Dynamic pooled muzzle/impact flash light decay
@@ -2834,7 +3633,7 @@ export class NecromundaEngine {
     // Dramatic High-Contrast Chiaroscuro Lighting + Volumetric God-Ray Scaling
     // Cuts flat ambient wash so spotlight pools & volumetric beams carve deep shadow contrast
     const camDist = this.camera.position.distanceTo(this.controls.target);
-    const zoomFactor = THREE.MathUtils.clamp((camDist - 13) / 22, 0, 1);
+    const zoomFactor = THREE.MathUtils.clamp((camDist - 13) / (34 * this.boardScale), 0, 1);
     const effectiveScale = this.pitchBlackActive
       ? this.lightingScale * 0.32
       : this.ashStormActive
@@ -2860,13 +3659,15 @@ export class NecromundaEngine {
     const forgeTarget = THREE.MathUtils.lerp(1.85, 0.85, effectiveScale);
     const focusTarget = THREE.MathUtils.lerp(3.4, 1.35, effectiveScale);
 
-    const baseFog = this.ashStormActive
-      ? 0.0155
-      : this.pitchBlackActive
-      ? 0.013
-      : 0.0092;
+    const sizeFogScale = 1 / Math.pow(this.boardScale, 0.42);
+    const baseFog =
+      (this.ashStormActive
+        ? 0.0155
+        : this.pitchBlackActive
+        ? 0.013
+        : 0.0092) * sizeFogScale;
     const lightFogMult = THREE.MathUtils.lerp(1.12, 0.56, this.lightingScale);
-    const zoomFogMult = 1 - zoomFactor * 0.70;
+    const zoomFogMult = 1 - zoomFactor * 0.78;
     const fogDensityTarget = baseFog * lightFogMult * zoomFogMult;
 
     const lightAlpha = 1 - Math.exp(-6.0 * delta);
@@ -2974,6 +3775,31 @@ export class NecromundaEngine {
         m.group.position.copy(_vec3A);
         isMoving = true;
 
+        // Grounded bootstep dust puffs along walking/charging paths (GPU only)
+        if (!this.isSoftwareGl) {
+          m.stepDustAccum += baseSpeed * paceFactor * delta;
+          if (m.stepDustAccum >= (path.isSprint ? 0.65 : 1.0)) {
+            m.stepDustAccum = 0;
+            this.spawnVolumetricPuff({
+              pos: new THREE.Vector3(_vec3A.x, _vec3A.y + 0.12, _vec3A.z),
+              kind: 'smoke',
+              color: 0x94a3b8,
+              baseScale: path.isSprint ? 0.42 : 0.3,
+              expandRate: 1.5,
+              life: 0.42,
+              velocity: new THREE.Vector3(
+                (Math.random() - 0.5) * 0.35,
+                0.28 + Math.random() * 0.18,
+                (Math.random() - 0.5) * 0.35
+              ),
+              drag: 2.5,
+              maxOpacity: path.isSprint ? 0.32 : 0.22,
+              fadeInFrac: 0.15,
+              additive: false,
+            });
+          }
+        }
+
         if (path.distance >= path.totalLength - 0.01) {
           m.group.position.copy(path.points[path.points.length - 1]);
           this.moveQueues.delete(fighterId);
@@ -3000,21 +3826,21 @@ export class NecromundaEngine {
         strideRollZ += stride * 0.052;
       }
 
-      // Combat lunge / recoil / flinch transient offsets on bodyPivot
+      // Combat lunge / recoil / flinch transient offsets on bodyPivot (paused during hit-stop)
       let pivotOffsetX = 0;
       let pivotOffsetZ = 0;
       if (m.lungeTimer > 0) {
-        m.lungeTimer = Math.max(0, m.lungeTimer - delta);
+        m.lungeTimer = Math.max(0, m.lungeTimer - simDelta);
         const arc = Math.sin((m.lungeTimer / 0.28) * Math.PI);
         pivotOffsetZ += arc * 0.46;
       }
       if (m.recoilTimer > 0) {
-        m.recoilTimer = Math.max(0, m.recoilTimer - delta);
+        m.recoilTimer = Math.max(0, m.recoilTimer - simDelta);
         const kick = Math.sin((m.recoilTimer / 0.22) * Math.PI);
         pivotOffsetZ -= kick * 0.16;
       }
       if (m.flinchTimer > 0) {
-        m.flinchTimer = Math.max(0, m.flinchTimer - delta);
+        m.flinchTimer = Math.max(0, m.flinchTimer - simDelta);
         const jolt = Math.sin((m.flinchTimer / 0.26) * Math.PI);
         pivotOffsetX += Math.sin(elapsed * 48) * 0.08 * jolt;
         pivotOffsetZ -= jolt * 0.18;
@@ -3022,16 +3848,19 @@ export class NecromundaEngine {
       m.bodyPivot.position.x = pivotOffsetX;
       m.bodyPivot.position.z = pivotOffsetZ;
       m.bodyPivot.rotation.z = strideRollZ;
-      const isStanding = m.bodyPivot.rotation.x < 0.1;
-      if (isStanding) {
-        m.bodyPivot.position.y = 0.11 + strideBobY;
-      }
+
+      // Smoothly damp prone / standing posture transition
+      const postureAlpha = 1 - Math.exp(-10.5 * simDelta);
+      m.bodyPivot.rotation.x += (m.targetTilt - m.bodyPivot.rotation.x) * postureAlpha;
+      const isStanding = m.targetTilt < 0.1;
+      const desiredPivotY = m.targetPivotY + (isStanding ? strideBobY : 0);
+      m.bodyPivot.position.y += (desiredPivotY - m.bodyPivot.position.y) * Math.min(1, postureAlpha * 1.4);
 
       // Smooth angular facing
       let diff = m.targetFacing - m.group.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      m.group.rotation.y += diff * Math.min(1, delta * (isMoving ? 11 : 9));
+      m.group.rotation.y += diff * Math.min(1, simDelta * (isMoving ? 11 : 9));
 
       // Compute head/spine look offset toward previewed shot target
       let lookYawOffset = 0;
@@ -3048,11 +3877,13 @@ export class NecromundaEngine {
       }
 
       // Articulated walk stride, idle breathing & target head tracking
-      animateMiniatureRig(m, elapsed, delta, isMoving, isStanding, lookYawOffset);
+      animateMiniatureRig(m, elapsed, simDelta, isMoving, isStanding, lookYawOffset);
 
-      // Selection ring & Aim reticle spin
+      // Selection ring spin + gentle breathing scale & Aim reticle spin
       if (m.selectRing.visible) {
         m.selectRing.rotation.z = elapsed * 1.6;
+        const haloPulse = 1 + Math.sin(elapsed * 3.8) * 0.045;
+        m.selectRing.scale.setScalar(haloPulse);
       }
       if (m.aimRing.visible) {
         m.aimRing.rotation.z = -elapsed * 2.4;
@@ -3227,8 +4058,18 @@ export class NecromundaEngine {
           }
           if (fx.isSprite) {
             const sprMat = (fx.obj as THREE.Sprite).material as THREE.SpriteMaterial;
-            // Hold crisp opacity then fade cleanly on last 35%
-            sprMat.opacity = t < 0.35 ? t / 0.35 : 1;
+            if (fx.isCallout && fx.baseWidth && fx.baseHeight) {
+              // Crisp pop-in overshoot spring (0.4 -> 1.18 -> 1.0) over first 15% of lifetime
+              let pop = 1;
+              if (ageFrac < 0.08) {
+                pop = 0.45 + (ageFrac / 0.08) * 0.73;
+              } else if (ageFrac < 0.16) {
+                pop = 1.18 - ((ageFrac - 0.08) / 0.08) * 0.18;
+              }
+              fx.obj.scale.set(fx.baseWidth * pop, fx.baseHeight * pop, 1);
+            }
+            // Hold crisp opacity then fade cleanly on last 32%
+            sprMat.opacity = t < 0.32 ? t / 0.32 : 1;
           } else {
             const meshMat = (fx.obj as THREE.Mesh).material as THREE.MeshBasicMaterial;
             if (meshMat && typeof meshMat.opacity === 'number') {
@@ -3283,6 +4124,7 @@ export class NecromundaEngine {
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('contextmenu', this.onContextMenu);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
+    dom.removeEventListener('webglcontextrestored', this.onContextRestored);
 
     this.clearPreviewGroup();
     this.smokeMeshes.forEach((grp) => {
@@ -3344,6 +4186,9 @@ export class NecromundaEngine {
     this.volSmokeTex?.dispose();
     this.volFireTex?.dispose();
     this.volEmberTex?.dispose();
+    this.scorchDecalTex?.dispose();
+    this.plasmaScarTex?.dispose();
+    this.chemPoolTex?.dispose();
 
     this.controls.dispose();
     this.terrain.dispose();

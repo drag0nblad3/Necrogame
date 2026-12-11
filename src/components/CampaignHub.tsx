@@ -10,6 +10,7 @@ import {
   HeartPulse,
   Lock,
   Map as MapIcon,
+  Play,
   Shield,
   ShieldAlert,
   ShoppingBag,
@@ -17,6 +18,7 @@ import {
   Swords,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import {
   EQUIPMENT_SOURCE_LABELS,
@@ -28,7 +30,7 @@ import {
   SPYRER_RIG_LIST,
 } from '../data/equipmentLists';
 import { HOUSE_LIST, HOUSES } from '../data/houses';
-import { BOOK_MISSIONS } from '../data/missions';
+import { BOARD_SIZE_LIST, BOOK_MISSIONS } from '../data/missions';
 import { canRoleEquipWeapon, ROLE_RESTRICTIONS } from '../data/rules';
 import { SKILL_CATALOG, SKILL_LIST } from '../data/skills';
 import {
@@ -91,6 +93,13 @@ import {
   unequipWeaponToStash,
 } from '../game/campaignLogic';
 import {
+  loadAiDifficultyPref,
+  saveAiDifficultyPref,
+  SavedSkirmishSession,
+} from '../game/skirmishPersistence';
+import {
+  AiDifficulty,
+  BoardSize,
   BoardStyle,
   CampaignState,
   CapturedFighterRecord,
@@ -125,9 +134,17 @@ interface CampaignHubProps {
   onUpdateCampaign: (next: CampaignState) => void;
   onLaunchTerritoryBattle: (
     territory: Territory,
-    options?: { boardStyle?: BoardStyle; defenderPlayerId?: string | null }
+    options?: {
+      boardStyle?: BoardStyle;
+      boardSize?: BoardSize;
+      defenderPlayerId?: string | null;
+      aiDifficulty?: AiDifficulty;
+    }
   ) => void;
   onLaunchRescueBattle?: (record: CapturedFighterRecord) => void;
+  savedBattle?: SavedSkirmishSession | null;
+  onResumeBattle?: () => void;
+  onDiscardSavedBattle?: () => void;
   onStartNewCampaign: () => void;
   onReturnHome: () => void;
   onOpenMenu?: () => void;
@@ -142,6 +159,9 @@ export function CampaignHub({
   onUpdateCampaign,
   onLaunchTerritoryBattle,
   onLaunchRescueBattle,
+  savedBattle,
+  onResumeBattle,
+  onDiscardSavedBattle,
   onStartNewCampaign,
   onReturnHome,
   onOpenMenu,
@@ -159,6 +179,8 @@ export function CampaignHub({
   }, [activeTab, onActiveTabChange]);
   const [selectedTerritoryId, setSelectedTerritoryId] = useState<string>('sump_crossing');
   const [boardStyleOverride, setBoardStyleOverride] = useState<BoardStyle | null>(null);
+  const [boardSizeOverride, setBoardSizeOverride] = useState<BoardSize | null>(null);
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficultyPref());
   const [hotseatOpponentOverride, setHotseatOpponentOverride] = useState<string>('auto');
   const [selectedFighterId, setSelectedFighterId] = useState<string>(campaign.roster[0]?.id || '');
   const [marketSubtab, setMarketSubtab] = useState<
@@ -537,6 +559,48 @@ export function CampaignHub({
           </section>
         )}
 
+        {/* Auto-Saved Mid-Battle Resume Banner */}
+        {savedBattle && onResumeBattle && (
+          <section className="px-3.5 py-2.5 rounded-xl bg-[#0f1d29] border border-[#38bdf8]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center -space-x-1.5 shrink-0">
+                <HouseCrest houseId={savedBattle.state.playerHouseId} size={26} />
+                <HouseCrest houseId={savedBattle.state.enemyHouseId} size={26} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-display font-bold text-white truncate">
+                  Battle in Progress · {savedBattle.state.territoryName}
+                </div>
+                <div className="text-[11px] text-[#94a3b8] font-mono-tabular truncate">
+                  {savedBattle.state.playerGangName} vs {savedBattle.state.enemyGangName} ·{' '}
+                  {savedBattle.state.phase === 'deploy'
+                    ? 'Deployment'
+                    : `Round ${savedBattle.state.round}/${savedBattle.state.maxRounds}`}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={onResumeBattle}
+                className="min-h-[36px] px-3.5 rounded-lg bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#0b1320] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Resume Battle</span>
+              </button>
+              {onDiscardSavedBattle && (
+                <button
+                  onClick={onDiscardSavedBattle}
+                  title="Discard saved battle"
+                  aria-label="Discard saved battle"
+                  className="min-h-[36px] min-w-[36px] rounded-lg bg-[#162330] hover:bg-[#2a1719] border border-[#2c3b4c] hover:border-[#7f1d1d] text-[#94a3b8] hover:text-[#fca5a5] flex items-center justify-center transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* TAB 1: DOMINION SECTOR MAP */}
         {activeTab === 'map' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -601,6 +665,7 @@ export function CampaignHub({
                         onClick={() => {
                           setSelectedTerritoryId(t.id);
                           setBoardStyleOverride(null);
+                          setBoardSizeOverride(null);
                         }}
                         className="cursor-pointer"
                       >
@@ -660,6 +725,7 @@ export function CampaignHub({
                 const mission = BOOK_MISSIONS[selectedTerritory.missionId || 'stand_off'];
                 const activeStyle: BoardStyle =
                   boardStyleOverride || selectedTerritory.preferredStyle || mission.defaultStyle;
+                const activeSize: BoardSize = boardSizeOverride || mission.defaultSize || 'standard';
                 const ownerInfo = getOwnerInfo(selectedTerritory.ownerId);
                 const ownedByOtherHuman = ownerInfo.isHuman && !ownerInfo.isActivePlayer;
                 const chosenDefenderId = resolveDefenderChoice(selectedTerritory);
@@ -726,6 +792,24 @@ export function CampaignHub({
                       </button>
                     </div>
 
+                    {/* Board Size Selector */}
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
+                      {BOARD_SIZE_LIST.map((sz) => (
+                        <button
+                          key={sz.id}
+                          onClick={() => setBoardSizeOverride(sz.id)}
+                          title={`${sz.description} (${sz.maxRounds} rounds)${sz.id === mission.defaultSize ? ' · Mission Default' : ''}`}
+                          className={`min-h-[32px] px-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            activeSize === sz.id
+                              ? 'bg-[#222c38] text-white border border-[#e89b2d]'
+                              : 'text-[#8c9baa] hover:text-white'
+                          }`}
+                        >
+                          {sz.label} {sz.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+
                     {/* Hot-Seat Opponent Selector when territory isn't owned by another human */}
                     {hotSeat && !ownedByOtherHuman && (
                       <select
@@ -744,11 +828,51 @@ export function CampaignHub({
                       </select>
                     )}
 
+                    {/* AI Difficulty Selector (when fighting AI rival) */}
+                    {!ownedByOtherHuman && !(hotSeat && chosenDefenderId) && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] text-[#7c8c9e]">
+                          <span>AI Difficulty</span>
+                          <span className="text-[#94a3b8]">
+                            {aiDifficulty === 'recruit'
+                              ? 'Relaxed'
+                              : aiDifficulty === 'veteran'
+                              ? 'Ruthless · Combos'
+                              : 'House Doctrines'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
+                          {([
+                            { id: 'recruit', label: 'Recruit' },
+                            { id: 'ganger', label: 'Ganger' },
+                            { id: 'veteran', label: 'Veteran' },
+                          ] as { id: AiDifficulty; label: string }[]).map((tier) => (
+                            <button
+                              key={tier.id}
+                              onClick={() => {
+                                setAiDifficulty(tier.id);
+                                saveAiDifficultyPref(tier.id);
+                              }}
+                              className={`min-h-[30px] px-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                aiDifficulty === tier.id
+                                  ? 'bg-[#222c38] text-white border border-[#e89b2d]'
+                                  : 'text-[#8c9baa] hover:text-white'
+                              }`}
+                            >
+                              {tier.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <button
                       onClick={() =>
                         onLaunchTerritoryBattle(selectedTerritory, {
                           boardStyle: activeStyle,
+                          boardSize: activeSize,
                           defenderPlayerId: chosenDefenderId,
+                          aiDifficulty,
                         })
                       }
                       className="w-full min-h-[42px] rounded-xl bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
@@ -907,6 +1031,33 @@ export function CampaignHub({
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Campaign Career Record */}
+                  {selectedFighter.careerStats && selectedFighter.careerStats.battles > 0 && (() => {
+                    const cs = selectedFighter.careerStats!;
+                    const acc = cs.shotsFired > 0 ? Math.round((cs.shotsHit / cs.shotsFired) * 100) : null;
+                    return (
+                      <div className="pt-2 border-t border-[#232c36] space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-[#94a3b8]">Career Record</span>
+                          <span className="font-mono-tabular text-[#cbd5e1]">
+                            {cs.battles} {cs.battles === 1 ? 'Battle' : 'Battles'}
+                            {' · '}
+                            {cs.woundsDealt} Wounds
+                            {acc !== null ? ` · ${acc}% Acc` : ''}
+                            {cs.mvpAwards > 0 ? ` · ${cs.mvpAwards} MVP` : ''}
+                            {cs.barrelsDetonated > 0 ? ` · ${cs.barrelsDetonated} Blasts` : ''}
+                          </span>
+                        </div>
+                        {cs.awardHistory.length > 0 && (
+                          <div className="text-[11px] text-[#e89b2d] truncate">
+                            <span className="text-[#7c8c9e]">Honours: </span>
+                            {cs.awardHistory.slice(-4).reverse().join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Equipped Loadout (with Unequip to Stash) */}
                   <div className="space-y-1.5 pt-2 border-t border-[#232c36]">

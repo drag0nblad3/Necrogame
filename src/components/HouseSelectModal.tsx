@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Moon, Plus, RefreshCw, Trash2, Users, Wrench, X } from 'lucide-react';
 import { getDefaultGangName, HOUSE_LIST, HOUSES } from '../data/houses';
-import { BOOK_MISSION_LIST, BOOK_MISSIONS } from '../data/missions';
+import { BOARD_SIZE_LIST, BOARD_SIZES, BOOK_MISSION_LIST, BOOK_MISSIONS } from '../data/missions';
 import { CampaignPlayerSetup } from '../game/campaignLogic';
 import { computeSavedGangTotalCost, loadSavedGangs } from '../game/customGangs';
 import { generateProceduralArena } from '../game/mapGenerator';
+import { loadAiDifficultyPref, saveAiDifficultyPref } from '../game/skirmishPersistence';
 import {
+  AiDifficulty,
   ArenaBlueprint,
+  BoardSize,
   BoardStyle,
   Fighter,
   HouseId,
@@ -27,6 +30,7 @@ export interface HouseSelectResult {
   hotseatPlayers?: CampaignPlayerSetup[];
   arena?: ArenaBlueprint;
   pitchBlack?: boolean;
+  aiDifficulty?: AiDifficulty;
 }
 
 interface HouseSelectModalProps {
@@ -67,9 +71,11 @@ export function HouseSelectModal({
     { houseId: 'genestealer', gangName: getDefaultGangName('genestealer'), savedGangId: '' },
   ]);
 
-  // Procedural Mission & Board Style (Skirmish)
+  // Procedural Mission, Board Style & Board Size (Skirmish)
   const [missionId, setMissionId] = useState<MissionId>('stand_off');
-  const [boardStyle, setBoardStyle] = useState<BoardStyle>('sector_mechanicus');
+  const [boardStyle, setBoardStyle] = useState<BoardStyle>(BOOK_MISSIONS.stand_off.defaultStyle);
+  const [boardSize, setBoardSize] = useState<BoardSize>(BOOK_MISSIONS.stand_off.defaultSize);
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficultyPref());
   const [pitchBlack, setPitchBlack] = useState<boolean>(false);
   const [mapSeed, setMapSeed] = useState<number>(() => Math.floor(Math.random() * 899999 + 100000));
   const [filter, setFilter] = useState<'all' | 'Clan House' | 'Hive Faction'>('all');
@@ -77,15 +83,17 @@ export function HouseSelectModal({
   const house = HOUSES[selectedHouse];
   const leaderStats = house.baseStats.Leader;
   const activeMission = BOOK_MISSIONS[missionId];
+  const activeSizeSpec = BOARD_SIZES[boardSize];
 
   const previewArena = useMemo(
     () =>
       generateProceduralArena({
         missionId,
         boardStyle,
+        boardSize,
         seed: mapSeed,
       }),
-    [missionId, boardStyle, mapSeed]
+    [missionId, boardStyle, boardSize, mapSeed]
   );
 
   const visibleHouses = HOUSE_LIST.filter(
@@ -135,6 +143,7 @@ export function HouseSelectModal({
   const handleSelectMission = (id: MissionId) => {
     setMissionId(id);
     setBoardStyle(BOOK_MISSIONS[id].defaultStyle);
+    setBoardSize(BOOK_MISSIONS[id].defaultSize);
     setMapSeed(Math.floor(Math.random() * 899999 + 100000));
   };
 
@@ -196,6 +205,7 @@ export function HouseSelectModal({
       enemyCustomRoster: mode === 'skirmish' ? enemySaved?.fighters : undefined,
       arena: mode === 'skirmish' ? previewArena : undefined,
       pitchBlack: mode === 'skirmish' ? pitchBlack : undefined,
+      aiDifficulty: mode === 'skirmish' && playMode === 'solo' ? aiDifficulty : undefined,
     });
   };
 
@@ -555,6 +565,72 @@ export function HouseSelectModal({
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#8c9baa]">
+                        Battlefield Size
+                        {boardSize === activeMission.defaultSize && (
+                          <span className="text-[#e89b2d]"> · Mission Recommended</span>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-0.5 p-0.5 bg-[#0e1114] border border-[#252f3b] rounded-lg">
+                        {BOARD_SIZE_LIST.map((sz) => (
+                          <button
+                            key={sz.id}
+                            onClick={() => {
+                              setBoardSize(sz.id);
+                              setMapSeed(Math.floor(Math.random() * 899999 + 100000));
+                            }}
+                            title={`${sz.description} (${sz.tiles}×${sz.tiles} tiles · ${sz.maxRounds} rounds)`}
+                            className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                              boardSize === sz.id
+                                ? 'bg-[#e89b2d] text-[#0e1114]'
+                                : 'text-[#94a3b8] hover:text-white'
+                            }`}
+                          >
+                            {sz.label} {sz.shortLabel}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {playMode === 'solo' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#8c9baa]">
+                          AI Difficulty
+                          <span className="text-[#64748b]">
+                            {' '}·{' '}
+                            {aiDifficulty === 'recruit'
+                              ? 'Relaxed · basic tactics'
+                              : aiDifficulty === 'veteran'
+                              ? 'Ruthless · House doctrines & combos'
+                              : 'Balanced · House doctrines'}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-0.5 p-0.5 bg-[#0e1114] border border-[#252f3b] rounded-lg">
+                          {([
+                            { id: 'recruit', label: 'Recruit' },
+                            { id: 'ganger', label: 'Ganger' },
+                            { id: 'veteran', label: 'Veteran' },
+                          ] as { id: AiDifficulty; label: string }[]).map((tier) => (
+                            <button
+                              key={tier.id}
+                              onClick={() => {
+                                setAiDifficulty(tier.id);
+                                saveAiDifficultyPref(tier.id);
+                              }}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                                aiDifficulty === tier.id
+                                  ? 'bg-[#e89b2d] text-[#0e1114]'
+                                  : 'text-[#94a3b8] hover:text-white'
+                              }`}
+                            >
+                              {tier.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                       {BOOK_MISSION_LIST.map((m) => (
                         <button
@@ -567,7 +643,9 @@ export function HouseSelectModal({
                           }`}
                         >
                           <div className="text-[11px] font-semibold truncate">{m.name}</div>
-                          <div className="text-[10px] text-[#7c8c9e] truncate">{m.bookRef}</div>
+                          <div className="text-[10px] text-[#7c8c9e] truncate">
+                            {m.bookRef} · {BOARD_SIZES[m.defaultSize].shortLabel}
+                          </div>
                         </button>
                       ))}
                     </div>
@@ -576,7 +654,8 @@ export function HouseSelectModal({
                       <div className="min-w-0">
                         <div className="text-white font-medium truncate">{activeMission.summary}</div>
                         <div className="font-mono-tabular text-[10px] text-[#8c9baa]">
-                          Max LOS {pitchBlack ? '6" (Pitch Black)' : `${previewArena.maxSightlineInches}"`} · {previewArena.wallCount} Walls ·{' '}
+                          {activeSizeSpec.inches}"×{activeSizeSpec.inches}" ({previewArena.width}×{previewArena.depth}) · {activeSizeSpec.maxRounds} Rds · Max LOS{' '}
+                          {pitchBlack ? '6" (Pitch Black)' : `${previewArena.maxSightlineInches}"`} · {previewArena.wallCount} Walls ·{' '}
                           {boardStyle === 'zone_mortalis'
                             ? 'Bulkhead Tunnels'
                             : `${previewArena.stairCount} Stairs/Ladders`} · #{previewArena.seed}

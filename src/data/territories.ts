@@ -6,6 +6,7 @@ export const ARENAS: Record<string, ArenaBlueprint> = {
   promethium_refinery: generateProceduralArena({
     missionId: 'stand_off',
     boardStyle: 'sector_mechanicus',
+    boardSize: 'compact',
     seed: 140721,
     sectorName: 'Promethium Refinery 7-B',
   }),

@@ -1,7 +1,36 @@
-import { Award, Coins, ShieldAlert, TrendingUp } from 'lucide-react';
+import {
+  Award,
+  Coins,
+  Crosshair,
+  Flame,
+  Package,
+  Shield,
+  ShieldAlert,
+  Skull,
+  Swords,
+  TrendingUp,
+  Trophy,
+} from 'lucide-react';
 import { HOUSES } from '../data/houses';
-import { PostBattleGangSummary, PostBattleReport } from '../types/game';
+import { BattleAwardId, PostBattleGangSummary, PostBattleReport } from '../types/game';
 import { HouseCrest } from './HouseCrest';
+
+function AwardIcon({ id }: { id: BattleAwardId }) {
+  switch (id) {
+    case 'mvp':
+      return <Trophy className="w-4 h-4 text-[#e89b2d] shrink-0" />;
+    case 'deadeye':
+      return <Crosshair className="w-4 h-4 text-[#38bdf8] shrink-0" />;
+    case 'butcher':
+      return <Swords className="w-4 h-4 text-[#f87171] shrink-0" />;
+    case 'ironclad':
+      return <Shield className="w-4 h-4 text-[#93c5fd] shrink-0" />;
+    case 'demolitionist':
+      return <Flame className="w-4 h-4 text-[#fb923c] shrink-0" />;
+    case 'scavenger':
+      return <Package className="w-4 h-4 text-[#4ade80] shrink-0" />;
+  }
+}
 
 interface PostBattleModalProps {
   report: PostBattleReport;
@@ -144,6 +173,101 @@ export function PostBattleModal({ report, onContinue }: PostBattleModalProps) {
               <span className="font-mono-tabular text-[#8c9baa] whitespace-nowrap">
                 Hot-Seat Resolved
               </span>
+            </div>
+          )}
+
+          {/* Post-Battle MVP Awards */}
+          {report.awards && report.awards.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#94a3b8]">Battle Honours</h3>
+                <span className="text-[11px] font-mono-tabular text-[#7c8c9e]">
+                  Battle MVP earns +1 Bonus XP
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {report.awards.map((award) => (
+                  <div
+                    key={`${award.id}-${award.fighterId}`}
+                    className={`p-3 rounded-xl border flex items-center gap-3 ${
+                      award.id === 'mvp'
+                        ? 'bg-[#1a1813] border-[#6b4f1d]'
+                        : 'bg-[#161c24] border-[#252f3b]'
+                    }`}
+                  >
+                    <HouseCrest houseId={award.houseId} size={28} className="shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <AwardIcon id={award.id} />
+                        <span
+                          className={`text-xs font-bold truncate ${
+                            award.id === 'mvp' ? 'text-[#e89b2d]' : 'text-[#e2e8f0]'
+                          }`}
+                        >
+                          {award.title}
+                        </span>
+                      </div>
+                      <div className="text-sm font-semibold text-white truncate mt-0.5">
+                        {award.fighterName}
+                      </div>
+                      <div className="text-[11px] font-mono-tabular text-[#8c9baa] truncate">
+                        {award.statLine}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Fighter Kill Feed */}
+          {report.killFeed && report.killFeed.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#94a3b8]">Takedown Log</h3>
+                <span className="text-[11px] font-mono-tabular text-[#7c8c9e]">
+                  {report.killFeed.length} Out of Action
+                </span>
+              </div>
+              <div className="divide-y divide-[#232c36] rounded-xl bg-[#161c24] border border-[#252f3b] max-h-44 overflow-y-auto">
+                {report.killFeed.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono-tabular text-[11px] text-[#64748b] shrink-0">
+                        R{ev.round}
+                      </span>
+                      <Skull className="w-3.5 h-3.5 text-[#f87171] shrink-0" />
+                      <div className="truncate">
+                        <span
+                          className={`font-semibold ${
+                            ev.killerTeam === 'player'
+                              ? 'text-[#38bdf8]'
+                              : ev.killerTeam === 'enemy'
+                              ? 'text-[#f87171]'
+                              : 'text-[#fb923c]'
+                          }`}
+                        >
+                          {ev.killerName}
+                        </span>
+                        <span className="text-[#7c8c9e]"> downed </span>
+                        <span
+                          className={`font-semibold ${
+                            ev.victimTeam === 'player' ? 'text-[#7dd3fc]' : 'text-[#fca5a5]'
+                          }`}
+                        >
+                          {ev.victimName}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono-tabular text-[#94a3b8] shrink-0">
+                      {ev.weaponName}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

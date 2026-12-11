@@ -1,7 +1,8 @@
-import { BOOK_MISSIONS } from '../data/missions';
+import { BOARD_SIZES, BOOK_MISSIONS } from '../data/missions';
 import {
   ArenaBlueprint,
   ArenaTile,
+  BoardSize,
   BoardStyle,
   CardinalDir,
   MissionId,
@@ -50,30 +51,60 @@ function isLosBlocker(tile: ArenaTile | null): boolean {
   );
 }
 
-// Checks whether all walkable tiles remain connected (with stairs/ladders allowing elevation change)
-function isBoardConnected(tiles: ArenaTile[], w: number, d: number): boolean {
-  const walkable = tiles.filter((t) => isWalkable(t));
-  if (walkable.length === 0) return false;
-
-  // Start BFS from first walkable tile in southern deployment zone
-  const start = walkable.find((t) => t.z >= d - 2) || walkable[0];
-  const visited = new Set<string>([`${start.x},${start.z}`]);
-  const queue: ArenaTile[] = [start];
-
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
+function isAdjacentToDoorway(tiles: ArenaTile[], w: number, d: number, x: number, z: number): boolean {
+  const nbs = [
+    getAt(tiles, w, d, x + 1, z),
+    getAt(tiles, w, d, x - 1, z),
+    getAt(tiles, w, d, x, z + 1),
+    getAt(tiles, w, d, x, z - 1),
   ];
+  return nbs.some((nb) => nb?.propType === 'doorway');
+}
 
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
-    for (const [dx, dz] of dirs) {
-      const nb = getAt(tiles, w, d, curr.x + dx, curr.z + dz);
-      if (!nb || !isWalkable(nb)) continue;
-      const key = `${nb.x},${nb.z}`;
-      if (visited.has(key)) continue;
+// Fast zero-string-allocation BFS checking that all walkable tiles remain connected
+function isBoardConnected(tiles: ArenaTile[], w: number, d: number): boolean {
+  let walkableCount = 0;
+  let startIdx = -1;
+  let fallbackStart = -1;
+  let northDeployCount = 0;
+  let southDeployCount = 0;
+
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    if (isWalkable(t)) {
+      walkableCount++;
+      if (fallbackStart === -1) fallbackStart = i;
+      if (startIdx === -1 && t.z >= d - 2) startIdx = i;
+    }
+  }
+  if (walkableCount === 0) return false;
+  if (startIdx === -1) startIdx = fallbackStart;
+
+  const visited = new Uint8Array(w * d);
+  const queue = new Int32Array(w * d);
+  let head = 0;
+  let tail = 0;
+  visited[startIdx] = 1;
+  queue[tail++] = startIdx;
+
+  let visitedCount = 1;
+  if (tiles[startIdx].z <= 1) northDeployCount++;
+  if (tiles[startIdx].z >= d - 2) southDeployCount++;
+
+  while (head < tail) {
+    const currIdx = queue[head++];
+    const curr = tiles[currIdx];
+    const cx = curr.x;
+    const cz = curr.z;
+
+    for (let dir = 0; dir < 4; dir++) {
+      const nx = dir === 0 ? cx + 1 : dir === 1 ? cx - 1 : cx;
+      const nz = dir === 2 ? cz + 1 : dir === 3 ? cz - 1 : cz;
+      if (nx < 0 || nz < 0 || nx >= w || nz >= d) continue;
+      const nbIdx = nz * w + nx;
+      if (visited[nbIdx]) continue;
+      const nb = tiles[nbIdx];
+      if (!isWalkable(nb)) continue;
 
       const elevDiff = Math.abs(nb.elevation - curr.elevation);
       if (elevDiff > 1) continue;
@@ -87,24 +118,33 @@ function isBoardConnected(tiles: ArenaTile[], w: number, d: number): boolean {
         continue;
       }
 
-      visited.add(key);
-      queue.push(nb);
+      visited[nbIdx] = 1;
+      queue[tail++] = nbIdx;
+      visitedCount++;
+      if (nb.z <= 1) northDeployCount++;
+      if (nb.z >= d - 2) southDeployCount++;
     }
   }
 
-  // Ensure both deployment zones and at least 92% of walkable floor are mutually reachable
-  const northReachable = walkable.some((t) => t.z <= 1 && visited.has(`${t.x},${t.z}`));
-  const southReachable = walkable.some((t) => t.z >= d - 2 && visited.has(`${t.x},${t.z}`));
-  return northReachable && southReachable && visited.size >= Math.floor(walkable.length * 0.92);
+  // Ensure both deployment zones have plenty of connected slots and >= 94% of walkable tiles are reachable
+  return (
+    northDeployCount >= 10 &&
+    southDeployCount >= 10 &&
+    visitedCount >= Math.floor(walkableCount * 0.94)
+  );
 }
 
 // Compute maximum unobstructed sightline length in tiles across rows, columns, and diagonals
 function measureMaxSightlineTiles(tiles: ArenaTile[], w: number, d: number): {
   maxRun: number;
   longestSegment: { x: number; z: number }[];
+  dx: number;
+  dz: number;
 } {
   let maxRun = 0;
   let longestSegment: { x: number; z: number }[] = [];
+  let bestDx = 1;
+  let bestDz = 0;
 
   const scanLine = (startX: number, startZ: number, dx: number, dz: number) => {
     let run: { x: number; z: number }[] = [];
@@ -116,6 +156,8 @@ function measureMaxSightlineTiles(tiles: ArenaTile[], w: number, d: number): {
         if (run.length > maxRun) {
           maxRun = run.length;
           longestSegment = [...run];
+          bestDx = dx;
+          bestDz = dz;
         }
         run = [];
       } else {
@@ -127,6 +169,8 @@ function measureMaxSightlineTiles(tiles: ArenaTile[], w: number, d: number): {
     if (run.length > maxRun) {
       maxRun = run.length;
       longestSegment = [...run];
+      bestDx = dx;
+      bestDz = dz;
     }
   };
 
@@ -142,78 +186,296 @@ function measureMaxSightlineTiles(tiles: ArenaTile[], w: number, d: number): {
     scanLine(w - 1, z, -1, 1);
   }
 
-  return { maxRun, longestSegment };
+  return { maxRun, longestSegment, dx: bestDx, dz: bestDz };
 }
 
-function isProtectedDeployment(x: number, z: number, w: number, d: number, missionId: MissionId): boolean {
-  if (missionId === 'ambush') {
-    // Protect center convoy lane slightly & outer entry edges
-    if (x >= 4 && x <= 7 && z >= 4 && z <= 7) return true;
+// Collect all unobstructed sightlines exceeding maxAllowedTiles, sorted longest-first
+function collectLongSightlines(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  maxAllowedTiles: number
+): { segment: { x: number; z: number }[]; dx: number; dz: number }[] {
+  const longLines: { segment: { x: number; z: number }[]; dx: number; dz: number }[] = [];
+
+  const scanLine = (startX: number, startZ: number, dx: number, dz: number) => {
+    let run: { x: number; z: number }[] = [];
+    let x = startX;
+    let z = startZ;
+    while (x >= 0 && z >= 0 && x < w && z < d) {
+      const t = tiles[idxOf(x, z, w)];
+      if (isLosBlocker(t)) {
+        if (run.length > maxAllowedTiles) {
+          longLines.push({ segment: [...run], dx, dz });
+        }
+        run = [];
+      } else {
+        run.push({ x, z });
+      }
+      x += dx;
+      z += dz;
+    }
+    if (run.length > maxAllowedTiles) {
+      longLines.push({ segment: [...run], dx, dz });
+    }
+  };
+
+  for (let z = 0; z < d; z++) scanLine(0, z, 1, 0);
+  for (let x = 0; x < w; x++) scanLine(x, 0, 0, 1);
+  for (let x = 0; x < w; x++) {
+    scanLine(x, 0, 1, 1);
+    scanLine(x, 0, -1, 1);
   }
-  // Keep outer deployment edge strip clear enough for 6 fighters to deploy
-  if (z === 0 || z === d - 1) return x >= 2 && x <= w - 3;
-  return false;
+  for (let z = 1; z < d; z++) {
+    scanLine(0, z, 1, 1);
+    scanLine(w - 1, z, -1, 1);
+  }
+
+  longLines.sort((a, b) => b.segment.length - a.segment.length);
+  return longLines;
 }
 
-// Sightline Breaker Pass: guarantees open sightlines rarely exceed ~16"-18" (8-9 tiles) and almost never hit 24"+ (12 tiles)
+// Try placing a multi-tile solid structure atomically (rolls back if connectivity breaks)
+function tryPlaceStructure(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  coords: [number, number][],
+  propType: ArenaTile['propType'],
+  requireAll = false,
+  allowElevated = false
+): number {
+  const backups: { tile: ArenaTile; prev: ArenaTile }[] = [];
+  for (const [sx, sz] of coords) {
+    const st = getAt(tiles, w, d, sx, sz);
+    const validSurface =
+      st &&
+      (st.type === 'floor' || (allowElevated && st.type === 'gantry' && st.elevation === 1));
+    if (
+      !st ||
+      !validSurface ||
+      (!allowElevated && st.elevation !== 0) ||
+      st.hasStairs ||
+      st.hasLadder ||
+      st.objective ||
+      st.propType !== 'none' ||
+      isAdjacentToDoorway(tiles, w, d, sx, sz)
+    ) {
+      if (requireAll) {
+        backups.forEach(({ tile, prev }) => Object.assign(tile, prev));
+        return 0;
+      }
+      continue;
+    }
+    backups.push({ tile: st, prev: { ...st } });
+    st.type = 'blocked';
+    st.cover = 'full';
+    st.propType = propType;
+  }
+
+  if (backups.length === 0) return 0;
+  if (isBoardConnected(tiles, w, d)) {
+    return backups.length;
+  }
+  backups.forEach(({ tile, prev }) => Object.assign(tile, prev));
+  return 0;
+}
+
+// Active Open-Kill-Zone Eliminator: scans every 3x3 patch and breaks up any empty flat desert
+function eliminateOpenKillZones(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  boardStyle: BoardStyle,
+  rng: () => number
+) {
+  const wallKinds: ArenaTile['propType'][] =
+    boardStyle === 'zone_mortalis'
+      ? ['bulkhead', 'pillar', 'container']
+      : ['container', 'high_wall', 'bulkhead', 'pillar'];
+  const coverKinds: ArenaTile['propType'][] = ['barricade', 'crate', 'pipe'];
+
+  const windows: { cx: number; cz: number }[] = [];
+  for (let cz = 1; cz <= d - 2; cz++) {
+    for (let cx = 1; cx <= w - 2; cx++) {
+      windows.push({ cx, cz });
+    }
+  }
+  windows.sort(() => rng() - 0.5);
+
+  for (const { cx, cz } of windows) {
+    let hasFullTerrain = false;
+    let halfCoverCount = 0;
+    for (let dz = -1; dz <= 1 && !hasFullTerrain; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const t = getAt(tiles, w, d, cx + dx, cz + dz);
+        if (!t) continue;
+        if (
+          isLosBlocker(t) ||
+          t.elevation > 0 ||
+          t.type === 'sump' ||
+          t.propType === 'doorway' ||
+          t.hasStairs ||
+          t.hasLadder
+        ) {
+          hasFullTerrain = true;
+          break;
+        }
+        if (t.cover === 'half') halfCoverCount++;
+      }
+    }
+    if (hasFullTerrain) continue;
+
+    // Drop a compact 2-tile container/wall right into the open kill zone
+    const horiz = rng() < 0.5;
+    const kind = wallKinds[Math.floor(rng() * wallKinds.length)];
+    const seg: [number, number][] =
+      rng() < 0.65
+        ? [
+            [cx, cz],
+            horiz ? [cx + 1, cz] : [cx, cz + 1],
+          ]
+        : [[cx, cz]];
+
+    const placed = tryPlaceStructure(tiles, w, d, seg, kind, false);
+    if (placed === 0 && halfCoverCount < 2) {
+      const center = getAt(tiles, w, d, cx, cz);
+      if (
+        center &&
+        center.type === 'floor' &&
+        center.propType === 'none' &&
+        !center.objective &&
+        !isAdjacentToDoorway(tiles, w, d, cx, cz)
+      ) {
+        center.cover = 'half';
+        center.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
+      }
+    }
+  }
+}
+
+// Sightline Breaker Pass: guarantees authentic Necromunda fire lanes (<= 12"-14" ZM, <= 14"-16" SM)
+// INCLUDING perimeter edges & upper gantries so no naked board-length sniper alleys exist!
 function enforceShortSightlines(
   tiles: ArenaTile[],
   w: number,
   d: number,
   boardStyle: BoardStyle,
-  missionId: MissionId,
   rng: () => number
 ) {
-  const maxAllowedTiles = boardStyle === 'zone_mortalis' ? 6 : 8; // 12" in ZM, 16" in SM!
+  const maxAllowedTiles =
+    boardStyle === 'zone_mortalis' ? (w >= 18 ? 7 : 6) : w >= 18 ? 8 : 7;
   const wallKinds: ArenaTile['propType'][] =
     boardStyle === 'zone_mortalis'
       ? ['bulkhead', 'bulkhead', 'pillar']
-      : ['high_wall', 'bulkhead', 'container', 'pillar'];
+      : ['high_wall', 'container', 'bulkhead', 'pillar'];
 
-  for (let attempt = 0; attempt < 36; attempt++) {
-    const { maxRun, longestSegment } = measureMaxSightlineTiles(tiles, w, d);
-    if (maxRun <= maxAllowedTiles || longestSegment.length < 4) break;
+  const areaScale = (w * d) / 144;
+  const maxAttempts = Math.round(90 * areaScale);
 
-    // Pick candidate tiles near the middle third of the long sightline
-    const midStart = Math.floor(longestSegment.length * 0.3);
-    const midEnd = Math.ceil(longestSegment.length * 0.7);
-    const candidates = longestSegment.slice(midStart, Math.max(midStart + 1, midEnd));
-    let placed = false;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const longLines = collectLongSightlines(tiles, w, d, maxAllowedTiles);
+    if (longLines.length === 0) break;
 
-    for (let i = 0; i < candidates.length; i++) {
-      const c = candidates[(i + Math.floor(rng() * candidates.length)) % candidates.length];
-      const tile = getAt(tiles, w, d, c.x, c.z);
-      if (
-        !tile ||
-        tile.type !== 'floor' ||
-        tile.elevation > 0 ||
-        tile.hasStairs ||
-        tile.hasLadder ||
-        tile.objective ||
-        isProtectedDeployment(c.x, c.z, w, d, missionId)
-      ) {
-        continue;
+    let placedAny = false;
+    for (const line of longLines) {
+      const seg = line.segment;
+      if (seg.length <= maxAllowedTiles) continue;
+
+      const midStart = Math.floor(seg.length * 0.22);
+      const midEnd = Math.ceil(seg.length * 0.78);
+      const candidates = seg.slice(midStart, Math.max(midStart + 1, midEnd));
+      const perpX = line.dz !== 0 ? 1 : 0;
+      const perpZ = line.dx !== 0 ? 1 : 0;
+
+      // Try ground placements first, then allow rooftop gantry bulkheads if line runs over catwalks
+      for (const allowElev of [false, boardStyle === 'sector_mechanicus']) {
+        if (allowElev && boardStyle !== 'sector_mechanicus') continue;
+        for (let i = 0; i < candidates.length; i++) {
+          const c = candidates[(i + Math.floor(rng() * candidates.length)) % candidates.length];
+          const kind = wallKinds[Math.floor(rng() * wallKinds.length)];
+          const dirSign = rng() < 0.5 ? 1 : -1;
+
+          // On ground prefer 2-tile baffle walls; on elevated gantries place compact 1-tile rooftop bulkheads/pillars
+          if (!allowElev) {
+            const twoTile: [number, number][] = [
+              [c.x, c.z],
+              [c.x + perpX * dirSign, c.z + perpZ * dirSign],
+            ];
+            if (tryPlaceStructure(tiles, w, d, twoTile, kind, false, false) > 0) {
+              placedAny = true;
+              break;
+            }
+          }
+          if (tryPlaceStructure(tiles, w, d, [[c.x, c.z]], kind, true, allowElev) > 0) {
+            placedAny = true;
+            break;
+          }
+        }
+        if (placedAny) break;
       }
-
-      const prev = { ...tile };
-      tile.type = 'blocked';
-      tile.cover = 'full';
-      tile.propType = wallKinds[Math.floor(rng() * wallKinds.length)];
-
-      if (isBoardConnected(tiles, w, d)) {
-        placed = true;
-        break;
-      } else {
-        Object.assign(tile, prev);
-      }
+      if (placedAny) break;
     }
 
-    if (!placed) break;
+    if (!placedAny) break;
   }
 }
 
-// --- ZONE MORTALIS PROCEDURAL GENERATOR ---
-// Classic Necromunda Underhive: tight single-level bulkhead corridors, rooms, blast doorways, pillars & short sightlines!
+// Scatter tactical half-cover (barricades, crates, pipes) AFTER structural & sightline passes
+function scatterHalfCover(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  boardStyle: BoardStyle,
+  rng: () => number
+) {
+  const areaScale = (w * d) / 144;
+  const coverKinds: ArenaTile['propType'][] = ['barricade', 'crate', 'pipe'];
+  const baseCount = boardStyle === 'zone_mortalis' ? 18 : 24;
+  const targetCover = Math.round(baseCount * areaScale);
+  let coverPlaced = 0;
+
+  for (let tries = 0; tries < targetCover * 5 && coverPlaced < targetCover; tries++) {
+    const cx = Math.floor(rng() * w);
+    const cz = 1 + Math.floor(rng() * (d - 2));
+    const t = tiles[idxOf(cx, cz, w)];
+    if (
+      !isWalkable(t) ||
+      t.hasStairs ||
+      t.hasLadder ||
+      t.cover !== 'none' ||
+      t.propType !== 'none' ||
+      t.objective ||
+      isAdjacentToDoorway(tiles, w, d, cx, cz)
+    ) {
+      continue;
+    }
+    t.cover = 'half';
+    t.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
+    coverPlaced++;
+  }
+}
+
+// ============================================================================
+// ZONE MORTALIS PROCEDURAL GENERATOR
+// Asymmetric BSP chambers connected flush to outer hull walls, winding corridors,
+// open breached archways, machinery islands & ONLY 3-6 strategic Blast Doors!
+// ============================================================================
+interface Rect {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+}
+
+interface PartitionWall {
+  orient: 'h' | 'v';
+  fixed: number;
+  start: number;
+  end: number;
+  isVaultWall?: boolean;
+}
+
 function generateZoneMortalis(
   tiles: ArenaTile[],
   w: number,
@@ -221,118 +483,274 @@ function generateZoneMortalis(
   missionId: MissionId,
   rng: () => number
 ) {
-  // 1. Build a classic Zone Mortalis 3x3 modular bulkhead room grid (walls at x=3,8 and z=3,8 + randomized inner partitions)
-  const wallLinesX = [3, 8];
-  const wallLinesZ = [3, 8];
+  const areaScale = (w * d) / 144;
+  const walls: PartitionWall[] = [];
+  const leafRooms: Rect[] = [];
 
-  for (let z = 1; z < d - 1; z++) {
-    for (let x = 1; x < w - 1; x++) {
-      const onGridX = wallLinesX.includes(x);
-      const onGridZ = wallLinesZ.includes(z);
-      if (onGridX || onGridZ) {
-        const t = tiles[idxOf(x, z, w)];
+  // Draw a solid bulkhead wall flush to perimeter edges (leaving only row 0 / d-1 deployment pockets open)
+  const drawWallLine = (wall: PartitionWall) => {
+    for (let pos = wall.start; pos <= wall.end; pos++) {
+      const tx = wall.orient === 'h' ? pos : wall.fixed;
+      const tz = wall.orient === 'h' ? wall.fixed : pos;
+      const t = getAt(tiles, w, d, tx, tz);
+      if (!t) continue;
+      if (t.type === 'blocked') {
+        t.propType = 'pillar';
+      } else {
         t.type = 'blocked';
         t.cover = 'full';
-        t.propType = onGridX && onGridZ ? 'pillar' : 'bulkhead';
+        t.propType = 'bulkhead';
       }
     }
+  };
+
+  // Irregular BSP partitioning across FULL width (0..w-1) and playable depth (1..d-2)
+  // so bulkhead walls anchor cleanly into the outer Zone Mortalis hull instead of leaving a moat ring!
+  const splitRegion = (rect: Rect, depth: number) => {
+    const minSpan = w >= 18 ? 4 : 3;
+    const maxSpan = w >= 24 ? 9 : w >= 18 ? 8 : 6;
+    const canSplitH = rect.d >= minSpan * 2 + 1;
+    const canSplitV = rect.w >= minSpan * 2 + 1;
+
+    const tooLarge = rect.w > maxSpan || rect.d > maxSpan;
+    if ((!canSplitH && !canSplitV) || (!tooLarge && depth >= 2 && rng() < 0.35)) {
+      leafRooms.push(rect);
+      return;
+    }
+
+    let splitHoriz: boolean;
+    if (canSplitH && canSplitV) {
+      if (rect.d > rect.w + 1) splitHoriz = rng() < 0.82;
+      else if (rect.w > rect.d + 1) splitHoriz = rng() < 0.18;
+      else splitHoriz = rng() < 0.5;
+    } else {
+      splitHoriz = canSplitH;
+    }
+
+    if (splitHoriz) {
+      const minCut = rect.z + minSpan;
+      const maxCut = rect.z + rect.d - minSpan - 1;
+      if (maxCut < minCut) {
+        leafRooms.push(rect);
+        return;
+      }
+      const cut = minCut + Math.floor(rng() * (maxCut - minCut + 1));
+      walls.push({
+        orient: 'h',
+        fixed: cut,
+        start: rect.x,
+        end: rect.x + rect.w - 1,
+      });
+      splitRegion({ x: rect.x, z: rect.z, w: rect.w, d: cut - rect.z }, depth + 1);
+      splitRegion(
+        { x: rect.x, z: cut + 1, w: rect.w, d: rect.z + rect.d - (cut + 1) },
+        depth + 1
+      );
+    } else {
+      const minCut = rect.x + minSpan;
+      const maxCut = rect.x + rect.w - minSpan - 1;
+      if (maxCut < minCut) {
+        leafRooms.push(rect);
+        return;
+      }
+      const cut = minCut + Math.floor(rng() * (maxCut - minCut + 1));
+      walls.push({
+        orient: 'v',
+        fixed: cut,
+        start: rect.z,
+        end: rect.z + rect.d - 1,
+      });
+      splitRegion({ x: rect.x, z: rect.z, w: cut - rect.x, d: rect.d }, depth + 1);
+      splitRegion(
+        { x: cut + 1, z: rect.z, w: rect.x + rect.w - (cut + 1), d: rect.d },
+        depth + 1
+      );
+    }
+  };
+
+  if (missionId === 'sabotage' || missionId === 'looters') {
+    const vw = Math.max(4, Math.round(w * 0.34));
+    const vd = Math.max(4, Math.round(d * 0.34));
+    const vx0 = Math.floor((w - vw) / 2);
+    const vz0 = Math.floor((d - vd) / 2);
+    const vx1 = vx0 + vw - 1;
+    const vz1 = vz0 + vd - 1;
+
+    walls.push(
+      { orient: 'h', fixed: vz0, start: vx0, end: vx1, isVaultWall: true },
+      { orient: 'h', fixed: vz1, start: vx0, end: vx1, isVaultWall: true },
+      { orient: 'v', fixed: vx0, start: vz0, end: vz1, isVaultWall: true },
+      { orient: 'v', fixed: vx1, start: vz0, end: vz1, isVaultWall: true }
+    );
+    leafRooms.push({ x: vx0 + 1, z: vz0 + 1, w: vw - 2, d: vd - 2 });
+
+    splitRegion({ x: 0, z: 1, w, d: Math.max(1, vz0 - 1) }, 1);
+    splitRegion({ x: 0, z: vz1 + 1, w, d: Math.max(1, d - 2 - vz1) }, 1);
+    splitRegion({ x: 0, z: vz0, w: Math.max(1, vx0), d: vd }, 2);
+    splitRegion({ x: vx1 + 1, z: vz0, w: Math.max(1, w - 1 - vx1), d: vd }, 2);
+  } else if (missionId === 'ambush') {
+    const laneHalf = w >= 18 ? 2 : 1;
+    const midX = Math.floor(w / 2);
+    const leftWallX = midX - laneHalf - 1;
+    const rightWallX = midX + laneHalf + 1;
+    walls.push(
+      { orient: 'v', fixed: leftWallX, start: 2, end: d - 3, isVaultWall: true },
+      { orient: 'v', fixed: rightWallX, start: 2, end: d - 3, isVaultWall: true }
+    );
+    leafRooms.push({
+      x: leftWallX + 1,
+      z: 1,
+      w: rightWallX - leftWallX - 1,
+      d: d - 2,
+    });
+    splitRegion({ x: 0, z: 1, w: Math.max(1, leftWallX), d: d - 2 }, 1);
+    splitRegion({ x: rightWallX + 1, z: 1, w: Math.max(1, w - 1 - rightWallX), d: d - 2 }, 1);
+  } else {
+    splitRegion({ x: 0, z: 1, w, d: d - 2 }, 0);
   }
 
-  // 2. Carve staggered Blast Doorways & Corridors through every bulkhead wall segment (staggered so doors don't line up!)
-  const carveDoor = (x: number, z: number, forceOpen = false) => {
+  for (const wall of walls) {
+    drawWallLine(wall);
+  }
+
+  // 2. Carve mostly OPEN ARCHWAYS / BREACHED CORRIDORS + only 3-6 strategic Blast Doors!
+  const targetBlastDoors = w >= 24 ? 6 : w >= 18 ? 5 : 3;
+  const doorCandidates: { x: number; z: number; orient: 'h' | 'v'; priority: number }[] = [];
+
+  const clearFloor = (x: number, z: number) => {
     const t = getAt(tiles, w, d, x, z);
     if (!t) return;
     t.type = 'floor';
-    t.cover = forceOpen ? 'none' : 'half';
-    t.propType = forceOpen ? 'none' : 'doorway';
+    t.cover = 'none';
+    t.propType = 'none';
   };
 
-  // Horizontal wall segments at z = 3 and z = 8
-  const hSegs = [
-    [1, 2],
-    [4, 7],
-    [9, 10],
-  ];
-  wallLinesZ.forEach((wz, rowIdx) => {
-    hSegs.forEach(([minX, maxX], segIdx) => {
-      const offset = Math.floor(rng() * (maxX - minX + 1));
-      const dx = minX + ((offset + rowIdx + segIdx) % (maxX - minX + 1));
-      carveDoor(dx, wz, false);
-      // Optionally widen central room entry on Looters / Ambush
-      if (segIdx === 1 && (missionId === 'looters' || missionId === 'ambush') && dx + 1 <= maxX) {
-        carveDoor(dx + 1, wz, true);
+  for (const wall of walls) {
+    const span = wall.end - wall.start + 1;
+    if (span < 2) continue;
+
+    const openingCount = span >= 12 ? 3 : span >= 6 ? 2 : 1;
+    const segLen = span / openingCount;
+
+    for (let o = 0; o < openingCount; o++) {
+      const segMin = wall.start + Math.floor(o * segLen);
+      const segMax = Math.min(wall.end, wall.start + Math.floor((o + 1) * segLen) - 1);
+      if (segMax < segMin) continue;
+
+      const safeMin = Math.min(segMax, segMin + (segMax - segMin >= 2 ? 1 : 0));
+      const safeMax = Math.max(safeMin, segMax - (segMax - segMin >= 2 ? 1 : 0));
+      const pos = safeMin + Math.floor(rng() * (safeMax - safeMin + 1));
+
+      const roll = rng();
+      const canWideBreach = !wall.isVaultWall && segMax - segMin >= 4 && roll < 0.24;
+      const canDoubleOpen = !wall.isVaultWall && pos + 1 <= safeMax && roll < 0.65;
+
+      if (canWideBreach && pos + 2 <= segMax) {
+        for (let k = 0; k < 3; k++) {
+          const ox = wall.orient === 'h' ? pos + k : wall.fixed;
+          const oz = wall.orient === 'h' ? wall.fixed : pos + k;
+          clearFloor(ox, oz);
+        }
+      } else if (canDoubleOpen) {
+        for (let k = 0; k < 2; k++) {
+          const ox = wall.orient === 'h' ? pos + k : wall.fixed;
+          const oz = wall.orient === 'h' ? wall.fixed : pos + k;
+          clearFloor(ox, oz);
+        }
+      } else {
+        const ox = wall.orient === 'h' ? pos : wall.fixed;
+        const oz = wall.orient === 'h' ? wall.fixed : pos;
+        clearFloor(ox, oz);
+        doorCandidates.push({
+          x: ox,
+          z: oz,
+          orient: wall.orient,
+          priority: wall.isVaultWall ? 2 + rng() : rng(),
+        });
       }
-    });
-  });
-
-  // Vertical wall segments at x = 3 and x = 8
-  const vSegs = [
-    [1, 2],
-    [4, 7],
-    [9, 10],
-  ];
-  wallLinesX.forEach((wx, colIdx) => {
-    vSegs.forEach(([minZ, maxZ], segIdx) => {
-      const offset = Math.floor(rng() * (maxZ - minZ + 1));
-      const dz = minZ + ((offset + colIdx + segIdx) % (maxZ - minZ + 1));
-      carveDoor(wx, dz, false);
-    });
-  });
-
-  // 3. Add interior staggered room dividers inside the central 4..7 chamber so you can't shoot straight through it
-  const centerWallCount = missionId === 'tunnel_skirmish' || missionId === 'sabotage' ? 5 : 3;
-  let placedInner = 0;
-  for (let tries = 0; tries < 24 && placedInner < centerWallCount; tries++) {
-    const rx = 4 + Math.floor(rng() * 4);
-    const rz = 4 + Math.floor(rng() * 4);
-    const t = tiles[idxOf(rx, rz, w)];
-    if (t.type !== 'floor' || t.propType !== 'none') continue;
-    const prev = { ...t };
-    t.type = 'blocked';
-    t.cover = 'full';
-    t.propType = rng() < 0.65 ? 'bulkhead' : 'pillar';
-    if (isBoardConnected(tiles, w, d)) {
-      placedInner++;
-    } else {
-      Object.assign(t, prev);
     }
   }
 
-  // 4. Add a couple of small sump vats / hazard pits tucked in side rooms
-  const sideSumpSpots = [
-    [1, 5],
-    [10, 6],
-    [2, 6],
-    [9, 5],
-  ];
-  sideSumpSpots.forEach(([sx, sz]) => {
-    if (rng() < 0.45) {
-      const t = tiles[idxOf(sx, sz, w)];
-      if (t.type === 'floor' && t.propType === 'none') {
-        const prev = { ...t };
-        t.type = 'sump';
-        t.propType = 'vat';
-        if (!isBoardConnected(tiles, w, d)) Object.assign(t, prev);
+  // Convert ONLY the top 3-6 cleanly flanked 1-tile chokepoints into Armored Blast Doors
+  doorCandidates.sort((a, b) => b.priority - a.priority);
+  const placedDoors: { x: number; z: number }[] = [];
+  for (const cand of doorCandidates) {
+    if (placedDoors.length >= targetBlastDoors) break;
+    const flankA =
+      cand.orient === 'h'
+        ? getAt(tiles, w, d, cand.x - 1, cand.z)
+        : getAt(tiles, w, d, cand.x, cand.z - 1);
+    const flankB =
+      cand.orient === 'h'
+        ? getAt(tiles, w, d, cand.x + 1, cand.z)
+        : getAt(tiles, w, d, cand.x, cand.z + 1);
+    if (flankA?.type !== 'blocked' || flankB?.type !== 'blocked') continue;
+    if (placedDoors.some((p) => Math.abs(p.x - cand.x) + Math.abs(p.z - cand.z) < 4)) continue;
+
+    const tile = getAt(tiles, w, d, cand.x, cand.z);
+    if (!tile || tile.type !== 'floor') continue;
+    tile.cover = 'half';
+    tile.propType = 'doorway';
+    placedDoors.push({ x: cand.x, z: cand.z });
+  }
+
+  // 3. Furnish rooms with solid machinery islands, baffle walls & sump vats (never empty boxes!)
+  for (const room of leafRooms) {
+    if (room.w < 3 || room.d < 3) continue;
+    const roomArea = room.w * room.d;
+    const features = roomArea >= 24 ? 2 : 1;
+
+    for (let f = 0; f < features; f++) {
+      const fx = room.x + 1 + Math.floor(rng() * Math.max(1, room.w - 2));
+      const fz = room.z + 1 + Math.floor(rng() * Math.max(1, room.d - 2));
+      const roll = rng();
+
+      if (roll < 0.38 && room.w >= 4 && room.d >= 4) {
+        const coords: [number, number][] =
+          rng() < 0.5
+            ? [
+                [fx, fz],
+                [fx + 1, fz],
+              ]
+            : [
+                [fx, fz],
+                [fx, fz + 1],
+              ];
+        const kind: ArenaTile['propType'] = rng() < 0.5 ? 'container' : 'bulkhead';
+        tryPlaceStructure(tiles, w, d, coords, kind, false);
+      } else if (roll < 0.65) {
+        tryPlaceStructure(tiles, w, d, [[fx, fz]], 'pillar', true);
+      } else if (roll < 0.84) {
+        const t = getAt(tiles, w, d, fx, fz);
+        if (
+          t &&
+          t.type === 'floor' &&
+          t.propType === 'none' &&
+          !isAdjacentToDoorway(tiles, w, d, fx, fz)
+        ) {
+          const prev = { ...t };
+          t.type = 'sump';
+          t.propType = 'vat';
+          if (!isBoardConnected(tiles, w, d)) Object.assign(t, prev);
+        }
       }
     }
-  });
+  }
 
-  // 5. Sprinkle tight Zone Mortalis cover (crates, barricades, pipe manifolds) in alleys & rooms
-  const coverKinds: ArenaTile['propType'][] = ['barricade', 'crate', 'pipe'];
-  let coverPlaced = 0;
-  for (let tries = 0; tries < 60 && coverPlaced < 16; tries++) {
-    const cx = 1 + Math.floor(rng() * (w - 2));
-    const cz = 1 + Math.floor(rng() * (d - 2));
-    const t = tiles[idxOf(cx, cz, w)];
-    if (t.type !== 'floor' || t.propType !== 'none' || t.cover !== 'none') continue;
-    t.cover = 'half';
-    t.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
-    coverPlaced++;
+  // 4. Staggered bulkhead buttresses on deployment edges (breaks edge-to-edge sniper lanes)
+  const edgeStep = Math.max(5, Math.floor(w / 3));
+  for (let ex = edgeStep; ex < w - 2; ex += edgeStep) {
+    tryPlaceStructure(tiles, w, d, [[ex, 0]], 'pillar', true);
+    tryPlaceStructure(tiles, w, d, [[w - 1 - ex, d - 1]], 'pillar', true);
   }
 }
 
-// --- SECTOR MECHANICUS PROCEDURAL GENERATOR ---
-// Vertical multi-level Underhive: LOTS of tall LOS-blocking walls, shipping containers, multi-level platforms, real 3D STAIRS, & ladders!
+// ============================================================================
+// SECTOR MECHANICUS PROCEDURAL GENERATOR
+// Dense multi-level industrial cityscape covering EVERY quadrant + flanks:
+// linked gantry clusters, raised skybridges, ruined L/T-walls, shipping
+// container yards, pipe stacks, and ZERO open kill zones!
+// ============================================================================
 function generateSectorMechanicus(
   tiles: ArenaTile[],
   w: number,
@@ -340,43 +758,218 @@ function generateSectorMechanicus(
   missionId: MissionId,
   rng: () => number
 ) {
-  // 1. Place 2-3 elevated multi-level Sector Mechanicus gantry clusters based on the book mission
+  const areaScale = (w * d) / 144;
+  const linearScale = Math.sqrt(areaScale);
+
   const placePlatform = (x0: number, z0: number, pw: number, pd: number, elev: number) => {
     for (let z = z0; z < z0 + pd; z++) {
       for (let x = x0; x < x0 + pw; x++) {
         const t = getAt(tiles, w, d, x, z);
-        if (t && z >= 1 && z <= d - 2 && x >= 1 && x <= w - 2) {
-          t.elevation = elev;
-          t.type = elev >= 2 ? 'tower' : 'gantry';
+        if (t && z >= 1 && z <= d - 2 && x >= 0 && x <= w - 1) {
+          t.elevation = Math.max(t.elevation, elev);
+          t.type = t.elevation >= 2 ? 'tower' : 'gantry';
         }
       }
     }
   };
 
+  // Place substantial multi-tile industrial terrain pieces (L-walls, containers, silos, chicanes)
+  const placeDistrictTerrain = (x0: number, z0: number, cw: number, cd: number) => {
+    const cx = x0 + Math.floor(cw / 2);
+    const cz = z0 + Math.floor(cd / 2);
+    const roll = rng();
+
+    if (roll < 0.34) {
+      // L-shaped ruined bulkhead wall (4-5 tiles)
+      const kind: ArenaTile['propType'] = rng() < 0.55 ? 'high_wall' : 'bulkhead';
+      const sx = rng() < 0.5 ? 1 : -1;
+      const sz = rng() < 0.5 ? 1 : -1;
+      const coords: [number, number][] = [
+        [cx, cz],
+        [cx + sx, cz],
+        [cx + sx * 2, cz],
+        [cx, cz + sz],
+        [cx, cz + sz * 2],
+      ];
+      tryPlaceStructure(tiles, w, d, coords, kind, false);
+    } else if (roll < 0.65) {
+      // Shipping Container Yard: 3-tile shipping container + offset staggered container/pillar
+      const horiz = rng() < 0.5;
+      const coords: [number, number][] = horiz
+        ? [
+            [cx - 1, cz],
+            [cx, cz],
+            [cx + 1, cz],
+          ]
+        : [
+            [cx, cz - 1],
+            [cx, cz],
+            [cx, cz + 1],
+          ];
+      tryPlaceStructure(tiles, w, d, coords, 'container', false);
+      const offX = horiz ? cx + (rng() < 0.5 ? -1 : 1) : cx + (rng() < 0.5 ? -2 : 2);
+      const offZ = horiz ? cz + (rng() < 0.5 ? -2 : 2) : cz + (rng() < 0.5 ? -1 : 1);
+      tryPlaceStructure(tiles, w, d, [[offX, offZ]], rng() < 0.5 ? 'container' : 'pillar', false);
+    } else if (roll < 0.85) {
+      // 2x2 Industrial Silo / Generator Core
+      const kind: ArenaTile['propType'] = rng() < 0.5 ? 'bulkhead' : 'high_wall';
+      const coords: [number, number][] = [
+        [cx, cz],
+        [cx + 1, cz],
+        [cx, cz + 1],
+        [cx + 1, cz + 1],
+      ];
+      if (tryPlaceStructure(tiles, w, d, coords, kind, false) === 0) {
+        tryPlaceStructure(
+          tiles,
+          w,
+          d,
+          [
+            [cx, cz],
+            [cx + 1, cz],
+          ],
+          'pillar',
+          false
+        );
+      }
+    } else {
+      // Staggered dual-wall refinery chicane
+      const kind: ArenaTile['propType'] = rng() < 0.5 ? 'high_wall' : 'container';
+      tryPlaceStructure(
+        tiles,
+        w,
+        d,
+        [
+          [cx - 1, cz - 1],
+          [cx, cz - 1],
+        ],
+        kind,
+        false
+      );
+      tryPlaceStructure(
+        tiles,
+        w,
+        d,
+        [
+          [cx, cz + 1],
+          [cx + 1, cz + 1],
+        ],
+        'bulkhead',
+        false
+      );
+    }
+  };
+
+  // 1. Mission-flavored Elevated Multi-Level Gantry Networks + Skybridges
   if (missionId === 'looters' || missionId === 'sabotage') {
-    // Central fortified two-tier industrial compound
-    placePlatform(4, 4, 4, 4, 1);
-    placePlatform(5, 5, 2, 2, 2);
+    const cw = Math.max(4, Math.round(w * 0.32));
+    const cd = Math.max(4, Math.round(d * 0.32));
+    const cx0 = Math.floor((w - cw) / 2);
+    const cz0 = Math.floor((d - cd) / 2);
+    placePlatform(cx0, cz0, cw, cd, 1);
+
+    const tw = Math.max(2, Math.floor(cw * 0.5));
+    const td = Math.max(2, Math.floor(cd * 0.5));
+    placePlatform(Math.floor((w - tw) / 2), Math.floor((d - td) / 2), tw, td, 2);
+
+    if (w >= 16) {
+      const fz = Math.floor(d * 0.32);
+      const fd = Math.max(4, Math.round(d * 0.34));
+      placePlatform(0, fz, 2, fd, 1);
+      placePlatform(w - 2, fz, 2, fd, 1);
+      const bridgeSide = rng() < 0.5 ? 'w' : 'e';
+      const bz = Math.floor(d / 2);
+      if (bridgeSide === 'w') {
+        placePlatform(2, bz, Math.max(1, cx0 - 2), 1, 1);
+      } else {
+        placePlatform(cx0 + cw, bz, Math.max(1, w - 2 - (cx0 + cw)), 1, 1);
+      }
+      placePlatform(Math.floor(w * 0.18), 2, 3, 2, 1);
+      placePlatform(Math.floor(w * 0.65), d - 4, 3, 2, 1);
+    }
   } else if (missionId === 'ambush') {
-    // Twin overhanging flank catwalks overlooking the central convoy alley
-    placePlatform(1, 3, 2, 6, 1);
-    placePlatform(9, 3, 2, 6, 1);
-    placePlatform(1, 5, 2, 2, 2);
-    placePlatform(9, 5, 2, 2, 2);
+    const flankW = w >= 22 ? 3 : 2;
+    const zStart = Math.max(2, Math.floor(d * 0.2));
+    const zSpan = Math.max(6, Math.round(d * 0.58));
+    placePlatform(0, zStart, flankW, zSpan, 1);
+    placePlatform(w - flankW, zStart, flankW, zSpan, 1);
+
+    const bridgeZ = Math.floor(d / 2) + (rng() < 0.5 ? -1 : 1);
+    const midX = Math.floor(w / 2);
+    // Staggered dogleg overhead catwalk crossing the ambush alley (breaks straight edge-to-edge bridge sightlines)
+    placePlatform(flankW, bridgeZ - 1, Math.max(2, midX - flankW + 1), 2, 1);
+    placePlatform(midX, bridgeZ, Math.max(2, w - flankW - midX), 2, 1);
+
+    if (d >= 18) {
+      placePlatform(0, zStart + 1, 2, 2, 2);
+      placePlatform(0, zStart + zSpan - 3, 2, 2, 2);
+      placePlatform(w - 2, zStart + 1, 2, 2, 2);
+      placePlatform(w - 2, zStart + zSpan - 3, 2, 2, 2);
+    } else {
+      const nestZ = Math.floor(d / 2) - 1;
+      placePlatform(0, nestZ, 2, 2, 2);
+      placePlatform(w - 2, nestZ, 2, 2, 2);
+    }
+
+    // Staggered convoy wreckage containers down the central track so the patrol has hard cover
+    const wreckStep = Math.max(3, Math.floor(d / 5));
+    for (let wz = 3; wz <= d - 4; wz += wreckStep) {
+      const sideShift = ((wz / wreckStep) % 2 === 0 ? -1 : 1) * (w >= 18 ? 1 : 0);
+      tryPlaceStructure(
+        tiles,
+        w,
+        d,
+        [
+          [midX + sideShift, wz],
+          [midX + sideShift, wz + 1],
+        ],
+        'container',
+        false
+      );
+    }
   } else {
-    // Stand-Off / Sneak Attack: procedural asymmetric multi-level gantries + bridge
     const offset = rng() < 0.5 ? 0 : 1;
-    placePlatform(2 + offset, 4, 3, 4, 1);
-    placePlatform(7 - offset, 4, 3, 4, 1);
-    // Connecting raised catwalk bridge
-    const bridgeZ = rng() < 0.5 ? 5 : 6;
-    placePlatform(4, bridgeZ, 4, 1, 1);
-    // Raised Level 2 Overwatch Bastion on one flank
-    const towerX = rng() < 0.5 ? 3 : 8;
-    placePlatform(towerX, 5, 1, 2, 2);
+    const gw = Math.max(3, Math.round(w * 0.22));
+    const gd = Math.max(4, Math.round(d * 0.28));
+    const gzLeft = Math.floor((d - gd) / 2) + (rng() < 0.5 ? -1 : 1);
+    const gzRight = Math.floor((d - gd) / 2) + (gzLeft < d / 2 ? 1 : -1);
+    const leftX = Math.max(0, Math.floor(w * 0.12) + offset);
+    const rightX = Math.min(w - gw, Math.ceil(w * 0.88) - gw - offset);
+
+    placePlatform(leftX, gzLeft, gw, gd, 1);
+    placePlatform(rightX, gzRight, gw, gd, 1);
+
+    const bridgeZ = Math.floor(d / 2);
+    const bridgeStart = leftX + gw;
+    const bridgeLen = Math.max(2, rightX - bridgeStart);
+    placePlatform(bridgeStart, bridgeZ, bridgeLen, 1, 1);
+    if (w >= 18) {
+      const midHubX = Math.floor(w / 2) - 1;
+      placePlatform(midHubX, bridgeZ - 1, 3, 3, 1);
+    }
+
+    const towerX1 = leftX + Math.min(1, gw - 1);
+    placePlatform(towerX1, gzLeft + 1, w >= 18 ? 2 : 1, 2, 2);
+
+    if (w >= 16) {
+      const towerX2 = rightX + Math.max(0, gw - 2);
+      placePlatform(towerX2, gzRight + Math.max(0, gd - 3), 2, 2, 2);
+
+      const nX = rng() < 0.5 ? Math.floor(w * 0.14) : Math.floor(w * 0.62);
+      const sX = nX < w / 2 ? Math.floor(w * 0.62) : Math.floor(w * 0.14);
+      placePlatform(nX, 2, 4, 3, 1);
+      placePlatform(sX, d - 5, 4, 3, 1);
+
+      if (w >= 22) {
+        const nX2 = nX < w / 2 ? Math.floor(w * 0.72) : Math.floor(w * 0.1);
+        const sX2 = sX < w / 2 ? Math.floor(w * 0.72) : Math.floor(w * 0.1);
+        placePlatform(nX2, 3, 3, 3, 1);
+        placePlatform(sX2, d - 6, 3, 3, 1);
+      }
+    }
   }
 
-  // 2. Attach real 3D STAIRCASES (and occasional ladders) to every elevated platform so fighters stride cleanly up & down!
+  // 2. Attach real 3D STAIRCASES & ladders to every elevated platform island
   const dirs: { dx: number; dz: number; dir: CardinalDir }[] = [
     { dx: 0, dz: -1, dir: 'n' },
     { dx: 0, dz: 1, dir: 's' },
@@ -384,10 +977,9 @@ function generateSectorMechanicus(
     { dx: -1, dz: 0, dir: 'w' },
   ];
 
-  // Attach stairs from Level 0 -> Level 1
   const l1StairCandidates: { tile: ArenaTile; dir: CardinalDir }[] = [];
   for (let z = 1; z < d - 1; z++) {
-    for (let x = 1; x < w - 1; x++) {
+    for (let x = 0; x < w; x++) {
       const t = tiles[idxOf(x, z, w)];
       if (t.elevation !== 0 || t.type !== 'floor') continue;
       for (const { dx, dz, dir } of dirs) {
@@ -400,29 +992,71 @@ function generateSectorMechanicus(
     }
   }
 
-  // Pick well-spaced staircases around the gantries (5-7 staircases!)
   const placedStairs: ArenaTile[] = [];
   const shuffledL1 = [...l1StairCandidates].sort(() => rng() - 0.5);
+  const targetStairs = Math.round(7 * linearScale);
+
+  const l1Visited = new Uint8Array(w * d);
+  for (let i = 0; i < tiles.length; i++) {
+    const start = tiles[i];
+    if (start.elevation !== 1 || l1Visited[i]) continue;
+    const islandSet = new Set<number>([i]);
+    const q = [i];
+    l1Visited[i] = 1;
+    while (q.length > 0) {
+      const curr = tiles[q.pop()!];
+      for (const { dx, dz } of dirs) {
+        const nb = getAt(tiles, w, d, curr.x + dx, curr.z + dz);
+        if (!nb || nb.elevation < 1) continue;
+        const ni = idxOf(nb.x, nb.z, w);
+        if (!l1Visited[ni]) {
+          l1Visited[ni] = 1;
+          if (nb.elevation === 1) islandSet.add(ni);
+          q.push(ni);
+        }
+      }
+    }
+    const islandGoal = islandSet.size >= 10 ? 2 : 1;
+    let islandAdded = 0;
+    for (const c of shuffledL1) {
+      if (islandAdded >= islandGoal) break;
+      if (c.tile.hasStairs) continue;
+      const touches = dirs.some(({ dx, dz }) => {
+        const nb = getAt(tiles, w, d, c.tile.x + dx, c.tile.z + dz);
+        return nb && islandSet.has(idxOf(nb.x, nb.z, w));
+      });
+      if (!touches) continue;
+      if (
+        placedStairs.some((s) => Math.abs(s.x - c.tile.x) + Math.abs(s.z - c.tile.z) < 3) &&
+        islandAdded > 0
+      ) {
+        continue;
+      }
+      c.tile.hasStairs = true;
+      c.tile.stairDir = c.dir;
+      placedStairs.push(c.tile);
+      islandAdded++;
+    }
+  }
+
   for (const cand of shuffledL1) {
-    if (placedStairs.length >= 6) break;
-    const tooClose = placedStairs.some(
-      (s) => Math.abs(s.x - cand.tile.x) + Math.abs(s.z - cand.tile.z) < 3
-    );
-    if (tooClose) continue;
+    if (placedStairs.length >= targetStairs) break;
+    if (cand.tile.hasStairs) continue;
+    if (placedStairs.some((s) => Math.abs(s.x - cand.tile.x) + Math.abs(s.z - cand.tile.z) < 3)) {
+      continue;
+    }
     cand.tile.hasStairs = true;
     cand.tile.stairDir = cand.dir;
     placedStairs.push(cand.tile);
   }
 
-  // Attach stairs / ladders from Level 1 -> Level 2 towers
   for (let z = 1; z < d - 1; z++) {
-    for (let x = 1; x < w - 1; x++) {
+    for (let x = 0; x < w; x++) {
       const t = tiles[idxOf(x, z, w)];
       if (t.elevation !== 1) continue;
       for (const { dx, dz, dir } of dirs) {
         const nb = getAt(tiles, w, d, x + dx, z + dz);
         if (nb && nb.elevation === 2) {
-          // Ensure tower has at least one stair or ladder onto it
           const alreadyConnected = dirs.some((d2) => {
             const adj = getAt(tiles, w, d, nb.x + d2.dx, nb.z + d2.dz);
             return adj && (adj.hasStairs || adj.hasLadder) && adj.elevation === 1;
@@ -437,75 +1071,64 @@ function generateSectorMechanicus(
     }
   }
 
-  // Add 2 extra shortcut ladders on gantry flanks
+  const targetLadders = Math.round(3 * linearScale);
   let laddersAdded = 0;
   for (const cand of shuffledL1) {
-    if (laddersAdded >= 2) break;
+    if (laddersAdded >= targetLadders) break;
     if (cand.tile.hasStairs || cand.tile.hasLadder) continue;
     cand.tile.hasLadder = true;
     laddersAdded++;
   }
 
-  // 3. Build DENSE Line-of-Sight Blocking Walls, High Walls, Shipping Containers & Pillars!
-  // Place contiguous 2-3 tile wall segments on ground level AND high walls to break cross-map sightlines
-  const wallStructures: ArenaTile['propType'][] = ['high_wall', 'bulkhead', 'container', 'pillar'];
-  let wallsPlaced = 0;
-  const targetWalls = missionId === 'sneak_attack' ? 24 : 20;
+  // 3. DISTRICT-BASED ARCHITECTURAL FILL across full width (0..w-1) & playable depth (1..d-2)
+  const cols = w >= 24 ? 5 : w >= 18 ? 4 : 3;
+  const rows = d >= 24 ? 5 : d >= 18 ? 4 : 3;
+  const cellW = Math.floor(w / cols);
+  const cellD = Math.floor((d - 2) / rows);
 
-  for (let tries = 0; tries < 95 && wallsPlaced < targetWalls; tries++) {
-    const wx = 1 + Math.floor(rng() * (w - 2));
-    const wz = 1 + Math.floor(rng() * (d - 2));
-    const t = tiles[idxOf(wx, wz, w)];
-    if (
-      t.type !== 'floor' ||
-      t.elevation > 0 ||
-      t.hasStairs ||
-      t.hasLadder ||
-      isProtectedDeployment(wx, wz, w, d, missionId)
-    ) {
-      continue;
-    }
-
-    // Try placing a 2-tile wall segment (feels like real tabletop terrain walls!)
-    const horiz = rng() < 0.5;
-    const wallKind = wallStructures[Math.floor(rng() * wallStructures.length)];
-    const segCoords = [
-      [wx, wz],
-      horiz ? [wx + 1, wz] : [wx, wz + 1],
-    ];
-
-    const backups: { tile: ArenaTile; prev: ArenaTile }[] = [];
-    for (const [sx, sz] of segCoords) {
-      const st = getAt(tiles, w, d, sx, sz);
-      if (
-        st &&
-        st.type === 'floor' &&
-        st.elevation === 0 &&
-        !st.hasStairs &&
-        !st.hasLadder &&
-        !isProtectedDeployment(sx, sz, w, d, missionId)
-      ) {
-        backups.push({ tile: st, prev: { ...st } });
-        st.type = 'blocked';
-        st.cover = 'full';
-        st.propType = wallKind;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x0 = c * cellW;
+      const z0 = 1 + r * cellD;
+      let openFloor = 0;
+      let total = 0;
+      for (let z = z0; z < Math.min(d - 1, z0 + cellD); z++) {
+        for (let x = x0; x < Math.min(w, x0 + cellW); x++) {
+          total++;
+          const t = tiles[idxOf(x, z, w)];
+          if (t.type === 'floor' && t.elevation === 0 && !t.hasStairs && !t.hasLadder) {
+            openFloor++;
+          }
+        }
       }
-    }
-
-    if (backups.length > 0 && isBoardConnected(tiles, w, d)) {
-      wallsPlaced += backups.length;
-    } else {
-      backups.forEach(({ tile, prev }) => Object.assign(tile, prev));
+      if (total > 0 && openFloor / total >= 0.4) {
+        placeDistrictTerrain(x0, z0, cellW, cellD);
+      }
     }
   }
 
-  // 4. Add a couple of bubbling toxic Sump Vats off the main walkways
+  // 4. Perimeter flank buttresses (breaks edge-to-edge sniper alleys on West, East, North & South rims)
+  const flankStep = Math.max(5, Math.floor(d / 3));
+  for (let fz = 3; fz < d - 3; fz += flankStep) {
+    tryPlaceStructure(tiles, w, d, [[0, fz], [1, fz]], 'container', false);
+    tryPlaceStructure(tiles, w, d, [[w - 1, fz + 1], [w - 2, fz + 1]], 'high_wall', false);
+  }
+  const edgeStep = Math.max(5, Math.floor(w / 3));
+  for (let ex = edgeStep; ex < w - 2; ex += edgeStep) {
+    tryPlaceStructure(tiles, w, d, [[ex, 0]], 'pillar', true);
+    tryPlaceStructure(tiles, w, d, [[w - 1 - ex, d - 1]], 'pillar', true);
+  }
+
+  // 5. Add bubbling toxic Sump Vats off main alleys
+  const targetSumps = Math.round(3 * areaScale);
   let sumpsPlaced = 0;
-  for (let tries = 0; tries < 25 && sumpsPlaced < 3; tries++) {
+  for (let tries = 0; tries < targetSumps * 9 && sumpsPlaced < targetSumps; tries++) {
     const sx = 1 + Math.floor(rng() * (w - 2));
     const sz = 2 + Math.floor(rng() * (d - 4));
     const t = tiles[idxOf(sx, sz, w)];
-    if (t.type !== 'floor' || t.elevation > 0 || t.hasStairs || t.hasLadder) continue;
+    if (t.type !== 'floor' || t.elevation > 0 || t.hasStairs || t.hasLadder || t.propType !== 'none') {
+      continue;
+    }
     const prev = { ...t };
     t.type = 'sump';
     t.propType = 'vat';
@@ -514,19 +1137,6 @@ function generateSectorMechanicus(
     } else {
       Object.assign(t, prev);
     }
-  }
-
-  // 5. Dense Half-Cover Scatter (barricades, crates, pipes) on both ground AND elevated gantries!
-  const coverKinds: ArenaTile['propType'][] = ['barricade', 'crate', 'pipe'];
-  let coverCount = 0;
-  for (let tries = 0; tries < 80 && coverCount < 18; tries++) {
-    const cx = 1 + Math.floor(rng() * (w - 2));
-    const cz = 1 + Math.floor(rng() * (d - 2));
-    const t = tiles[idxOf(cx, cz, w)];
-    if (!isWalkable(t) || t.hasStairs || t.hasLadder || t.cover !== 'none') continue;
-    t.cover = 'half';
-    t.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
-    coverCount++;
   }
 }
 
@@ -539,24 +1149,30 @@ function placeMissionObjectives(
   rng: () => number
 ) {
   const mission = BOOK_MISSIONS[missionId];
+  const xMin = Math.floor(w * 0.22);
+  const xMax = Math.ceil(w * 0.78) - 1;
+  const zMin = Math.floor(d * 0.25);
+  const zMax = Math.ceil(d * 0.75) - 1;
+
   const candidates = tiles.filter((t) => {
-    if (!isWalkable(t) || t.hasStairs || t.hasLadder) return false;
+    if (!isWalkable(t) || t.hasStairs || t.hasLadder || t.propType === 'doorway') return false;
     if (missionId === 'looters' || missionId === 'sabotage') {
-      return t.x >= 3 && t.x <= 8 && t.z >= 3 && t.z <= 8;
+      return t.x >= xMin && t.x <= xMax && t.z >= zMin && t.z <= zMax;
     }
     if (missionId === 'sneak_attack') {
-      return t.z >= 1 && t.z <= 5;
+      return t.z >= 1 && t.z <= Math.floor(d * 0.45);
     }
-    return t.z >= 3 && t.z <= d - 4;
+    return t.z >= zMin && t.z <= zMax;
   });
 
   const shuffled = [...candidates].sort(() => rng() - 0.5);
   const placed: ArenaTile[] = [];
+  const minSpacing = w >= 18 ? 4 : 3;
 
   for (const cand of shuffled) {
     if (placed.length >= mission.objectiveCount) break;
     const tooClose = placed.some(
-      (o) => Math.abs(o.x - cand.x) + Math.abs(o.z - cand.z) < 3
+      (o) => Math.abs(o.x - cand.x) + Math.abs(o.z - cand.z) < minSpacing
     );
     if (tooClose) continue;
     cand.objective = true;
@@ -569,19 +1185,22 @@ function placeBoardHazards(
   tiles: ArenaTile[],
   w: number,
   d: number,
-  missionId: MissionId,
   rng: () => number
 ) {
-  // 1. Place 3 Explosive Promethium Fuel Barrels on mid-board walkable ground tiles
+  const linearScale = Math.sqrt((w * d) / 144);
+  const targetBarrels = Math.round(3 * linearScale);
+  const targetFragile = Math.round(3 * linearScale);
+
   const barrelCands = tiles.filter(
     (t) =>
       t.type === 'floor' &&
       t.elevation === 0 &&
       t.cover === 'none' &&
+      t.propType === 'none' &&
       !t.objective &&
       !t.hasStairs &&
       !t.hasLadder &&
-      !isProtectedDeployment(t.x, t.z, w, d, missionId) &&
+      !isAdjacentToDoorway(tiles, w, d, t.x, t.z) &&
       t.x >= 2 &&
       t.x <= w - 3 &&
       t.z >= 2 &&
@@ -590,27 +1209,25 @@ function placeBoardHazards(
   const shuffledBarrels = [...barrelCands].sort(() => rng() - 0.5);
   const placedBarrels: ArenaTile[] = [];
   for (const cand of shuffledBarrels) {
-    if (placedBarrels.length >= 3) break;
+    if (placedBarrels.length >= targetBarrels) break;
     if (placedBarrels.some((b) => Math.abs(b.x - cand.x) + Math.abs(b.z - cand.z) < 4)) continue;
     cand.propType = 'fuel_barrel';
     cand.cover = 'half';
     placedBarrels.push(cand);
   }
 
-  // 2. Mark 2-3 elevated gantry tiles as Fragile Rusted Catwalks
   const gantryCands = tiles.filter(
     (t) =>
       t.type === 'gantry' &&
       t.elevation >= 1 &&
       !t.objective &&
       !t.hasStairs &&
-      !t.hasLadder &&
-      !isProtectedDeployment(t.x, t.z, w, d, missionId)
+      !t.hasLadder
   );
   const shuffledGantries = [...gantryCands].sort(() => rng() - 0.5);
   let fragileCount = 0;
   for (const g of shuffledGantries) {
-    if (fragileCount >= 3) break;
+    if (fragileCount >= targetFragile) break;
     g.fragile = true;
     fragileCount++;
   }
@@ -619,14 +1236,17 @@ function placeBoardHazards(
 export function generateProceduralArena(params: {
   missionId: MissionId;
   boardStyle: BoardStyle;
+  boardSize?: BoardSize;
   seed?: number;
   sectorName?: string;
 }): ArenaBlueprint {
-  const w = 12;
-  const d = 12;
+  const mission = BOOK_MISSIONS[params.missionId];
+  const boardSize: BoardSize = params.boardSize ?? mission.defaultSize ?? 'standard';
+  const sizeSpec = BOARD_SIZES[boardSize];
+  const w = sizeSpec.tiles;
+  const d = sizeSpec.tiles;
   const seed = params.seed ?? Math.floor(Math.random() * 899999 + 100000);
   const rng = createRng(seed);
-  const mission = BOOK_MISSIONS[params.missionId];
   const theme = UNDERHIVE_THEMES[seed % UNDERHIVE_THEMES.length];
 
   const tiles: ArenaTile[] = [];
@@ -649,14 +1269,20 @@ export function generateProceduralArena(params: {
     generateSectorMechanicus(tiles, w, d, params.missionId, rng);
   }
 
-  // Enforce short Underhive sightlines (< 24", targeting <= 16"-18")
-  enforceShortSightlines(tiles, w, d, params.boardStyle, params.missionId, rng);
+  // Eliminate any remaining open 3x3 kill zones across the board
+  eliminateOpenKillZones(tiles, w, d, params.boardStyle, rng);
+
+  // Enforce authentic Necromunda fire-lane sightlines across rows, columns & diagonals
+  enforceShortSightlines(tiles, w, d, params.boardStyle, rng);
+
+  // Scatter tactical half-cover (barricades, crates, pipes) across alleys, rooms & catwalks
+  scatterHalfCover(tiles, w, d, params.boardStyle, rng);
 
   // Place Book Mission objectives on valid reachable tiles
   placeMissionObjectives(tiles, w, d, params.missionId, rng);
 
   // Place interactive 3D Promethium Fuel Barrels & Fragile Catwalks
-  placeBoardHazards(tiles, w, d, params.missionId, rng);
+  placeBoardHazards(tiles, w, d, rng);
 
   // Compute real sightline & structure metrics
   const { maxRun } = measureMaxSightlineTiles(tiles, w, d);
@@ -665,10 +1291,11 @@ export function generateProceduralArena(params: {
   const styleLabel = params.boardStyle === 'zone_mortalis' ? 'Zone Mortalis' : 'Sector Mechanicus';
 
   return {
-    id: `proc_${params.missionId}_${params.boardStyle}_${seed}`,
+    id: `proc_${params.missionId}_${params.boardStyle}_${boardSize}_${seed}`,
     name: params.sectorName || `${mission.name} — ${styleLabel}`,
-    subtitle: `${mission.bookRef} · ${styleLabel} · Seed #${seed}`,
+    subtitle: `${mission.bookRef} · ${styleLabel} · ${sizeSpec.label} ${sizeSpec.shortLabel} · Seed #${seed}`,
     boardStyle: params.boardStyle,
+    boardSize,
     missionId: params.missionId,
     seed,
     maxSightlineInches: maxRun * 2,

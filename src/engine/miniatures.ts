@@ -286,6 +286,9 @@ export interface MiniatureHandle {
   lungeTimer: number;
   flinchDir: THREE.Vector3;
   flinchTimer: number;
+  targetTilt: number;
+  targetPivotY: number;
+  stepDustAccum: number;
   poseRig?: MiniaturePoseRig;
 }
 
@@ -5891,6 +5894,9 @@ varying vec3 vMiniViewPos;`
     lungeTimer: 0,
     flinchDir: new THREE.Vector3(),
     flinchTimer: 0,
+    targetTilt: 0,
+    targetPivotY: 0.11,
+    stepDustAccum: 0,
     poseRig,
   };
 }

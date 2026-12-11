@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clapperboard,
   Cloud,
   CornerUpLeft,
   Crosshair,
@@ -18,31 +19,42 @@ import {
   HeartHandshake,
   Info,
   LogOut,
-  Moon,
   Package,
+  Pause,
   Play,
+  Radio,
   RotateCcw,
+  RotateCw,
   ScrollText,
   Search,
+  Shield,
   ShieldAlert,
   SkipForward,
   Skull,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Swords,
   Syringe,
   Tag,
+  Trophy,
   Undo2,
   Users,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX,
   Wand2,
+  Waves,
   Wind,
+  X,
   Zap,
 } from 'lucide-react';
+import { computeBattleAwards, getFighterStats } from '../game/battleAwards';
 import { HOUSES } from '../data/houses';
 import { BOOK_MISSIONS } from '../data/missions';
 import { HOUSE_ACTIVE_RULES, SKILL_CATALOG, UNDERDOG_TACTICS_CARDS } from '../data/skills';
+import { pickVoiceBark, VoiceBarkTrigger } from '../data/voiceBarks';
 import {
   BIONICS_CATALOG,
   CAWDOR_FAITH_ACT_LIST,
@@ -121,7 +133,15 @@ import {
   formatInches,
 } from '../game/skirmishLogic';
 import {
+  clearActiveSkirmish,
+  saveActiveSkirmish,
+  saveAiDifficultyPref,
+} from '../game/skirmishPersistence';
+import {
+  AiDifficulty,
   FaithActId,
+  HouseId,
+  SkirmishVfxEvent,
   SkirmishFighter,
   SkirmishState,
   TacticsCardId,
@@ -245,6 +265,35 @@ function classifyRollSegment(seg: string): {
   return { tone, dieValue };
 }
 
+interface AiReplayMoment {
+  id: string;
+  round: number;
+  actorId: string;
+  actorName: string;
+  actorHouseId: HouseId;
+  headline: string;
+  detail?: string;
+  rolls?: string;
+  kind: 'move' | 'charge' | 'shoot' | 'melee' | 'explosion' | 'action';
+  from: { x: number; z: number; elevation: number };
+  to: { x: number; z: number; elevation: number };
+  vfx?: SkirmishVfxEvent;
+}
+
+const CINEMATIC_CAM_KEY = 'necromunda_cinematic_cam_v1';
+const AMBIENT_AUDIO_KEY = 'necromunda_ambient_v1';
+const VOX_BARKS_KEY = 'necromunda_vox_v1';
+const SPOKEN_VOX_KEY = 'necromunda_spoken_vox_v1';
+
+function loadBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw === null ? fallback : raw === '1';
+  } catch {
+    return fallback;
+  }
+}
+
 export function SkirmishView({
   initialState,
   isCampaignBattle,
@@ -254,17 +303,40 @@ export function SkirmishView({
 }: SkirmishViewProps) {
   const { openReminder } = useRuleReminder();
   const [state, setState] = useState<SkirmishState>(initialState);
-  const [moveUndoState, setMoveUndoState] = useState<SkirmishState | null>(null);
+  const [moveUndoState, setMoveUndoState] = useState<{
+    prevState: SkirmishState;
+    fighterId: string;
+  } | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [showPlates, setShowPlates] = useState(true);
   const [soundOn, setSoundOn] = useState(true);
+  const [ambientOn, setAmbientOn] = useState<boolean>(() => loadBoolPref(AMBIENT_AUDIO_KEY, true));
+  const [voxBarksOn, setVoxBarksOn] = useState<boolean>(() => loadBoolPref(VOX_BARKS_KEY, true));
+  const [spokenVoxOn, setSpokenVoxOn] = useState<boolean>(() =>
+    loadBoolPref(SPOKEN_VOX_KEY, false)
+  );
+  const [activeVoxBark, setActiveVoxBark] = useState<{
+    id: number;
+    fighterName: string;
+    houseId: HouseId;
+    team: 'player' | 'enemy';
+    line: string;
+    trigger: VoiceBarkTrigger;
+  } | null>(null);
   const [inspectMode, setInspectMode] = useState(false);
   const [showLightingPanel, setShowLightingPanel] = useState(false);
   const [lightingScale, setLightingScale] = useState(0.6);
   const [showGlobalThreat, setShowGlobalThreat] = useState(false);
   const [aiSpeed, setAiSpeed] = useState<1 | 2>(1);
+  const [cinematicCam, setCinematicCam] = useState<boolean>(() =>
+    loadBoolPref(CINEMATIC_CAM_KEY, true)
+  );
+  const [lastAiTurnReplay, setLastAiTurnReplay] = useState<AiReplayMoment[]>([]);
+  const [replayActive, setReplayActive] = useState(false);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const [replayPaused, setReplayPaused] = useState(false);
   const [activeAiSpotlight, setActiveAiSpotlight] = useState<{
     name: string;
     role: string;
@@ -275,14 +347,140 @@ export function SkirmishView({
   const [hoverTile, setHoverTile] = useState<{ x: number; z: number } | null>(null);
   const [handoffPending, setHandoffPending] = useState<boolean>(false);
   const [skipHandoffPopups, setSkipHandoffPopups] = useState<boolean>(false);
+  const [turnBanner, setTurnBanner] = useState<{
+    id: number;
+    eyebrow: string;
+    title: string;
+    houseId: HouseId;
+    tone: 'player' | 'enemy';
+  } | null>(null);
+  const [endViewTab, setEndViewTab] = useState<'honours' | 'ledger'>('honours');
+  const battleAwards = useMemo(
+    () => (state.status !== 'active' ? computeBattleAwards(state) : []),
+    [state]
+  );
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<NecromundaEngine | null>(null);
   const stateRef = useRef<SkirmishState>(state);
   const pendingMoveTileRef = useRef<{ x: number; z: number } | null>(pendingMoveTile);
+  const cinematicCamRef = useRef<boolean>(cinematicCam);
+  const voxBarksOnRef = useRef<boolean>(voxBarksOn);
+  const lastBarkTimeRef = useRef<number>(0);
+  const lastBarkLineRef = useRef<string | undefined>(undefined);
+  const voxToastTimerRef = useRef<number | null>(null);
+  const prevPlayerBottledRef = useRef<boolean>(initialState.playerBottled);
+  const prevEnemyBottledRef = useRef<boolean>(initialState.enemyBottled);
   const prevActiveTeamRef = useRef<'player' | 'enemy'>(initialState.activeTeam);
+  const prevBannerKeyRef = useRef<string>(`${initialState.phase}:${initialState.round}:${initialState.activeTeam}`);
   const aiLastActorIdRef = useRef<string | null>(null);
+  const aiTurnRecordKeyRef = useRef<string>('');
+
+  const triggerVoxBark = useCallback(
+    (
+      fighter: { name: string; houseId: HouseId; team: 'player' | 'enemy' },
+      trigger: VoiceBarkTrigger,
+      force = false
+    ) => {
+      if (!voxBarksOnRef.current) return;
+      const now = Date.now();
+      const cooldownMs = trigger === 'activate' ? 4200 : 850;
+      if (!force && now - lastBarkTimeRef.current < cooldownMs) return;
+      lastBarkTimeRef.current = now;
+
+      const line = pickVoiceBark(fighter.houseId, trigger, lastBarkLineRef.current);
+      lastBarkLineRef.current = line;
+
+      const mood: 'normal' | 'alert' | 'triumph' | 'danger' =
+        trigger === 'ooa' || trigger === 'crit' || trigger === 'blast'
+          ? 'triumph'
+          : trigger === 'bottle' || trigger === 'jam'
+          ? 'danger'
+          : trigger === 'overwatch'
+          ? 'alert'
+          : 'normal';
+
+      soundFX.playVoxBark(fighter.houseId, line, mood);
+      const id = now;
+      setActiveVoxBark({
+        id,
+        fighterName: fighter.name,
+        houseId: fighter.houseId,
+        team: fighter.team,
+        line,
+        trigger,
+      });
+
+      if (voxToastTimerRef.current !== null) {
+        window.clearTimeout(voxToastTimerRef.current);
+      }
+      voxToastTimerRef.current = window.setTimeout(() => {
+        setActiveVoxBark((curr) => (curr && curr.id === id ? null : curr));
+      }, 3000);
+    },
+    []
+  );
+
+  // Sync audio layer toggles to localStorage & UnderhiveAudio engine
+  useEffect(() => {
+    soundFX.setAmbientEnabled(ambientOn);
+    try {
+      window.localStorage.setItem(AMBIENT_AUDIO_KEY, ambientOn ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [ambientOn]);
+
+  useEffect(() => {
+    voxBarksOnRef.current = voxBarksOn;
+    soundFX.setVoxEnabled(voxBarksOn);
+    if (!voxBarksOn) setActiveVoxBark(null);
+    try {
+      window.localStorage.setItem(VOX_BARKS_KEY, voxBarksOn ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [voxBarksOn]);
+
+  useEffect(() => {
+    soundFX.setSpokenVoxEnabled(spokenVoxOn);
+    try {
+      window.localStorage.setItem(SPOKEN_VOX_KEY, spokenVoxOn ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [spokenVoxOn]);
+
+  // Dynamic battle ambient drone atmosphere (normal, Pitch Black, Ash Storm)
+  useEffect(() => {
+    soundFX.setBattleAtmosphere(
+      state.status === 'active',
+      Boolean(state.pitchBlack),
+      (state.ashStormRounds || 0) > 0
+    );
+  }, [state.status, state.pitchBlack, state.ashStormRounds]);
+
+  useEffect(() => {
+    return () => {
+      soundFX.setBattleAtmosphere(false, false, false);
+      if (voxToastTimerRef.current !== null) {
+        window.clearTimeout(voxToastTimerRef.current);
+      }
+    };
+  }, []);
+  const replaySnapRef = useRef<ReturnType<NecromundaEngine['getCameraSnapshot']> | null>(null);
+  const lastPlayedReplayKeyRef = useRef<string>('');
   stateRef.current = state;
+  cinematicCamRef.current = cinematicCam;
+
+  // Auto-save active battle progress to localStorage so closing/refreshing/exiting can resume seamlessly
+  useEffect(() => {
+    if (state.status === 'active') {
+      saveActiveSkirmish(state, isCampaignBattle);
+    } else {
+      clearActiveSkirmish();
+    }
+  }, [state, isCampaignBattle]);
   pendingMoveTileRef.current = pendingMoveTile;
 
   const isHotSeat = state.playMode === 'hotseat';
@@ -412,10 +610,16 @@ export function SkirmishView({
     return getGlobalEnemyThreatTiles(state, friendlyTeam);
   }, [isDeployPhase, showGlobalThreat, state, isHotSeat]);
 
-  const chargeTargets = useMemo(() => {
-    if (!isPlayerControl || !selectedFighter || state.actionMode !== 'charge') return [];
+  const availableChargeTargets = useMemo(() => {
+    if (!isPlayerControl || !selectedFighter || selectedFighter.condition !== 'standing') return [];
+    if (selectedFighter.actionsRemaining < 2) return [];
     return getChargeTargets(state, selectedFighter);
   }, [isPlayerControl, selectedFighter, state]);
+
+  const chargeTargets = useMemo(() => {
+    if (state.actionMode !== 'charge') return [];
+    return availableChargeTargets;
+  }, [state.actionMode, availableChargeTargets]);
 
   const fightTargets = useMemo(() => {
     if (!isPlayerControl || !selectedFighter) return [];
@@ -520,19 +724,59 @@ export function SkirmishView({
     );
   }, [isPlayerControl, selectedFighter, state]);
 
-  const validShootTargets = useMemo(() => {
-    if (!isPlayerControl || !selectedFighter || !selectedWeapon || state.actionMode !== 'shoot') {
-      return [];
+  // Current tactical footing (Cover, Elevation, Enemy LOS exposure) for selected fighter
+  const selectedPositionTactics = useMemo(() => {
+    if (isDeployPhase || !selectedFighter || selectedFighter.condition === 'out_of_action') return null;
+    if (selectedFighter.team !== state.activeTeam) return null;
+    return evaluateDestinationTactics(state, selectedFighter, selectedFighter.x, selectedFighter.z);
+  }, [isDeployPhase, selectedFighter, state]);
+
+  // Live shootable target counts per weapon (so players see LOS counts BEFORE entering shoot mode)
+  const weaponShootTargetsMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { enemy: SkirmishFighter; evalShot: ReturnType<typeof evaluateShot> }[]
+    >();
+    if (!isPlayerControl || !selectedFighter || selectedFighter.condition !== 'standing' || fighterEngaged) {
+      return map;
     }
-    if (selectedFighter.condition !== 'standing') return [];
-    return state.fighters
-      .filter((f) => f.team !== selectedFighter.team && f.condition !== 'out_of_action')
-      .map((enemy) => ({
-        enemy,
-        evalShot: evaluateShot(state, selectedFighter, enemy, selectedWeapon),
-      }))
-      .filter((item) => item.evalShot.canShoot);
-  }, [isPlayerControl, selectedFighter, selectedWeapon, state]);
+    const enemies = state.fighters.filter(
+      (f) => f.team !== selectedFighter.team && f.condition !== 'out_of_action'
+    );
+    for (const w of selectedFighter.weapons) {
+      if (
+        w.category === 'Melee' ||
+        w.traits.includes('Smoke') ||
+        selectedFighter.outOfAmmoIds.includes(w.id)
+      ) {
+        map.set(w.id, []);
+        continue;
+      }
+      const list = enemies
+        .map((enemy) => ({
+          enemy,
+          evalShot: evaluateShot(state, selectedFighter, enemy, w),
+        }))
+        .filter((item) => item.evalShot.canShoot)
+        .sort((a, b) => {
+          const aScore = a.evalShot.isTemplate ? 100 : a.evalShot.hitChancePct;
+          const bScore = b.evalShot.isTemplate ? 100 : b.evalShot.hitChancePct;
+          return bScore - aScore;
+        });
+      map.set(w.id, list);
+    }
+    return map;
+  }, [isPlayerControl, selectedFighter, fighterEngaged, state]);
+
+  const currentWeaponShootTargets = useMemo(() => {
+    if (!selectedWeapon) return [];
+    return weaponShootTargetsMap.get(selectedWeapon.id) || [];
+  }, [selectedWeapon, weaponShootTargetsMap]);
+
+  const validShootTargets = useMemo(() => {
+    if (state.actionMode !== 'shoot') return [];
+    return currentWeaponShootTargets;
+  }, [state.actionMode, currentWeaponShootTargets]);
 
   const pendingShotPreview = useMemo(() => {
     if (!pendingTargetId || !selectedFighter || !selectedWeapon) return null;
@@ -707,6 +951,14 @@ export function SkirmishView({
 
     // Otherwise select tapped fighter (friendly or inspect enemy threat)
     soundFX.playClick();
+    if (
+      s.phase === 'battle' &&
+      tapped.team === s.activeTeam &&
+      !tapped.activated &&
+      tapped.id !== s.selectedFighterId
+    ) {
+      triggerVoxBark(tapped, 'activate');
+    }
     setPendingTargetId(null);
     setPendingMoveTile(null);
     setState((currState) => ({
@@ -715,7 +967,7 @@ export function SkirmishView({
       actionMode: 'select',
       pendingCardId: null,
     }));
-  }, []);
+  }, [triggerVoxBark]);
 
   const commitMoveTo = useCallback((x: number, z: number) => {
     const s = stateRef.current;
@@ -737,8 +989,29 @@ export function SkirmishView({
     setPendingTargetId(null);
     setPendingMoveTile(null);
     setHoverTile(null);
-    setMoveUndoState(s);
-    setState((currState) => executeMove(currState, current.id, match.x, match.z));
+
+    const nextState = executeMove(s, current.id, match.x, match.z);
+    const movedAfter = nextState.fighters.find((f) => f.id === current.id);
+    // Only permit Undo if the move was pure (no leap roll, no Overwatch fire, no catwalk collapse, no extraction/escape, and AP remains)
+    const isPureUndoableMove =
+      !match.isLeap &&
+      nextState.status === 'active' &&
+      nextState.activeTeam === s.activeTeam &&
+      nextState.round === s.round &&
+      Boolean(movedAfter) &&
+      !movedAfter!.activated &&
+      movedAfter!.actionsRemaining > 0 &&
+      movedAfter!.condition === current.condition &&
+      movedAfter!.currentWounds === current.currentWounds &&
+      (nextState.collapsedTiles?.length ?? 0) === (s.collapsedTiles?.length ?? 0) &&
+      nextState.lootExtracted.player === s.lootExtracted.player &&
+      nextState.lootExtracted.enemy === s.lootExtracted.enemy &&
+      nextState.escapedFighters.player === s.escapedFighters.player &&
+      nextState.escapedFighters.enemy === s.escapedFighters.enemy &&
+      nextState.logs.length === s.logs.length + 1;
+
+    setMoveUndoState(isPureUndoableMove ? { prevState: s, fighterId: current.id } : null);
+    setState(nextState);
   }, []);
 
   const handleTapTile = useCallback(
@@ -850,6 +1123,7 @@ export function SkirmishView({
       onInspectFighter: handleInspectFighter,
       onInspectTile: handleInspectTile,
     });
+    engine.setCinematicCam(cinematicCamRef.current);
     engineRef.current = engine;
 
     return () => {
@@ -876,6 +1150,15 @@ export function SkirmishView({
   useEffect(() => {
     engineRef.current?.setAnimSpeed(aiSpeed);
   }, [aiSpeed]);
+
+  useEffect(() => {
+    engineRef.current?.setCinematicCam(cinematicCam);
+    try {
+      window.localStorage.setItem(CINEMATIC_CAM_KEY, cinematicCam ? '1' : '0');
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [cinematicCam]);
 
   // --- SYNC FIGHTERS, WORLD PROPS, HIGHLIGHTS, ENEMY THREAT & 3D LOS/BLAST PREVIEW ---
   useEffect(() => {
@@ -1060,20 +1343,120 @@ export function SkirmishView({
     movePreviewTactics,
   ]);
 
-  // --- TRIGGER VFX & AUDIO ON COMBAT EVENTS ---
+  // --- TRIGGER VFX, AUDIO & VOX BARKS ON COMBAT EVENTS ---
   const lastVfxIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (state.lastVfx && state.lastVfx.id !== lastVfxIdRef.current) {
-      lastVfxIdRef.current = state.lastVfx.id;
-      engineRef.current?.spawnVfx(state.lastVfx);
-      if (state.lastVfx.type === 'ooa') soundFX.playHit(true);
-    }
-  }, [state.lastVfx]);
+      const ev = state.lastVfx;
+      lastVfxIdRef.current = ev.id;
+      engineRef.current?.spawnVfx(ev);
+      const attacker = ev.attackerId
+        ? stateRef.current.fighters.find((f) => f.id === ev.attackerId)
+        : undefined;
 
-  // Victory chime
+      if (ev.type === 'ooa') {
+        soundFX.playHit(true);
+        if (attacker) triggerVoxBark(attacker, 'ooa', true);
+      } else if (ev.isMiss || ev.type === 'miss') {
+        soundFX.playRicochet();
+        if (ev.isJammed && attacker) {
+          triggerVoxBark(attacker, 'jam', true);
+        }
+      } else if (ev.type === 'explosion' || ev.isBlast) {
+        soundFX.playHit(false);
+        if (attacker) triggerVoxBark(attacker, 'blast');
+      } else if (ev.isCrit) {
+        soundFX.playHit(false);
+        if (attacker) triggerVoxBark(attacker, 'crit');
+      } else if (ev.isJammed && attacker) {
+        triggerVoxBark(attacker, 'jam', true);
+      }
+    }
+  }, [state.lastVfx, triggerVoxBark]);
+
+  // Bottle-Out klaxon alarm & vox panic callout
   useEffect(() => {
-    if (state.status !== 'active') soundFX.playVictory();
+    if (state.playerBottled && !prevPlayerBottledRef.current) {
+      prevPlayerBottledRef.current = true;
+      soundFX.playBottleAlarm();
+      const speaker =
+        stateRef.current.fighters.find(
+          (f) => f.team === 'player' && f.condition !== 'out_of_action' && f.role === 'Leader'
+        ) ||
+        stateRef.current.fighters.find(
+          (f) => f.team === 'player' && f.condition !== 'out_of_action'
+        ) ||
+        stateRef.current.fighters.find((f) => f.team === 'player');
+      if (speaker) triggerVoxBark(speaker, 'bottle', true);
+    }
+    if (state.enemyBottled && !prevEnemyBottledRef.current) {
+      prevEnemyBottledRef.current = true;
+      soundFX.playBottleAlarm();
+      const speaker =
+        stateRef.current.fighters.find(
+          (f) => f.team === 'enemy' && f.condition !== 'out_of_action' && f.role === 'Leader'
+        ) ||
+        stateRef.current.fighters.find(
+          (f) => f.team === 'enemy' && f.condition !== 'out_of_action'
+        ) ||
+        stateRef.current.fighters.find((f) => f.team === 'enemy');
+      if (speaker) triggerVoxBark(speaker, 'bottle', true);
+    }
+  }, [state.playerBottled, state.enemyBottled, triggerVoxBark]);
+
+  // Victory / Defeat fanfare
+  useEffect(() => {
+    if (state.status === 'victory') {
+      soundFX.playVictory();
+    } else if (state.status === 'defeat') {
+      soundFX.playDefeat();
+    }
   }, [state.status]);
+
+  // Non-blocking Round & Turn Callout Banner + Turn Horn
+  useEffect(() => {
+    if (state.status !== 'active' || state.phase !== 'battle' || handoffPending) return;
+    const key = `${state.phase}:${state.round}:${state.activeTeam}`;
+    if (key === prevBannerKeyRef.current) return;
+    prevBannerKeyRef.current = key;
+
+    const isPlayer = state.activeTeam === 'player';
+    const gangName = isPlayer ? state.playerGangName : state.enemyGangName;
+    const houseId = isPlayer ? state.playerHouseId : state.enemyHouseId;
+    const eyebrow = `Round ${state.round} of ${state.maxRounds}`;
+    const title = isHotSeat
+      ? `${isPlayer ? 'Player 1' : 'Player 2'} · ${gangName}`
+      : isPlayer
+      ? `Your Turn · ${gangName}`
+      : `Rival Turn · ${gangName}`;
+
+    soundFX.playTurnHorn(isPlayer);
+    const bannerId = Date.now();
+    setTurnBanner({
+      id: bannerId,
+      eyebrow,
+      title,
+      houseId,
+      tone: isPlayer ? 'player' : 'enemy',
+    });
+
+    const timer = window.setTimeout(() => {
+      setTurnBanner((curr) => (curr && curr.id === bannerId ? null : curr));
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [
+    state.status,
+    state.phase,
+    state.round,
+    state.maxRounds,
+    state.activeTeam,
+    state.playerGangName,
+    state.enemyGangName,
+    state.playerHouseId,
+    state.enemyHouseId,
+    isHotSeat,
+    handoffPending,
+  ]);
 
   // --- WATCHABLE ACTION-AWARE RIVAL AI TURN DIRECTOR (SOLO MODE) ---
   useEffect(() => {
@@ -1129,6 +1512,7 @@ export function SkirmishView({
 
       if (nextActor && aiLastActorIdRef.current !== nextActor.id) {
         aiLastActorIdRef.current = nextActor.id;
+        triggerVoxBark(nextActor, 'activate');
         setActiveAiSpotlight({
           name: nextActor.name,
           role: nextActor.role,
@@ -1186,10 +1570,13 @@ export function SkirmishView({
           engineRef.current?.setCameraTrackFighter(movedEnemy.id);
         }
       } else if (newVfx) {
-        engineRef.current?.focusActionSpan(
-          { x: newVfx.from.x, z: newVfx.from.z, elevation: newVfx.from.y },
-          { x: newVfx.to.x, z: newVfx.to.z, elevation: newVfx.to.y }
-        );
+        // When Cinematic Action Cam is enabled, spawnVfx automatically frames the shot/blast
+        if (!cinematicCamRef.current) {
+          engineRef.current?.focusActionSpan(
+            { x: newVfx.from.x, z: newVfx.from.z, elevation: newVfx.from.y },
+            { x: newVfx.to.x, z: newVfx.to.z, elevation: newVfx.to.y }
+          );
+        }
       } else if (nextActor) {
         engineRef.current?.focusOnWorldTile(nextActor.x, nextActor.z, nextActor.elevation);
       }
@@ -1204,13 +1591,61 @@ export function SkirmishView({
         soundFX.playClick();
       }
 
-      const headline = next.logs[0]?.headline || 'Acting…';
+      const newestLog = next.logs[0];
+      const hasFreshLog = Boolean(newestLog && newestLog.id !== curr.logs[0]?.id);
+      const headline = newestLog?.headline || 'Acting…';
       if (nextActor) {
         setActiveAiSpotlight({
           name: nextActor.name,
           role: nextActor.role,
           actionLabel: headline,
         });
+      }
+
+      // Record key AI turn moments so the player can replay the rival turn anytime
+      const turnKey = `${curr.round}:${curr.logs.length === 0 ? 'start' : curr.activeTeam}`;
+      const isNewTurnBatch = aiTurnRecordKeyRef.current !== `${curr.round}:enemy`;
+      const actorForRecord = movedEnemy || nextActor;
+      if (actorForRecord && (newVfx || movedEnemy || (hasFreshLog && !/ends activation/i.test(headline)))) {
+        const prevActor = curr.fighters.find((pf) => pf.id === actorForRecord.id) || actorForRecord;
+        const momentKind: AiReplayMoment['kind'] = isChargeMove
+          ? 'charge'
+          : newVfx
+          ? newVfx.type === 'explosion' || newVfx.isBlast
+            ? 'explosion'
+            : newVfx.type === 'melee'
+            ? 'melee'
+            : 'shoot'
+          : movedEnemy
+          ? 'move'
+          : 'action';
+        const recordedMoment: AiReplayMoment = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          round: curr.round,
+          actorId: actorForRecord.id,
+          actorName: actorForRecord.name,
+          actorHouseId: actorForRecord.houseId,
+          headline,
+          detail: hasFreshLog ? newestLog?.detail : undefined,
+          rolls: hasFreshLog ? newestLog?.rolls : undefined,
+          kind: momentKind,
+          from: newVfx
+            ? { x: newVfx.from.x, z: newVfx.from.z, elevation: newVfx.from.y }
+            : { x: prevActor.x, z: prevActor.z, elevation: prevActor.elevation },
+          to: newVfx
+            ? { x: newVfx.to.x, z: newVfx.to.z, elevation: newVfx.to.y }
+            : { x: actorForRecord.x, z: actorForRecord.z, elevation: actorForRecord.elevation },
+          vfx: newVfx || undefined,
+        };
+        if (isNewTurnBatch) {
+          aiTurnRecordKeyRef.current = `${curr.round}:enemy`;
+          setLastAiTurnReplay([recordedMoment]);
+        } else {
+          setLastAiTurnReplay((prev) => [...prev.slice(-13), recordedMoment]);
+        }
+      } else if (isNewTurnBatch && turnKey) {
+        aiTurnRecordKeyRef.current = `${curr.round}:enemy`;
+        setLastAiTurnReplay([]);
       }
 
       setState(next);
@@ -1257,12 +1692,133 @@ export function SkirmishView({
     };
   }, [isHotSeat, state.status, state.phase, state.activeTeam, aiSpeed]);
 
-  // --- ACTION HANDLERS ---
-  const setMode = (mode: SkirmishState['actionMode']) => {
+  // --- TACTICAL REPLAY PLAYBACK CONTROLLER ---
+  const stopAiReplay = useCallback((restoreCamera = true) => {
+    setReplayActive(false);
+    setReplayPaused(false);
+    lastPlayedReplayKeyRef.current = '';
+    if (restoreCamera && replaySnapRef.current) {
+      const snap = replaySnapRef.current;
+      engineRef.current?.restoreCameraSnapshot(snap.pos, snap.target);
+    }
+    replaySnapRef.current = null;
+  }, []);
+
+  const startAiReplay = useCallback(() => {
+    if (lastAiTurnReplay.length === 0) return;
     soundFX.playClick();
+    setShowLog(false);
+    setShowLightingPanel(false);
+    setInspectMode(false);
     setPendingTargetId(null);
     setPendingMoveTile(null);
-    setState((s) => ({ ...s, actionMode: s.actionMode === mode ? 'select' : mode }));
+    if (!replaySnapRef.current && engineRef.current) {
+      replaySnapRef.current = engineRef.current.getCameraSnapshot();
+    }
+    lastPlayedReplayKeyRef.current = '';
+    setReplayIndex(0);
+    setReplayPaused(false);
+    setReplayActive(true);
+  }, [lastAiTurnReplay.length]);
+
+  const stepAiReplay = useCallback(
+    (delta: -1 | 1) => {
+      if (lastAiTurnReplay.length === 0) return;
+      soundFX.playClick();
+      lastPlayedReplayKeyRef.current = '';
+      setReplayIndex((idx) => {
+        const next = idx + delta;
+        if (next < 0) return 0;
+        if (next >= lastAiTurnReplay.length) return lastAiTurnReplay.length - 1;
+        return next;
+      });
+    },
+    [lastAiTurnReplay.length]
+  );
+
+  // Stop replay automatically if rival turn resumes or battle concludes
+  useEffect(() => {
+    if (replayActive && (state.status !== 'active' || state.activeTeam !== 'player')) {
+      stopAiReplay(false);
+    }
+  }, [replayActive, state.status, state.activeTeam, stopAiReplay]);
+
+  // Drive camera choreography, 3D VFX replay & timed progression for each recorded AI moment
+  useEffect(() => {
+    if (!replayActive) return;
+    const moment = lastAiTurnReplay[replayIndex];
+    if (!moment) {
+      stopAiReplay(true);
+      return;
+    }
+
+    const playKey = `${moment.id}:${replayIndex}`;
+    if (lastPlayedReplayKeyRef.current !== playKey) {
+      lastPlayedReplayKeyRef.current = playKey;
+      const engine = engineRef.current;
+      if (engine) {
+        if (moment.vfx) {
+          engine.spawnVfx(moment.vfx, { replay: true });
+          soundFX.playWeapon(
+            moment.vfx.weaponVisual || (moment.vfx.type === 'melee' ? 'heavyaxe' : 'bolter')
+          );
+          if (moment.vfx.type === 'ooa') {
+            soundFX.playHit(true);
+          } else if (moment.vfx.isMiss || moment.vfx.type === 'miss') {
+            soundFX.playRicochet();
+          } else if (moment.vfx.type === 'explosion' || moment.vfx.isCrit) {
+            soundFX.playHit(false);
+          }
+        } else if (moment.kind === 'move' || moment.kind === 'charge') {
+          engine.focusActionSpan(moment.from, moment.to);
+          engine.spawnReplayMoveArc(
+            moment.from,
+            moment.to,
+            moment.kind === 'charge' ? 0xf97316 : 0xf87171,
+            moment.kind === 'charge' ? 'CHARGE' : 'MOVED'
+          );
+          soundFX.playMove();
+        } else {
+          engine.focusOnWorldTile(moment.to.x, moment.to.z, moment.to.elevation);
+          engine.spawnReplayMoveArc(moment.from, moment.to, 0xfbbf24);
+          soundFX.playClick();
+        }
+      }
+    }
+
+    if (replayPaused) return;
+
+    const holdMs = moment.vfx
+      ? moment.vfx.type === 'ooa' || moment.vfx.isBlast || moment.vfx.type === 'explosion'
+        ? 2500
+        : 2050
+      : 1650;
+
+    const timer = window.setTimeout(() => {
+      if (replayIndex + 1 < lastAiTurnReplay.length) {
+        setReplayIndex((i) => i + 1);
+      } else {
+        stopAiReplay(true);
+      }
+    }, holdMs);
+
+    return () => window.clearTimeout(timer);
+  }, [replayActive, replayIndex, replayPaused, lastAiTurnReplay, stopAiReplay]);
+
+  // --- ACTION HANDLERS ---
+  const setMode = (mode: SkirmishState['actionMode']) => {
+    if (replayActive) stopAiReplay(false);
+    soundFX.playClick();
+    setPendingMoveTile(null);
+    const nextMode = stateRef.current.actionMode === mode ? 'select' : mode;
+    if (nextMode === 'shoot' && currentWeaponShootTargets.length > 0) {
+      // Auto-select the highest-hit-chance target so LOS laser + odds appear immediately
+      const bestTarget = currentWeaponShootTargets[0].enemy;
+      setPendingTargetId(bestTarget.id);
+    } else {
+      setPendingTargetId(null);
+    }
+    setState((s) => ({ ...s, actionMode: nextMode }));
   };
 
   const handleConfirmFire = (targetId: string) => {
@@ -1309,14 +1865,14 @@ export function SkirmishView({
 
   const handleStandUp = () => {
     if (!selectedFighter) return;
-    soundFX.playClick();
+    soundFX.playStandUp();
     setMoveUndoState(null);
     setState((s) => executeStandUp(s, selectedFighter.id));
   };
 
   const handleReload = () => {
     if (!selectedFighter) return;
-    soundFX.playClick();
+    soundFX.playReload();
     soundFX.playDiceClatter();
     setMoveUndoState(null);
     setState((s) => executeReload(s, selectedFighter.id));
@@ -1346,7 +1902,8 @@ export function SkirmishView({
 
   const handleOverwatch = () => {
     if (!selectedFighter) return;
-    soundFX.playClick();
+    soundFX.playOverwatch();
+    triggerVoxBark(selectedFighter, 'overwatch');
     setPendingTargetId(null);
     setMoveUndoState(null);
     setState((s) => executeOverwatch(s, selectedFighter.id));
@@ -1370,7 +1927,7 @@ export function SkirmishView({
 
   const handleToggleDoor = (dx: number, dz: number) => {
     if (!selectedFighter) return;
-    soundFX.playClick();
+    soundFX.playDoorHydraulic();
     setPendingTargetId(null);
     setMoveUndoState(null);
     setState((s) => executeToggleDoor(s, selectedFighter.id, dx, dz));
@@ -1509,15 +2066,22 @@ export function SkirmishView({
     }
   };
 
+  const canUndoMove = Boolean(
+    moveUndoState &&
+      isPlayerControl &&
+      selectedFighter &&
+      selectedFighter.id === moveUndoState.fighterId
+  );
+
   const handleUndoMove = () => {
-    if (!moveUndoState) return;
+    if (!moveUndoState || !selectedFighter || selectedFighter.id !== moveUndoState.fighterId) {
+      return;
+    }
     soundFX.playClick();
     setPendingTargetId(null);
     setPendingMoveTile(null);
-    if (selectedFighter) {
-      engineRef.current?.clearFighterPath(selectedFighter.id);
-    }
-    setState(moveUndoState);
+    engineRef.current?.clearFighterPath(moveUndoState.fighterId);
+    setState(moveUndoState.prevState);
     setMoveUndoState(null);
   };
 
@@ -1526,12 +2090,16 @@ export function SkirmishView({
     soundFX.playClick();
     setPendingTargetId(null);
     setPendingMoveTile(null);
+    setMoveUndoState(null);
     const currIdx = readyActiveTeamFighters.findIndex((f) => f.id === state.selectedFighterId);
     const nextIdx =
       currIdx === -1
         ? 0
         : (currIdx + delta + readyActiveTeamFighters.length) % readyActiveTeamFighters.length;
     const nextF = readyActiveTeamFighters[nextIdx];
+    if (state.phase === 'battle') {
+      triggerVoxBark(nextF, 'activate');
+    }
     setState((s) => ({ ...s, selectedFighterId: nextF.id, actionMode: 'select' }));
     engineRef.current?.focusOnWorldTile(nextF.x, nextF.z, nextF.elevation);
   };
@@ -1551,7 +2119,7 @@ export function SkirmishView({
   const toggleSound = () => {
     const next = !soundOn;
     setSoundOn(next);
-    soundFX.enabled = next;
+    soundFX.setEnabled(next);
   };
 
   const togglePlates = () => {
@@ -1571,6 +2139,197 @@ export function SkirmishView({
     (f) => f.team === state.activeTeam && !f.activated && f.condition !== 'out_of_action'
   );
 
+  // Desktop Keyboard Shortcuts (ergonomic tactical flow, zero interference with inputs)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'z'
+      ) {
+        if (!showRules && !handoffPending && state.status === 'active' && canUndoMove) {
+          e.preventDefault();
+          handleUndoMove();
+        }
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'Escape') {
+        if (replayActive) {
+          stopAiReplay(true);
+          return;
+        }
+        if (showRules) {
+          setShowRules(false);
+          return;
+        }
+        if (showLog) {
+          setShowLog(false);
+          return;
+        }
+        if (showLightingPanel) {
+          setShowLightingPanel(false);
+          return;
+        }
+        if (inspectMode) {
+          setInspectMode(false);
+          return;
+        }
+        if (pendingMoveTile || pendingTargetId) {
+          soundFX.playClick();
+          setPendingMoveTile(null);
+          setPendingTargetId(null);
+          return;
+        }
+        if (state.actionMode !== 'select') {
+          soundFX.playClick();
+          setState((s) => ({ ...s, actionMode: 'select', pendingCardId: null, pendingWyrdPower: null }));
+        }
+        return;
+      }
+
+      if (showRules || handoffPending || state.status !== 'active') return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'c') {
+        soundFX.playClick();
+        setCinematicCam((v) => !v);
+        return;
+      }
+      if (key === 'p' && !isHotSeat && !isDeployPhase && isPlayerControl && lastAiTurnReplay.length > 0) {
+        if (replayActive) {
+          stopAiReplay(true);
+        } else {
+          startAiReplay();
+        }
+        return;
+      }
+      if (key === 'q') {
+        engineRef.current?.rotateCameraStep(-1);
+        return;
+      }
+      if (key === 'e') {
+        engineRef.current?.rotateCameraStep(1);
+        return;
+      }
+      if (key === 'h') {
+        setDockCollapsed((c) => !c);
+        return;
+      }
+      if (key === 't' && !isDeployPhase) {
+        soundFX.playClick();
+        setShowGlobalThreat((v) => !v);
+        return;
+      }
+      if (key === 'f' && selectedFighter) {
+        engineRef.current?.setCameraPreset('focus', {
+          x: selectedFighter.x,
+          z: selectedFighter.z,
+          elevation: selectedFighter.elevation,
+        });
+        return;
+      }
+      if (key === 'v' && selectedFighter) {
+        engineRef.current?.setCameraPreset(
+          'ots',
+          {
+            x: selectedFighter.x,
+            z: selectedFighter.z,
+            elevation: selectedFighter.elevation,
+            facing: selectedFighter.facing,
+          },
+          pendingShotPreview
+            ? {
+                x: pendingShotPreview.enemy.x,
+                z: pendingShotPreview.enemy.z,
+                elevation: pendingShotPreview.enemy.elevation,
+              }
+            : undefined
+        );
+        return;
+      }
+      if (e.key === 'Tab' && isHumanTurn && readyActiveTeamFighters.length > 0) {
+        e.preventDefault();
+        handleCycleReadyFighter(e.shiftKey ? -1 : 1);
+        return;
+      }
+
+      if (!isPlayerControl || !selectedFighter) return;
+
+      if ((e.key === ' ' || e.key === 'Enter') && pendingMoveTile) {
+        e.preventDefault();
+        commitMoveTo(pendingMoveTile.x, pendingMoveTile.z);
+        return;
+      }
+      if ((e.key === ' ' || e.key === 'Enter') && pendingShotPreview?.evalShot.canShoot) {
+        e.preventDefault();
+        handleConfirmFire(pendingShotPreview.enemy.id);
+        return;
+      }
+      if (
+        key === '1' &&
+        selectedFighter.actionsRemaining >= 1 &&
+        !fighterEngaged &&
+        (selectedFighter.condition === 'standing' || selectedFighter.condition === 'seriously_injured')
+      ) {
+        setMode('move');
+      } else if (
+        key === '2' &&
+        selectedFighter.condition === 'standing' &&
+        selectedWeapon &&
+        selectedWeapon.category !== 'Melee' &&
+        !fighterEngaged &&
+        selectedFighter.actionsRemaining >= getShootApCost(selectedFighter, selectedWeapon)
+      ) {
+        setMode('shoot');
+      } else if (key === '3' && selectedFighter.condition === 'standing') {
+        if (fighterEngaged && selectedFighter.actionsRemaining >= 1) {
+          setMode('fight');
+        } else if (!fighterEngaged && selectedFighter.actionsRemaining >= 2) {
+          setMode('charge');
+        }
+      } else if (
+        key === '4' &&
+        selectedFighter.condition === 'standing' &&
+        !fighterEngaged &&
+        !selectedFighter.aimed &&
+        selectedFighter.actionsRemaining >= 1
+      ) {
+        handleAim();
+      } else if (key === 'z' && canUndoMove) {
+        e.preventDefault();
+        handleUndoMove();
+      } else if (key === 'o' && canOverwatchNow) {
+        handleOverwatch();
+      } else if (
+        key === 'r' &&
+        selectedFighter.condition === 'standing' &&
+        selectedWeapon &&
+        selectedFighter.outOfAmmoIds.includes(selectedWeapon.id) &&
+        selectedFighter.actionsRemaining >= 1
+      ) {
+        handleReload();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   const activeTeamHouseId =
     state.activeTeam === 'player' ? state.playerHouseId : state.enemyHouseId;
   const activeTeamGangName =
@@ -1589,51 +2348,95 @@ export function SkirmishView({
 
       {/* Compact Single-Row Top HUD Strip (No backdrop-blur over WebGL) */}
       <header className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-2 px-3 py-2 bg-[#0e1114]/94 border-b border-[#252f3b] pt-safe">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           {onOpenMenu && <AppNavMenuButton onOpen={onOpenMenu} compact />}
           <HouseCrest houseId={activeTeamHouseId} size={28} className="shrink-0" />
           <div className="min-w-0">
-            <div className="font-display text-sm font-bold text-white truncate">
-              {isHotSeat
-                ? `${activePlayerLabel}: ${activeTeamGangName}`
-                : `${state.territoryName} · ${BOOK_MISSIONS[state.arena.missionId]?.name || 'Skirmish'}`}
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-display text-sm font-bold text-white truncate">
+                {isHotSeat
+                  ? `${activePlayerLabel}: ${activeTeamGangName}`
+                  : `${state.territoryName} · ${BOOK_MISSIONS[state.arena.missionId]?.name || 'Skirmish'}`}
+              </span>
+              {state.generatorTarget && (
+                <span className="hidden md:inline text-[11px] font-mono-tabular font-semibold text-[#fb923c] whitespace-nowrap shrink-0">
+                  Core {state.generatorTarget.wounds}/{state.generatorTarget.maxWounds}W
+                </span>
+              )}
+              {state.arena.missionId === 'looters' && (
+                <span className="hidden md:inline text-[11px] font-mono-tabular font-semibold text-[#38bdf8] whitespace-nowrap shrink-0">
+                  Loot {state.lootExtracted.player}/2 – {state.lootExtracted.enemy}/2
+                </span>
+              )}
+              {state.arena.missionId === 'ambush' && (
+                <span className="hidden md:inline text-[11px] font-mono-tabular font-semibold text-[#4ade80] whitespace-nowrap shrink-0">
+                  Escaped {state.escapedFighters.player}/2
+                </span>
+              )}
             </div>
-            <div className="text-[11px] font-mono-tabular text-[#94a3b8] truncate">
-              {isDeployPhase ? 'Deploy' : `Rd ${state.round}/${state.maxRounds}`} ·{' '}
-              {state.arena.boardStyle === 'zone_mortalis' ? 'Zone Mortalis' : 'Sector Mechanicus'}
-              {state.pitchBlack ? ' · Pitch Black (6")' : ''}
-              {(state.ashStormRounds || 0) > 0 ? ` · Ash Storm (${state.ashStormRounds}rd)` : ''}
-              {activeTeamHouseId === 'cawdor' && state.cawdorFaithDice
-                ? ` · Faith ${state.cawdorFaithDice[state.activeTeam]}`
-                : ''}{' '}
-              · {HOUSES[state.playerHouseId].shortName} {playerAliveCount} vs {enemyAliveCount} {HOUSES[state.enemyHouseId].shortName}
-              {state.generatorTarget ? ` · Core ${state.generatorTarget.wounds}/${state.generatorTarget.maxWounds}W` : ''}
-              {state.arena.missionId === 'looters' ? ` · Loot ${state.lootExtracted.player}/2 - ${state.lootExtracted.enemy}/2` : ''}
-              {state.arena.missionId === 'ambush' ? ` · Esc ${state.escapedFighters.player}/2` : ''}
-              {state.groupActivationChain ? ` · Chain +${state.groupActivationChain.remaining}` : ''}
+            <div className="flex items-center gap-1.5 text-[11px] font-mono-tabular text-[#94a3b8] truncate">
+              <span className="text-[#e89b2d] font-semibold">
+                {isDeployPhase ? 'Deploy' : `Rd ${state.round}/${state.maxRounds}`}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#38bdf8] font-semibold">
+                {HOUSES[state.playerHouseId].shortName} {playerAliveCount}
+              </span>
+              <span className="text-[#64748b]">vs</span>
+              <span className="text-[#f87171] font-semibold">
+                {enemyAliveCount} {HOUSES[state.enemyHouseId].shortName}
+              </span>
+              {!isDeployPhase && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={state.activeTeam === 'player' ? 'text-[#cbd5e1]' : 'text-[#fca5a5]'}>
+                    {readyActiveTeamFighters.length} ready
+                  </span>
+                </>
+              )}
+              {state.pitchBlack && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <LongPressRule
+                    reminder={getStatusReminder('pitch_black')}
+                    className="text-[#a5b4fc] underline decoration-dotted cursor-help"
+                  >
+                    Pitch Black 6&quot;
+                  </LongPressRule>
+                </>
+              )}
+              {(state.ashStormRounds || 0) > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <LongPressRule
+                    reminder={getStatusReminder('ash_storm')}
+                    className="text-[#fcd34d] underline decoration-dotted cursor-help"
+                  >
+                    Ash Storm ({state.ashStormRounds}rd)
+                  </LongPressRule>
+                </>
+              )}
+              {activeTeamHouseId === 'cawdor' && state.cawdorFaithDice && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#fbbf24]">
+                    Faith {state.cawdorFaithDice[state.activeTeam]}
+                  </span>
+                </>
+              )}
+              {state.groupActivationChain && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#c084fc] font-semibold">
+                    Chain +{state.groupActivationChain.remaining}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {(state.ashStormRounds || 0) > 0 && (
-            <LongPressRule
-              reminder={getStatusReminder('ash_storm')}
-              className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#3a230b] border border-[#d97706] text-[10px] font-semibold text-[#fde68a] whitespace-nowrap cursor-help"
-            >
-              <Wind className="w-3 h-3" />
-              <span>Ash Storm ({state.ashStormRounds}rd)</span>
-            </LongPressRule>
-          )}
-          {state.pitchBlack && (
-            <LongPressRule
-              reminder={getStatusReminder('pitch_black')}
-              className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#1e1b4b] border border-[#6366f1] text-[10px] font-semibold text-[#c7d2fe] whitespace-nowrap cursor-help"
-            >
-              <Moon className="w-3 h-3" />
-              <span>Pitch Black</span>
-            </LongPressRule>
-          )}
           {isHumanTurn &&
             state.round >= 2 &&
             !(state.activeTeam === 'player' ? state.playerBottled : state.enemyBottled) && (
@@ -1643,9 +2446,28 @@ export function SkirmishView({
                 className="min-h-[40px] px-2.5 flex items-center gap-1 rounded-lg bg-[#241618] hover:bg-[#3a1f22] border border-[#7f1d1d] text-xs font-semibold text-[#fca5a5] transition-colors whitespace-nowrap"
               >
                 <Flag className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Bottle Out</span>
+                <span className="hidden lg:inline">Bottle Out</span>
               </button>
             )}
+          {!isHotSeat && !isDeployPhase && isPlayerControl && lastAiTurnReplay.length > 0 && (
+            <button
+              onClick={() => (replayActive ? stopAiReplay(true) : startAiReplay())}
+              aria-label={replayActive ? 'Stop AI turn replay' : 'Replay last rival turn'}
+              title={
+                replayActive
+                  ? 'Stop Replay (Esc / P)'
+                  : `Replay Last Rival Turn (${lastAiTurnReplay.length} moments) (P)`
+              }
+              className={`min-h-[40px] min-w-[40px] sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                replayActive
+                  ? 'bg-[#e89b2d] text-[#0e1114]'
+                  : 'text-[#cbd5e1] hover:text-white hover:bg-[#1e2630]'
+              }`}
+            >
+              <Clapperboard className="w-4 h-4" />
+              <span className="hidden md:inline">Replay</span>
+            </button>
+          )}
           {!isDeployPhase && (
             <button
               onClick={() => {
@@ -1655,8 +2477,8 @@ export function SkirmishView({
               aria-label="Toggle enemy threat and overwatch zones"
               title={
                 showGlobalThreat
-                  ? 'Hide Enemy Threat & Overwatch Zones'
-                  : 'Show All Enemy Threat & Overwatch Zones'
+                  ? 'Hide Enemy Threat & Overwatch Zones (T)'
+                  : 'Show All Enemy Threat & Overwatch Zones (T)'
               }
               className={`min-h-[40px] min-w-[40px] sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                 showGlobalThreat
@@ -1666,23 +2488,6 @@ export function SkirmishView({
             >
               <ShieldAlert className="w-4 h-4" />
               <span className="hidden md:inline">Threat</span>
-            </button>
-          )}
-          {!isHotSeat && !isDeployPhase && (
-            <button
-              onClick={() => {
-                soundFX.playClick();
-                setAiSpeed((s) => (s === 1 ? 2 : 1));
-              }}
-              aria-label="Toggle enemy AI turn speed"
-              title={aiSpeed === 2 ? 'AI Speed: Fast (2x)' : 'AI Speed: Normal (1x)'}
-              className={`min-h-[40px] px-2 flex items-center justify-center rounded-lg text-[11px] font-mono-tabular font-bold transition-colors whitespace-nowrap ${
-                aiSpeed === 2
-                  ? 'bg-[#38bdf8] text-[#0b1320]'
-                  : 'text-[#cbd5e1] hover:text-white hover:bg-[#1e2630]'
-              }`}
-            >
-              {aiSpeed}x
             </button>
           )}
           <button
@@ -1714,33 +2519,16 @@ export function SkirmishView({
                 return next;
               });
             }}
-            aria-label="Map lighting"
-            title="Adjust battlefield lighting scale"
-            className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg transition-colors ${
+            aria-label="Display and view settings"
+            title="Display, lighting, plates, AI speed, and hotkeys"
+            className={`min-h-[40px] min-w-[40px] sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
               showLightingPanel
                 ? 'bg-[#e89b2d] text-[#0e1114]'
                 : 'text-[#cbd5e1] hover:text-white hover:bg-[#1e2630]'
             }`}
           >
-            <Sun className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => setShowRules(true)}
-            aria-label="Rules reference"
-            className="min-h-[40px] px-2.5 flex items-center gap-1 rounded-lg text-xs font-medium text-[#cbd5e1] hover:text-white hover:bg-[#1e2630] transition-colors whitespace-nowrap"
-          >
-            <BookOpen className="w-4 h-4 text-[#e89b2d]" />
-            <span className="hidden sm:inline">Rules</span>
-          </button>
-          <button
-            onClick={togglePlates}
-            aria-label="Toggle overhead plates"
-            title={showPlates ? 'Hide fighter plates' : 'Show fighter plates'}
-            className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg transition-colors ${
-              showPlates ? 'text-[#e89b2d] hover:bg-[#1e2630]' : 'text-[#64748b] hover:bg-[#1e2630]'
-            }`}
-          >
-            <Tag className="w-4 h-4" />
+            <SlidersHorizontal className="w-4 h-4" />
+            <span className="hidden md:inline">View</span>
           </button>
           <button
             onClick={() =>
@@ -1751,16 +2539,27 @@ export function SkirmishView({
               })
             }
             aria-label="Combat log"
-            className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg transition-colors ${
-              showLog ? 'bg-[#e89b2d] text-[#0e1114]' : 'text-[#cbd5e1] hover:bg-[#1e2630]'
+            title="Combat log"
+            className={`min-h-[40px] min-w-[40px] sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              showLog ? 'bg-[#e89b2d] text-[#0e1114]' : 'text-[#cbd5e1] hover:text-white hover:bg-[#1e2630]'
             }`}
           >
             <ScrollText className="w-4 h-4" />
+            <span className="hidden lg:inline">Log</span>
+          </button>
+          <button
+            onClick={() => setShowRules(true)}
+            aria-label="Rules reference"
+            className="min-h-[40px] px-2.5 flex items-center gap-1 rounded-lg text-xs font-medium text-[#cbd5e1] hover:text-white hover:bg-[#1e2630] transition-colors whitespace-nowrap"
+          >
+            <BookOpen className="w-4 h-4 text-[#e89b2d]" />
+            <span className="hidden sm:inline">Rules</span>
           </button>
           <button
             onClick={toggleSound}
             aria-label="Toggle sound"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#cbd5e1] hover:bg-[#1e2630] transition-colors"
+            title={soundOn ? 'Mute sound' : 'Unmute sound'}
+            className="hidden sm:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#cbd5e1] hover:bg-[#1e2630] transition-colors"
           >
             {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
@@ -1774,6 +2573,99 @@ export function SkirmishView({
           </button>
         </div>
       </header>
+
+      {/* Brief Non-Blocking Round & Turn Callout Banner */}
+      {turnBanner && !handoffPending && (
+        <div
+          key={turnBanner.id}
+          className="animate-turn-banner pointer-events-none fixed top-[106px] left-1/2 z-30 max-w-[90vw]"
+        >
+          <div
+            className={`px-4 py-2 rounded-xl bg-[#0e1319]/96 border flex items-center gap-3 shadow-2xl ${
+              turnBanner.tone === 'player'
+                ? 'border-[#e89b2d]'
+                : 'border-[#ef4444]'
+            }`}
+          >
+            <HouseCrest houseId={turnBanner.houseId} size={30} className="shrink-0" />
+            <div className="min-w-0">
+              <div
+                className={`text-[10px] font-mono-tabular font-bold uppercase tracking-[0.14em] ${
+                  turnBanner.tone === 'player' ? 'text-[#e89b2d]' : 'text-[#f87171]'
+                }`}
+              >
+                {turnBanner.eyebrow}
+              </div>
+              <div className="font-display text-sm sm:text-base font-bold text-white truncate">
+                {turnBanner.title}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compact Non-Blocking Vox-Caster Fighter Callout */}
+      {activeVoxBark && !handoffPending && !replayActive && (
+        <div
+          key={activeVoxBark.id}
+          className="pointer-events-none fixed top-[62px] left-3 z-20 max-w-[min(320px,82vw)]"
+        >
+          <div
+            className={`px-3 py-2 rounded-xl bg-[#0e1319]/95 border flex items-center gap-2.5 shadow-xl ${
+              activeVoxBark.trigger === 'ooa' ||
+              activeVoxBark.trigger === 'crit' ||
+              activeVoxBark.trigger === 'blast'
+                ? 'border-[#e89b2d]/75'
+                : activeVoxBark.trigger === 'bottle' || activeVoxBark.trigger === 'jam'
+                ? 'border-[#ef4444]/75'
+                : activeVoxBark.trigger === 'overwatch'
+                ? 'border-[#38bdf8]/65'
+                : activeVoxBark.team === 'enemy'
+                ? 'border-[#ef4444]/45'
+                : 'border-[#2a3440]'
+            }`}
+          >
+            <HouseCrest houseId={activeVoxBark.houseId} size={26} className="shrink-0" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular uppercase tracking-[0.12em]">
+                <Radio
+                  className={`w-3 h-3 shrink-0 ${
+                    activeVoxBark.team === 'player' ? 'text-[#e89b2d]' : 'text-[#f87171]'
+                  }`}
+                />
+                <span
+                  className={`font-bold truncate ${
+                    activeVoxBark.team === 'player' ? 'text-[#e89b2d]' : 'text-[#f87171]'
+                  }`}
+                >
+                  {activeVoxBark.fighterName}
+                </span>
+                <span className="text-[#64748b]" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-[#94a3b8] shrink-0">
+                  {activeVoxBark.trigger === 'ooa'
+                    ? 'Takedown'
+                    : activeVoxBark.trigger === 'crit'
+                    ? 'Critical'
+                    : activeVoxBark.trigger === 'jam'
+                    ? 'Weapon Jam'
+                    : activeVoxBark.trigger === 'overwatch'
+                    ? 'Overwatch'
+                    : activeVoxBark.trigger === 'bottle'
+                    ? 'Bottle Check'
+                    : activeVoxBark.trigger === 'blast'
+                    ? 'Ordnance'
+                    : 'Vox'}
+                </span>
+              </div>
+              <div className="text-xs font-medium text-[#f1f5f9] leading-snug">
+                &ldquo;{activeVoxBark.line}&rdquo;
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Compact Non-Intrusive Inspect Mode Banner */}
       {inspectMode && !handoffPending && (
@@ -1796,72 +2688,368 @@ export function SkirmishView({
         </div>
       )}
 
-      {/* Compact Dynamic Map Lighting Scale Popover (Solid surface, no backdrop-blur) */}
+      {/* Unified Display, Lighting & Controls Popover (Solid surface, no backdrop-blur) */}
       {showLightingPanel && (
-        <div className="absolute top-[58px] right-3 z-30 w-[min(300px,92vw)] rounded-xl bg-[#12171d]/96 border border-[#2a3440] p-3.5 space-y-3">
+        <div className="absolute top-[58px] right-3 z-30 w-[min(320px,92vw)] rounded-xl bg-[#12171d]/96 border border-[#2a3440] p-4 space-y-3.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
-              <Sun className="w-4 h-4 text-[#e89b2d]" />
-              <span className="font-display text-xs font-bold text-white">Map Lighting</span>
+              <SlidersHorizontal className="w-4 h-4 text-[#e89b2d]" />
+              <span className="font-display text-xs font-bold text-white">Display &amp; Controls</span>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-mono-tabular text-[#e89b2d] font-semibold">
+            <button
+              onClick={() => setShowLightingPanel(false)}
+              className="text-xs text-[#94a3b8] hover:text-white px-2 py-0.5"
+            >
+              Close
+            </button>
+          </div>
+
+          {/* Battlefield Lighting Scale */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="flex items-center gap-1.5 text-[#cbd5e1] font-medium">
+                <Sun className="w-3.5 h-3.5 text-[#e89b2d]" />
+                Map Lighting
+              </span>
+              <span className="font-mono-tabular text-[#e89b2d] font-semibold">
                 {Math.round(lightingScale * 100)}%
               </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(lightingScale * 100)}
+              onChange={(e) => setLightingScale(Number(e.target.value) / 100)}
+              aria-label="Map lighting intensity"
+              className="w-full h-7 accent-[#e89b2d] cursor-pointer"
+            />
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { label: 'Dark', value: 0 },
+                { label: 'Standard', value: 0.6 },
+                { label: 'Bright', value: 1 },
+              ].map((preset) => {
+                const active = Math.abs(lightingScale - preset.value) < 0.06;
+                return (
+                  <button
+                    key={preset.label}
+                    onClick={() => {
+                      soundFX.playClick();
+                      setLightingScale(preset.value);
+                    }}
+                    className={`min-h-[36px] rounded-lg text-xs font-semibold border transition-colors ${
+                      active
+                        ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                        : 'bg-[#1a222c] hover:bg-[#24303e] border-[#2c3846] text-[#cbd5e1]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Quick Display Toggles */}
+          <div className="pt-2.5 border-t border-[#232c36] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                <Tag className="w-3.5 h-3.5 text-[#94a3b8]" />
+                Fighter Nameplates
+              </span>
               <button
-                onClick={() => setShowLightingPanel(false)}
-                className="text-xs text-[#94a3b8] hover:text-white px-1.5 py-0.5"
+                onClick={togglePlates}
+                className={`min-h-[32px] px-3 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  showPlates
+                    ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                    : 'bg-[#1a222c] border-[#2c3846] text-[#94a3b8]'
+                }`}
               >
-                Close
+                {showPlates ? 'Shown' : 'Hidden'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                <Video className="w-3.5 h-3.5 text-[#94a3b8]" />
+                Cinematic Action Cam
+              </span>
+              <button
+                onClick={() => {
+                  soundFX.playClick();
+                  setCinematicCam((v) => !v);
+                }}
+                className={`min-h-[32px] px-3 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  cinematicCam
+                    ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                    : 'bg-[#1a222c] border-[#2c3846] text-[#94a3b8]'
+                }`}
+              >
+                {cinematicCam ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                <Waves className="w-3.5 h-3.5 text-[#94a3b8]" />
+                Underhive Ambience
+              </span>
+              <button
+                onClick={() => {
+                  soundFX.playClick();
+                  setAmbientOn((v) => !v);
+                }}
+                className={`min-h-[32px] px-3 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  ambientOn
+                    ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                    : 'bg-[#1a222c] border-[#2c3846] text-[#94a3b8]'
+                }`}
+              >
+                {ambientOn ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                <Radio className="w-3.5 h-3.5 text-[#94a3b8]" />
+                Vox Radio Barks
+              </span>
+              <button
+                onClick={() => {
+                  soundFX.playClick();
+                  setVoxBarksOn((v) => !v);
+                }}
+                className={`min-h-[32px] px-3 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  voxBarksOn
+                    ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                    : 'bg-[#1a222c] border-[#2c3846] text-[#94a3b8]'
+                }`}
+              >
+                {voxBarksOn ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            {voxBarksOn && typeof window !== 'undefined' && 'speechSynthesis' in window && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                  <Volume2 className="w-3.5 h-3.5 text-[#94a3b8]" />
+                  Spoken Vox (TTS)
+                </span>
+                <button
+                  onClick={() => {
+                    soundFX.playClick();
+                    setSpokenVoxOn((v) => !v);
+                  }}
+                  className={`min-h-[32px] px-3 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                    spokenVoxOn
+                      ? 'bg-[#38bdf8] border-[#7dd3fc] text-[#0b1320]'
+                      : 'bg-[#1a222c] border-[#2c3846] text-[#94a3b8]'
+                  }`}
+                >
+                  {spokenVoxOn ? 'On' : 'Off'}
+                </button>
+              </div>
+            )}
+
+            {!isHotSeat && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#cbd5e1]">AI Difficulty</span>
+                  <div className="flex items-center gap-1">
+                    {([
+                      { id: 'recruit', label: 'Recruit' },
+                      { id: 'ganger', label: 'Ganger' },
+                      { id: 'veteran', label: 'Veteran' },
+                    ] as { id: AiDifficulty; label: string }[]).map((tier) => {
+                      const active = (state.aiDifficulty || 'ganger') === tier.id;
+                      return (
+                        <button
+                          key={tier.id}
+                          onClick={() => {
+                            soundFX.playClick();
+                            saveAiDifficultyPref(tier.id);
+                            setState((s) => ({ ...s, aiDifficulty: tier.id }));
+                          }}
+                          className={`min-h-[32px] px-2 rounded-md text-[11px] font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                              : 'bg-[#1a222c] border-[#2c3846] text-[#cbd5e1]'
+                          }`}
+                        >
+                          {tier.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#cbd5e1]">Rival Turn Speed</span>
+                  <div className="flex items-center gap-1">
+                    {([1, 2] as const).map((spd) => (
+                      <button
+                        key={spd}
+                        onClick={() => {
+                          soundFX.playClick();
+                          setAiSpeed(spd);
+                        }}
+                        className={`min-h-[32px] px-2.5 rounded-md text-xs font-mono-tabular font-semibold border transition-colors ${
+                          aiSpeed === spd
+                            ? 'bg-[#38bdf8] border-[#7dd3fc] text-[#0b1320]'
+                            : 'bg-[#1a222c] border-[#2c3846] text-[#cbd5e1]'
+                        }`}
+                      >
+                        {spd}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="flex items-center justify-between gap-2 sm:hidden">
+              <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                Audio &amp; Haptics
+              </span>
+              <button
+                onClick={toggleSound}
+                className={`min-h-[32px] px-3 rounded-md text-xs font-semibold border transition-colors ${
+                  soundOn
+                    ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                    : 'bg-[#1a222c] border-[#2c3846] text-[#94a3b8]'
+                }`}
+              >
+                {soundOn ? 'On' : 'Muted'}
               </button>
             </div>
           </div>
 
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={5}
-            value={Math.round(lightingScale * 100)}
-            onChange={(e) => setLightingScale(Number(e.target.value) / 100)}
-            aria-label="Map lighting intensity"
-            className="w-full h-8 accent-[#e89b2d] cursor-pointer"
-          />
-
-          <div className="grid grid-cols-3 gap-1.5">
-            {[
-              { label: 'Dark', value: 0 },
-              { label: 'Standard', value: 0.6 },
-              { label: 'Bright', value: 1 },
-            ].map((preset) => {
-              const active = Math.abs(lightingScale - preset.value) < 0.06;
-              return (
-                <button
-                  key={preset.label}
-                  onClick={() => {
-                    soundFX.playClick();
-                    setLightingScale(preset.value);
-                  }}
-                  className={`min-h-[38px] rounded-lg text-xs font-semibold border transition-colors ${
-                    active
-                      ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
-                      : 'bg-[#1a222c] hover:bg-[#24303e] border-[#2c3846] text-[#cbd5e1]'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
+          {/* Mission Goal Summary */}
+          <div className="pt-2.5 border-t border-[#232c36] space-y-1">
+            <div className="text-[11px] font-semibold text-white">
+              Mission: {BOOK_MISSIONS[state.arena.missionId]?.name || 'Skirmish'}
+            </div>
+            <p className="text-[11px] text-[#cbd5e1] leading-snug">
+              {BOOK_MISSIONS[state.arena.missionId]?.summary ||
+                'Eliminate or bottle out the rival gang.'}
+            </p>
+            {BOOK_MISSIONS[state.arena.missionId]?.tacticalNote && (
+              <p className="text-[11px] text-[#94a3b8] leading-snug">
+                {BOOK_MISSIONS[state.arena.missionId].tacticalNote}
+              </p>
+            )}
           </div>
 
-          <p className="text-[11px] text-[#94a3b8] leading-snug">
-            Full dark preserves silhouette rim lighting. Zooming out automatically lifts haze and fill so overview angles stay clear.
-          </p>
+          {/* Desktop Keyboard Shortcut Guide */}
+          <div className="hidden md:block pt-2.5 border-t border-[#232c36] space-y-1 text-[11px] text-[#94a3b8] font-mono-tabular">
+            <div className="font-sans text-[11px] font-semibold text-[#cbd5e1]">Shortcuts</div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
+              <span>Tab · Next Fighter</span>
+              <span>1–4 · Move/Shoot/Chg/Aim</span>
+              <span>Q/E · Orbit ±45°</span>
+              <span>F/V · Focus / OTS</span>
+              <span>Z · Undo Move</span>
+              <span>R/O · Reload / Overwatch</span>
+              <span>C · Action Cam</span>
+              <span>P · Replay Rival Turn</span>
+              <span className="col-span-2">Space · Confirm · Esc · Clear</span>
+            </div>
+          </div>
         </div>
       )}
 
+      {/* Interactive Tactical Replay Bar (Rival Turn Key Moments) */}
+      {replayActive && lastAiTurnReplay[replayIndex] && !handoffPending && (() => {
+        const moment = lastAiTurnReplay[replayIndex];
+        return (
+          <div className="absolute top-[58px] left-1/2 -translate-x-1/2 z-20 w-[min(580px,94vw)]">
+            <div className="px-3.5 py-2 rounded-xl bg-[#12171d]/96 border border-[#e89b2d] space-y-1.5">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <HouseCrest houseId={moment.actorHouseId} size={26} className="shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-mono-tabular text-[#e89b2d] font-semibold truncate">
+                      Replay {replayIndex + 1}/{lastAiTurnReplay.length} · Round {moment.round} · {moment.actorName}
+                    </div>
+                    <div className="text-xs font-semibold text-white truncate">
+                      {moment.headline}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => stepAiReplay(-1)}
+                    disabled={replayIndex === 0}
+                    aria-label="Previous replay moment"
+                    className="min-h-[34px] min-w-[34px] rounded-lg bg-[#1a222c] hover:bg-[#24303e] disabled:opacity-35 text-[#cbd5e1] flex items-center justify-center"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      soundFX.playClick();
+                      setReplayPaused((p) => !p);
+                    }}
+                    aria-label={replayPaused ? 'Resume replay' : 'Pause replay'}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#1a222c] hover:bg-[#24303e] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    {replayPaused ? <Play className="w-3.5 h-3.5 text-[#e89b2d]" /> : <Pause className="w-3.5 h-3.5 text-[#e89b2d]" />}
+                    <span className="hidden sm:inline">{replayPaused ? 'Play' : 'Pause'}</span>
+                  </button>
+                  <button
+                    onClick={() => stepAiReplay(1)}
+                    disabled={replayIndex >= lastAiTurnReplay.length - 1}
+                    aria-label="Next replay moment"
+                    className="min-h-[34px] min-w-[34px] rounded-lg bg-[#1a222c] hover:bg-[#24303e] disabled:opacity-35 text-[#cbd5e1] flex items-center justify-center"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => stopAiReplay(true)}
+                    aria-label="Close replay"
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Done</span>
+                  </button>
+                </div>
+              </div>
+              {moment.rolls && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {moment.rolls.split(' · ').map((seg, i) => {
+                    const { tone, dieValue } = classifyRollSegment(seg);
+                    const chipStyle =
+                      tone === 'good'
+                        ? 'bg-[#0c1f16] border-[#22c55e]/60 text-[#86efac]'
+                        : tone === 'bad'
+                        ? 'bg-[#261114] border-[#ef4444]/65 text-[#fca5a5]'
+                        : tone === 'save'
+                        ? 'bg-[#0e1d2b] border-[#38bdf8]/60 text-[#7dd3fc]'
+                        : tone === 'warn'
+                        ? 'bg-[#241a0d] border-[#f59e0b]/60 text-[#fde68a]'
+                        : 'bg-[#0c1015] border-[#2b3746] text-[#facc15]';
+                    return (
+                      <span
+                        key={i}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono-tabular whitespace-nowrap ${chipStyle}`}
+                      >
+                        {dieValue !== null && <DieFaceSvg value={dieValue} tone={tone} />}
+                        <span>{seg}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Visual Dice Roll Breakdown & Rival Activation Spotlight Tray */}
-      {(latestLog || activeAiSpotlight) && !showLog && !showLightingPanel && !inspectMode && !handoffPending && (
+      {(latestLog || activeAiSpotlight) && !replayActive && !showLog && !showLightingPanel && !inspectMode && !handoffPending && (
         <div className="absolute top-[58px] left-1/2 -translate-x-1/2 z-10 max-w-[94vw] sm:max-w-xl pointer-events-none">
           <div
             className={`px-3.5 py-1.5 rounded-lg bg-[#12171d]/95 border text-center space-y-1 ${
@@ -1941,90 +3129,190 @@ export function SkirmishView({
         </div>
       )}
 
-      {/* Target Fire Confirmation / Blocked LOS Preview Strip */}
+      {/* Tactical Shot Preview & Confirmation Card (3-step roll pipeline + probability bar + target cycling) */}
       {pendingShotPreview && isPlayerControl && selectedWeapon && (() => {
         const ev = pendingShotPreview.evalShot;
         const splashFighters = ev.splashVictimIds
           .map((id) => state.fighters.find((f) => f.id === id))
           .filter((f): f is SkirmishFighter => Boolean(f));
         const friendlyInSplash = splashFighters.some((f) => f.team === selectedFighter?.team);
+        const pct = ev.isTemplate ? 100 : ev.hitChancePct;
+        const oddsTone =
+          pct >= 65
+            ? { text: 'text-[#4ade80]', bar: 'bg-[#22c55e]', label: ev.isTemplate ? 'Auto-Hit' : 'High Odds' }
+            : pct >= 42
+            ? { text: 'text-[#fbbf24]', bar: 'bg-[#f59e0b]', label: 'Fair Odds' }
+            : { text: 'text-[#f87171]', bar: 'bg-[#ef4444]', label: 'Long Shot' };
+
+        const targetIdx = validShootTargets.findIndex(
+          (v) => v.enemy.id === pendingShotPreview.enemy.id
+        );
+        const cycleTarget = (dir: -1 | 1) => {
+          if (validShootTargets.length <= 1) return;
+          soundFX.playClick();
+          const nextIdx =
+            targetIdx === -1
+              ? 0
+              : (targetIdx + dir + validShootTargets.length) % validShootTargets.length;
+          const nextEnemy = validShootTargets[nextIdx].enemy;
+          setPendingTargetId(nextEnemy.id);
+        };
 
         return (
-          <div className="absolute bottom-[198px] sm:bottom-[184px] left-1/2 -translate-x-1/2 z-20 w-[min(480px,94vw)]">
+          <div className="absolute bottom-[204px] sm:bottom-[190px] left-1/2 -translate-x-1/2 z-20 w-[min(510px,94vw)]">
             <div
-              className={`p-3 rounded-xl bg-[#161d26]/96 border flex items-center justify-between gap-3 ${
+              className={`p-3 rounded-xl bg-[#141a22]/96 border space-y-2 ${
                 ev.canShoot ? 'border-[#e89b2d]' : 'border-[#ef4444]'
               }`}
             >
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white truncate">
-                  Target: {pendingShotPreview.enemy.name} ·{' '}
-                  {ev.canShoot
-                    ? `${ev.rangeBand} (${Math.round(ev.distance * 2)}")`
-                    : `${Math.round(ev.distance * 2)}"`}
-                </div>
-                {ev.canShoot ? (
-                  <>
-                    <div className="text-[11px] font-mono-tabular text-[#cbd5e1] mt-0.5">
-                      {ev.isTemplate ? (
-                        <span className="text-[#f97316]">Template Auto-Hit (Ignores Cover)</span>
-                      ) : (
-                        <>
-                          Hit {ev.neededRoll}+ ({ev.hitChancePct}%)
-                          {ev.rangeMod !== 0 ? ` · Rng ${ev.rangeMod > 0 ? `+${ev.rangeMod}` : ev.rangeMod}` : ''}
-                          {ev.fullCover ? ' · Full Cover -2' : ev.coverPenalty < 0 ? ' · Cover -1' : ''}
-                          {ev.highGroundBonus > 0 ? ' · High +1' : ''}
-                          {ev.aimBonus > 0 ? ` · Aim +${ev.aimBonus}` : ''}
-                          {ev.apCost === 2 ? ' · 2 AP Unwieldy' : ''}
-                        </>
-                      )}
+              {/* Header: Target identity, wounds, range & prev/next target cycle */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-2">
+                  {validShootTargets.length > 1 && (
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => cycleTarget(-1)}
+                        aria-label="Previous target"
+                        className="w-7 h-7 rounded-md bg-[#1d2632] hover:bg-[#283546] text-[#cbd5e1] flex items-center justify-center"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cycleTarget(1)}
+                        aria-label="Next target"
+                        className="w-7 h-7 rounded-md bg-[#1d2632] hover:bg-[#283546] text-[#cbd5e1] flex items-center justify-center"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
                     </div>
-                    <div className="text-[10px] font-mono-tabular text-[#94a3b8] mt-0.5 truncate">
-                      Wound {ev.woundNeed}+ · Target Save{' '}
-                      {ev.saveNeed <= 6 ? `${ev.saveNeed}+` : 'None'}
-                      {selectedWeapon.traits.length > 0
-                        ? ` · ${selectedWeapon.traits.join(', ')}`
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate">
+                      {pendingShotPreview.enemy.name}{' '}
+                      <span className="font-mono-tabular font-normal text-[#f87171]">
+                        ({pendingShotPreview.enemy.currentWounds}/{pendingShotPreview.enemy.stats.w}W)
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono-tabular text-[#94a3b8] truncate">
+                      {ev.canShoot
+                        ? `${ev.rangeBand} · ${Math.round(ev.distance * 2)}"`
+                        : `${Math.round(ev.distance * 2)}"`}
+                      {validShootTargets.length > 1 && targetIdx >= 0
+                        ? ` · Target ${targetIdx + 1}/${validShootTargets.length}`
                         : ''}
                     </div>
-                    {(ev.targetPriorityWarn || ev.shootingIntoMelee) && (
-                      <div className="text-[10px] font-semibold text-[#fbbf24] mt-0.5 truncate">
-                        {ev.targetPriorityWarn
-                          ? `Target Priority (Cool ${selectedFighter?.stats.cl}+ check) `
-                          : ''}
-                        {ev.shootingIntoMelee ? '· Into Melee (-1 Hit & Stray Risk)' : ''}
-                      </div>
-                    )}
-                    {splashFighters.length > 0 && (
-                      <div
-                        className={`text-[10px] font-semibold mt-0.5 truncate ${
-                          friendlyInSplash ? 'text-[#fb923c]' : 'text-[#facc15]'
-                        }`}
-                      >
-                        Splash Area catches: {splashFighters.map((f) => f.name.split(' ')[0]).join(', ')}
-                        {friendlyInSplash ? ' (Friendly Fire!)' : ''}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="text-[11px] font-semibold text-[#fca5a5] mt-0.5">
-                    {ev.reason || 'Cannot shoot target'}
                   </div>
+                </div>
+
+                {ev.canShoot ? (
+                  <button
+                    onClick={() => handleConfirmFire(pendingShotPreview.enemy.id)}
+                    className="min-h-[42px] px-4 rounded-lg bg-[#dc2626] hover:bg-[#ef4444] text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    {ev.apCost === 2 ? 'Fire (2 AP)' : 'Fire Now'}
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setPendingTargetId(null)}
+                    className="min-h-[38px] px-3 rounded-lg bg-[#1e2630] hover:bg-[#2a3440] text-[#cbd5e1] text-xs font-medium whitespace-nowrap shrink-0"
+                  >
+                    Clear
+                  </button>
                 )}
               </div>
+
               {ev.canShoot ? (
-                <button
-                  onClick={() => handleConfirmFire(pendingShotPreview.enemy.id)}
-                  className="min-h-[44px] px-4 rounded-lg bg-[#dc2626] hover:bg-[#ef4444] text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
-                >
-                  {ev.apCost === 2 ? 'Fire (2 AP)' : 'Fire Now'}
-                </button>
+                <>
+                  {/* Hit Probability Meter + 3-Step Roll Pipeline */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-mono-tabular">
+                      <span className={`font-bold ${oddsTone.text}`}>
+                        {ev.isTemplate ? 'AUTO-HIT' : `${ev.hitChancePct}%`} · {oddsTone.label}
+                      </span>
+                      <span className="text-[#cbd5e1]">
+                        Hit{' '}
+                        <strong className="text-white">
+                          {ev.isTemplate ? 'Auto' : `${ev.neededRoll}+`}
+                        </strong>{' '}
+                        <span className="text-[#64748b]">→</span> Wound{' '}
+                        <strong className="text-white">{ev.woundNeed}+</strong>{' '}
+                        <span className="text-[#64748b]">→</span> Save{' '}
+                        <strong className="text-white">
+                          {ev.saveNeed <= 6 ? `${ev.saveNeed}+` : 'None'}
+                        </strong>{' '}
+                        <span className="text-[#64748b]">·</span> D{selectedWeapon.damage}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#1e2632] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${oddsTone.bar}`}
+                        style={{ width: `${Math.max(8, Math.min(100, pct))}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Clean Color-Coded Modifiers & Traits Line */}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular text-[#94a3b8]">
+                    {ev.isTemplate ? (
+                      <span className="text-[#fb923c]">Template ignores cover</span>
+                    ) : (
+                      <>
+                        {ev.rangeMod !== 0 && (
+                          <span className={ev.rangeMod > 0 ? 'text-[#4ade80]' : 'text-[#fca5a5]'}>
+                            Range {ev.rangeMod > 0 ? `+${ev.rangeMod}` : ev.rangeMod}
+                          </span>
+                        )}
+                        {ev.highGroundBonus > 0 && (
+                          <span className="text-[#4ade80]">High Ground +1</span>
+                        )}
+                        {ev.aimBonus > 0 && (
+                          <span className="text-[#4ade80]">Aim +{ev.aimBonus}</span>
+                        )}
+                        {ev.fullCover ? (
+                          <span className="text-[#f87171]">Full Cover -2</span>
+                        ) : ev.coverPenalty < 0 ? (
+                          <span className="text-[#fbbf24]">Partial Cover -1</span>
+                        ) : (
+                          <span className="text-[#cbd5e1]">No Cover</span>
+                        )}
+                        {ev.apCost === 2 && <span className="text-[#fbbf24]">2 AP Unwieldy</span>}
+                      </>
+                    )}
+                    {selectedWeapon.traits.length > 0 && (
+                      <span className="text-[#7c8c9e]">· {selectedWeapon.traits.join(', ')}</span>
+                    )}
+                  </div>
+
+                  {(ev.targetPriorityWarn || ev.shootingIntoMelee || splashFighters.length > 0) && (
+                    <div className="text-[11px] font-semibold space-y-0.5">
+                      {(ev.targetPriorityWarn || ev.shootingIntoMelee) && (
+                        <div className="text-[#fbbf24] truncate">
+                          {ev.targetPriorityWarn
+                            ? `Target Priority (Cool ${selectedFighter?.stats.cl}+ check)`
+                            : ''}
+                          {ev.targetPriorityWarn && ev.shootingIntoMelee ? ' · ' : ''}
+                          {ev.shootingIntoMelee ? 'Into Melee (-1 Hit & Stray Risk)' : ''}
+                        </div>
+                      )}
+                      {splashFighters.length > 0 && (
+                        <div
+                          className={`truncate ${
+                            friendlyInSplash ? 'text-[#fb923c]' : 'text-[#facc15]'
+                          }`}
+                        >
+                          Splash hits: {splashFighters.map((f) => f.name.split(' ')[0]).join(', ')}
+                          {friendlyInSplash ? ' (Friendly Fire Risk!)' : ''}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               ) : (
-                <button
-                  onClick={() => setPendingTargetId(null)}
-                  className="min-h-[40px] px-3 rounded-lg bg-[#1e2630] hover:bg-[#2a3440] text-[#cbd5e1] text-xs font-medium whitespace-nowrap shrink-0"
-                >
-                  Clear
-                </button>
+                <div className="text-xs font-semibold text-[#fca5a5]">
+                  {ev.reason || 'Line of sight blocked or out of range'}
+                </div>
               )}
             </div>
           </div>
@@ -2035,11 +3323,11 @@ export function SkirmishView({
       {movePreviewTactics && !pendingShotPreview && isPlayerControl && (
         <div
           className={`absolute bottom-[206px] sm:bottom-[192px] left-1/2 -translate-x-1/2 z-20 ${
-            pendingMoveTile ? 'w-[min(500px,94vw)]' : 'pointer-events-none max-w-[94vw]'
+            pendingMoveTile ? 'w-[min(510px,94vw)]' : 'pointer-events-none max-w-[94vw]'
           }`}
         >
           <div
-            className={`px-3 py-2 rounded-xl bg-[#12171d]/96 border flex items-center justify-between gap-2.5 ${
+            className={`px-3.5 py-2.5 rounded-xl bg-[#12171d]/96 border flex items-center justify-between gap-3 ${
               movePreviewTactics.rating === 'safe'
                 ? 'border-[#22c55e]'
                 : movePreviewTactics.rating === 'caution'
@@ -2047,19 +3335,37 @@ export function SkirmishView({
                 : 'border-[#ef4444]'
             }`}
           >
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono-tabular">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular">
+                <span
+                  className={`font-bold ${
+                    movePreviewTactics.overwatchThreats > 0 || movePreviewTactics.rating === 'danger'
+                      ? 'text-[#f87171]'
+                      : movePreviewTactics.rating === 'safe'
+                      ? 'text-[#4ade80]'
+                      : 'text-[#fbbf24]'
+                  }`}
+                >
+                  {movePreviewTactics.overwatchThreats > 0
+                    ? `OVERWATCH TRAP (${movePreviewTactics.overwatchThreats})`
+                    : movePreviewTactics.rating === 'safe'
+                    ? 'SAFE POSITION'
+                    : movePreviewTactics.rating === 'caution'
+                    ? 'CAUTION'
+                    : 'HEAVY EXPOSURE'}
+                </span>
                 {activeMoveReachTile && (
                   <>
+                    <span className="text-[#475569]">·</span>
                     <span className="font-bold text-[#38bdf8]">
                       {formatInches(activeMoveReachTile.cost)}
                     </span>
-                    <span className="text-[#475569]">·</span>
                   </>
                 )}
+                <span className="text-[#475569]">·</span>
                 <span className="font-semibold text-white">
                   {movePreviewTactics.coverLabel}
-                  {movePreviewTactics.elevation > 0 ? ` (Lv${movePreviewTactics.elevation})` : ''}
+                  {movePreviewTactics.elevation > 0 ? ` Lv${movePreviewTactics.elevation}` : ''}
                 </span>
                 <span className="text-[#475569]">·</span>
                 <span
@@ -2075,31 +3381,24 @@ export function SkirmishView({
                     ? '0 Enemy LOS'
                     : `${movePreviewTactics.exposedToEnemies} Enemy LOS`}
                 </span>
-                {movePreviewTactics.overwatchThreats > 0 && (
-                  <>
-                    <span className="text-[#475569]">·</span>
-                    <span className="text-[#fb7185] font-bold">
-                      OVERWATCH ({movePreviewTactics.overwatchThreats})
-                    </span>
-                  </>
-                )}
               </div>
-              <div className="text-[10px] font-mono-tabular text-[#cbd5e1] truncate">
+              <div className="text-[11px] font-mono-tabular text-[#cbd5e1] truncate">
                 {movePreviewTactics.shootableTargets.length > 0 ? (
                   <>
-                    Shots from tile: {movePreviewTactics.shootableTargets.length} target
-                    {movePreviewTactics.shootableTargets.length > 1 ? 's' : ''} · Best{' '}
-                    <span className="text-[#38bdf8] font-semibold">
+                    Best shot here:{' '}
+                    <span className="text-[#4ade80] font-semibold">
                       {movePreviewTactics.shootableTargets[0].isTemplate
                         ? 'Auto-Hit'
                         : `${movePreviewTactics.bestHitPct}%`}
                     </span>{' '}
-                    ({movePreviewTactics.shootableTargets[0].name})
+                    vs {movePreviewTactics.shootableTargets[0].name}
+                    {movePreviewTactics.shootableTargets.length > 1
+                      ? ` (+${movePreviewTactics.shootableTargets.length - 1} more)`
+                      : ''}
                   </>
                 ) : (
-                  <span className="text-[#94a3b8]">No ranged shots from this tile</span>
+                  <span className="text-[#94a3b8]">No ranged shots from this spot</span>
                 )}
-                {pendingMoveTile ? ' · Tap tile again or Confirm' : ''}
               </div>
             </div>
 
@@ -2202,19 +3501,56 @@ export function SkirmishView({
                         <span className="text-[11px] text-[#94a3b8] truncate hidden sm:inline">
                           {HOUSES[selectedFighter.houseId].roleTitles[selectedFighter.role]}
                         </span>
-                        <span
-                          className={`text-[11px] font-mono-tabular whitespace-nowrap ${
-                            selectedFighter.team === 'player' ? 'text-[#38bdf8]' : 'text-[#f87171]'
-                          }`}
-                        >
-                          {selectedFighter.team === state.activeTeam
-                            ? `${selectedFighter.actionsRemaining} AP`
-                            : isHotSeat
-                            ? selectedFighter.team === 'player'
-                              ? 'P1'
-                              : 'P2'
-                            : 'Inspecting Rival'}
-                        </span>
+                        {selectedFighter.team === state.activeTeam ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular whitespace-nowrap shrink-0">
+                            <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                              {[0, 1].map((pip) => (
+                                <span
+                                  key={pip}
+                                  className={`w-2 h-2 rounded-[2px] ${
+                                    pip < selectedFighter.actionsRemaining
+                                      ? 'bg-[#e89b2d]'
+                                      : 'bg-[#2a3440]'
+                                  }`}
+                                />
+                              ))}
+                            </span>
+                            <span className="text-[#e89b2d] font-bold">
+                              {selectedFighter.actionsRemaining} AP
+                            </span>
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-[11px] font-mono-tabular whitespace-nowrap ${
+                              selectedFighter.team === 'player' ? 'text-[#38bdf8]' : 'text-[#f87171]'
+                            }`}
+                          >
+                            {isHotSeat
+                              ? selectedFighter.team === 'player'
+                                ? 'P1'
+                                : 'P2'
+                              : 'Inspecting Rival'}
+                          </span>
+                        )}
+                        {selectedPositionTactics && (
+                          <span
+                            className={`hidden md:inline text-[11px] font-mono-tabular whitespace-nowrap ${
+                              selectedPositionTactics.rating === 'safe'
+                                ? 'text-[#4ade80]'
+                                : selectedPositionTactics.rating === 'danger'
+                                ? 'text-[#f87171]'
+                                : 'text-[#fbbf24]'
+                            }`}
+                          >
+                            · {selectedPositionTactics.coverLabel}
+                            {selectedPositionTactics.elevation > 0
+                              ? ` Lv${selectedPositionTactics.elevation}`
+                              : ''}
+                            {selectedPositionTactics.exposedToEnemies > 0
+                              ? ` · ${selectedPositionTactics.exposedToEnemies} LOS`
+                              : ' · Safe'}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-mono-tabular text-[#94a3b8] truncate">
                         W {selectedFighter.currentWounds}/{selectedFighter.stats.w} · M{selectedFighter.stats.m * 2}" · BS{selectedFighter.stats.bs}+ · WS{selectedFighter.stats.ws}+ ·{' '}
@@ -2247,6 +3583,9 @@ export function SkirmishView({
                             ? 'Pinned'
                             : 'Injured'}
                         </LongPressRule>
+                        {selectedFighter.aimed && (
+                          <span className="text-[#38bdf8] font-semibold ml-1.5">· AIMED +1</span>
+                        )}
                         {selectedFighter.onFire && (
                           <LongPressRule
                             reminder={getStatusReminder('blaze')}
@@ -2357,16 +3696,54 @@ export function SkirmishView({
 
               {/* Quick Camera Presets + Move Undo */}
               <div className="flex items-center gap-1 shrink-0">
-                {moveUndoState && isPlayerControl && (
+                {canUndoMove && (
                   <button
                     onClick={handleUndoMove}
-                    title="Undo last move (before attacking)"
-                    className="min-h-[36px] px-2 text-[11px] font-semibold text-[#0e1114] bg-[#38bdf8] hover:bg-[#7dd3fc] rounded-md flex items-center gap-1 whitespace-nowrap"
+                    title="Undo last move before committing (Z)"
+                    className="min-h-[36px] px-2.5 text-[11px] font-semibold text-[#0e1114] bg-[#38bdf8] hover:bg-[#7dd3fc] rounded-md flex items-center gap-1 whitespace-nowrap"
                   >
                     <Undo2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Undo</span>
+                    <span>
+                      Undo<span className="hidden sm:inline"> Move</span>
+                    </span>
                   </button>
                 )}
+                <button
+                  onClick={() => {
+                    soundFX.playClick();
+                    setCinematicCam((v) => !v);
+                  }}
+                  aria-label="Toggle cinematic action camera"
+                  title={
+                    cinematicCam
+                      ? 'Cinematic Action Cam ON — tracks shots, charges & blasts (C)'
+                      : 'Cinematic Action Cam OFF — stays in manual tactical view (C)'
+                  }
+                  className={`min-h-[36px] px-2 text-[11px] font-semibold rounded-md inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    cinematicCam
+                      ? 'bg-[#e89b2d] text-[#0e1114]'
+                      : 'text-[#94a3b8] bg-[#1a222c] hover:bg-[#24303e] hover:text-white'
+                  }`}
+                >
+                  {cinematicCam ? <Video className="w-3.5 h-3.5" /> : <VideoOff className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">Cam</span>
+                </button>
+                <button
+                  onClick={() => engineRef.current?.rotateCameraStep(-1)}
+                  aria-label="Rotate camera left"
+                  title="Rotate camera left (Q)"
+                  className="min-h-[36px] min-w-[32px] hidden md:inline-flex items-center justify-center text-[#cbd5e1] bg-[#1a222c] hover:bg-[#24303e] rounded-md"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => engineRef.current?.rotateCameraStep(1)}
+                  aria-label="Rotate camera right"
+                  title="Rotate camera right (E)"
+                  className="min-h-[36px] min-w-[32px] hidden md:inline-flex items-center justify-center text-[#cbd5e1] bg-[#1a222c] hover:bg-[#24303e] rounded-md"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                </button>
                 <button
                   onClick={() => engineRef.current?.setCameraPreset('iso')}
                   className="min-h-[36px] px-2 text-[11px] font-medium text-[#cbd5e1] bg-[#1a222c] hover:bg-[#24303e] rounded-md whitespace-nowrap"
@@ -2425,6 +3802,13 @@ export function SkirmishView({
             {/* Compact Mobile-First Quick Fighter Squad Strip */}
             {!isDeployPhase && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-0.5 px-0.5">
+                <span className="text-[10px] font-mono-tabular font-semibold text-[#94a3b8] whitespace-nowrap shrink-0 pr-1">
+                  Ready{' '}
+                  <strong className="text-[#e89b2d]">
+                    {readyActiveTeamFighters.length}
+                  </strong>
+                  /{state.activeTeam === 'player' ? playerAliveCount : enemyAliveCount}
+                </span>
                 {state.fighters
                   .filter(
                     (f) =>
@@ -2651,6 +4035,13 @@ export function SkirmishView({
                     {selectedFighter.weapons.map((w) => {
                       const active = w.id === selectedFighter.selectedWeaponId;
                       const jammed = selectedFighter.outOfAmmoIds.includes(w.id);
+                      const targetsForWeapon = weaponShootTargetsMap.get(w.id)?.length || 0;
+                      const rangeLabel =
+                        w.category === 'Melee'
+                          ? 'Melee'
+                          : w.traits.includes('Template')
+                          ? 'Template'
+                          : `${w.longRange * 2}"`;
                       return (
                         <LongPressRule
                           key={w.id}
@@ -2669,8 +4060,20 @@ export function SkirmishView({
                                 : 'bg-[#161c24] border-[#252f3b] text-[#94a3b8] hover:text-white'
                             }`}
                           >
-                            {w.name} {jammed ? '(JAMMED)' : `· S${w.strength} ${w.ap < 0 ? `AP${w.ap}` : ''} D${w.damage}`}
-                            {!jammed && w.traits.length > 0 ? ` · ${w.traits.slice(0, 2).join(', ')}` : ''}
+                            <span>{w.name}</span>
+                            {jammed ? (
+                              <span className="text-[#f87171] font-mono-tabular ml-1">· JAMMED</span>
+                            ) : (
+                              <span className="font-mono-tabular text-[#94a3b8] ml-1">
+                                · {rangeLabel} · S{w.strength}
+                                {w.ap < 0 ? ` AP${w.ap}` : ''} D{w.damage}
+                              </span>
+                            )}
+                            {!jammed && targetsForWeapon > 0 && (
+                              <span className="font-mono-tabular font-bold text-[#4ade80] ml-1">
+                                · {targetsForWeapon} LOS
+                              </span>
+                            )}
                           </button>
                         </LongPressRule>
                       );
@@ -3043,22 +4446,40 @@ export function SkirmishView({
                                   ? 'Engaged in melee — use Fight or Retreat'
                                   : shootAp === 2
                                   ? 'Unwieldy Heavy weapon requires 2 AP (unless wearing Suspensors)'
-                                  : 'Shoot (1 AP)'
+                                  : `Shoot (${shootAp} AP) · ${currentWeaponShootTargets.length} targets in LOS (2)`
                               }
                               className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
                                 state.actionMode === 'shoot'
                                   ? 'bg-[#dc2626] text-white'
+                                  : canShootNow && currentWeaponShootTargets.length > 0
+                                  ? 'bg-[#261b1e] hover:bg-[#3a2328] border border-[#7f1d1d] text-white'
                                   : 'bg-[#1c2530] hover:bg-[#253140] text-white disabled:opacity-40'
                               }`}
                             >
                               <Crosshair className="w-3.5 h-3.5 shrink-0" />
-                              <span>Shoot · {shootAp}</span>
+                              <span className="whitespace-nowrap">
+                                Shoot
+                                {canShootNow && (
+                                  <span
+                                    className={`ml-1 font-mono-tabular ${
+                                      state.actionMode === 'shoot'
+                                        ? 'text-white'
+                                        : currentWeaponShootTargets.length > 0
+                                        ? 'text-[#4ade80]'
+                                        : 'text-[#64748b]'
+                                    }`}
+                                  >
+                                    ({currentWeaponShootTargets.length})
+                                  </span>
+                                )}
+                              </span>
                             </button>
                           )}
 
                           <button
                             onClick={handleAim}
                             disabled={selectedFighter.condition !== 'standing' || selectedFighter.aimed || fighterEngaged}
+                            title="Aim (1 AP): +1 to Hit on next ranged shot this activation (4)"
                             className="min-h-[44px] rounded-lg bg-[#1c2530] hover:bg-[#253140] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
                           >
                             <Eye className="w-3.5 h-3.5 shrink-0" />
@@ -3068,6 +4489,7 @@ export function SkirmishView({
                           {hasFightTargets ? (
                             <button
                               onClick={() => setMode('fight')}
+                              title="Fight engaged enemy in melee (1 AP) (3)"
                               className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
                                 state.actionMode === 'fight'
                                   ? 'bg-[#dc2626] text-white'
@@ -3075,21 +4497,42 @@ export function SkirmishView({
                               }`}
                             >
                               <Swords className="w-3.5 h-3.5 shrink-0" />
-                              <span>Fight · 1</span>
+                              <span>Fight ({fightTargets.length})</span>
                             </button>
                           ) : (
                             <button
                               onClick={() => setMode('charge')}
                               disabled={!canChargeNow}
-                              title={!canChargeNow ? 'Charge is a Double Action requiring 2 AP' : 'Charge (2 AP Double)'}
+                              title={
+                                !canChargeNow
+                                  ? 'Charge is a Double Action requiring 2 AP'
+                                  : `Charge (2 AP Double) · ${availableChargeTargets.length} reachable (3)`
+                              }
                               className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
                                 state.actionMode === 'charge'
                                   ? 'bg-[#e89b2d] text-[#0e1114]'
+                                  : canChargeNow && availableChargeTargets.length > 0
+                                  ? 'bg-[#2a2113] hover:bg-[#3b2d18] border border-[#92400e] text-[#fde68a]'
                                   : 'bg-[#1c2530] hover:bg-[#253140] text-white disabled:opacity-40'
                               }`}
                             >
                               <Swords className="w-3.5 h-3.5 shrink-0" />
-                              <span>Charge · 2</span>
+                              <span className="whitespace-nowrap">
+                                Charge
+                                {canChargeNow && (
+                                  <span
+                                    className={`ml-1 font-mono-tabular ${
+                                      state.actionMode === 'charge'
+                                        ? 'text-[#0e1114]'
+                                        : availableChargeTargets.length > 0
+                                        ? 'text-[#fbbf24]'
+                                        : 'text-[#64748b]'
+                                    }`}
+                                  >
+                                    ({availableChargeTargets.length})
+                                  </span>
+                                )}
+                              </span>
                             </button>
                           )}
                         </>
@@ -3195,43 +4638,269 @@ export function SkirmishView({
 
       {/* Battle Conclusion Overlay */}
       {state.status !== 'active' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-[#12171d] border border-[#2a3440] p-6 text-center space-y-4">
-            <div className="text-xs font-mono-tabular text-[#94a3b8]">
-              {state.territoryName} · Round {state.round}
-            </div>
-            <h2
-              className={`font-display text-3xl font-bold ${
-                isHotSeat
-                  ? 'text-[#e89b2d]'
+        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/82 p-0 sm:p-4">
+          <div className="w-full max-w-xl max-h-[90vh] flex flex-col sm:rounded-2xl rounded-t-2xl bg-[#12171d] border border-[#2a3440] overflow-hidden">
+            {/* Header */}
+            <div className="px-5 pt-5 pb-4 border-b border-[#232c36] text-center space-y-1.5">
+              <div className="text-xs font-mono-tabular text-[#94a3b8]">
+                {state.territoryName} · Round {state.round}
+              </div>
+              <h2
+                className={`font-display text-3xl font-bold leading-tight ${
+                  isHotSeat
+                    ? 'text-[#e89b2d]'
+                    : state.status === 'victory'
+                    ? 'text-[#e89b2d]'
+                    : 'text-[#f87171]'
+                }`}
+              >
+                {isHotSeat
+                  ? `${winnerName} Wins`
                   : state.status === 'victory'
-                  ? 'text-[#e89b2d]'
-                  : 'text-[#f87171]'
-              }`}
-            >
-              {isHotSeat
-                ? `${winnerName} Wins`
-                : state.status === 'victory'
-                ? 'Victory'
-                : 'Defeat'}
-            </h2>
-            <p className="text-sm text-[#cbd5e1]">{state.endReason}</p>
-            <div className="grid grid-cols-2 gap-3 pt-2 text-xs font-mono-tabular">
-              <div className="p-3 rounded-xl bg-[#161c24] border border-[#252f3b]">
-                <div className="text-[#8c9baa] truncate">{state.playerGangName}</div>
-                <div className="text-lg font-bold text-[#38bdf8] mt-0.5">{playerAliveCount} left</div>
-              </div>
-              <div className="p-3 rounded-xl bg-[#161c24] border border-[#252f3b]">
-                <div className="text-[#8c9baa] truncate">{state.enemyGangName}</div>
-                <div className="text-lg font-bold text-[#f87171] mt-0.5">{enemyAliveCount} left</div>
+                  ? 'Victory'
+                  : 'Defeat'}
+              </h2>
+              <p className="text-xs sm:text-sm text-[#cbd5e1]">{state.endReason}</p>
+              <div className="grid grid-cols-2 gap-2.5 pt-2 text-xs font-mono-tabular">
+                <div className="px-3 py-2 rounded-xl bg-[#161c24] border border-[#252f3b] flex items-center justify-between gap-2">
+                  <span className="text-[#8c9baa] truncate">{state.playerGangName}</span>
+                  <span className="font-bold text-[#38bdf8] whitespace-nowrap">
+                    {playerAliveCount} left
+                  </span>
+                </div>
+                <div className="px-3 py-2 rounded-xl bg-[#161c24] border border-[#252f3b] flex items-center justify-between gap-2">
+                  <span className="text-[#8c9baa] truncate">{state.enemyGangName}</span>
+                  <span className="font-bold text-[#f87171] whitespace-nowrap">
+                    {enemyAliveCount} left
+                  </span>
+                </div>
               </div>
             </div>
-            <button
-              onClick={() => onFinishBattle(state)}
-              className="w-full min-h-[48px] rounded-xl bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-sm transition-colors"
-            >
-              {isCampaignBattle ? 'Proceed to Post-Battle Sequence' : 'Return to Menu'}
-            </button>
+
+            {/* Sub-view Switcher */}
+            <div className="px-5 pt-3 flex items-center gap-2 border-b border-[#232c36]">
+              <button
+                onClick={() => setEndViewTab('honours')}
+                className={`px-3 py-2 text-xs font-semibold whitespace-nowrap border-b-2 transition-colors ${
+                  endViewTab === 'honours'
+                    ? 'border-[#e89b2d] text-white'
+                    : 'border-transparent text-[#8c9baa] hover:text-white'
+                }`}
+              >
+                Honours & Takedowns
+              </button>
+              <button
+                onClick={() => setEndViewTab('ledger')}
+                className={`px-3 py-2 text-xs font-semibold whitespace-nowrap border-b-2 transition-colors ${
+                  endViewTab === 'ledger'
+                    ? 'border-[#e89b2d] text-white'
+                    : 'border-transparent text-[#8c9baa] hover:text-white'
+                }`}
+              >
+                Fighter Ledger
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {endViewTab === 'honours' ? (
+                <>
+                  {battleAwards.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#94a3b8]">
+                          Battle Honours
+                        </span>
+                        {isCampaignBattle && (
+                          <span className="text-[11px] font-mono-tabular text-[#7c8c9e]">
+                            Battle MVP +1 Bonus XP
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {battleAwards.map((award) => (
+                          <div
+                            key={`${award.id}-${award.fighterId}`}
+                            className={`p-3 rounded-xl border flex items-center gap-2.5 text-left ${
+                              award.id === 'mvp'
+                                ? 'bg-[#1a1813] border-[#6b4f1d]'
+                                : 'bg-[#161c24] border-[#252f3b]'
+                            }`}
+                          >
+                            <HouseCrest houseId={award.houseId} size={26} className="shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                {award.id === 'mvp' && (
+                                  <Trophy className="w-3.5 h-3.5 text-[#e89b2d] shrink-0" />
+                                )}
+                                {award.id === 'deadeye' && (
+                                  <Crosshair className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+                                )}
+                                {award.id === 'butcher' && (
+                                  <Swords className="w-3.5 h-3.5 text-[#f87171] shrink-0" />
+                                )}
+                                {award.id === 'ironclad' && (
+                                  <Shield className="w-3.5 h-3.5 text-[#93c5fd] shrink-0" />
+                                )}
+                                {award.id === 'demolitionist' && (
+                                  <Flame className="w-3.5 h-3.5 text-[#fb923c] shrink-0" />
+                                )}
+                                {award.id === 'scavenger' && (
+                                  <Package className="w-3.5 h-3.5 text-[#4ade80] shrink-0" />
+                                )}
+                                <span
+                                  className={`text-xs font-bold truncate ${
+                                    award.id === 'mvp' ? 'text-[#e89b2d]' : 'text-[#e2e8f0]'
+                                  }`}
+                                >
+                                  {award.title}
+                                </span>
+                              </div>
+                              <div className="text-sm font-semibold text-white truncate">
+                                {award.fighterName}
+                              </div>
+                              <div className="text-[11px] font-mono-tabular text-[#8c9baa] truncate">
+                                {award.statLine}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Battle Kill Feed */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[#94a3b8]">
+                        Takedown Log
+                      </span>
+                      <span className="text-[11px] font-mono-tabular text-[#7c8c9e]">
+                        {(state.killFeed || []).length} Out of Action
+                      </span>
+                    </div>
+                    {state.killFeed && state.killFeed.length > 0 ? (
+                      <div className="divide-y divide-[#232c36] rounded-xl bg-[#161c24] border border-[#252f3b]">
+                        {state.killFeed.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-left"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-mono-tabular text-[11px] text-[#64748b] shrink-0">
+                                R{ev.round}
+                              </span>
+                              <Skull className="w-3.5 h-3.5 text-[#f87171] shrink-0" />
+                              <div className="truncate">
+                                <span
+                                  className={`font-semibold ${
+                                    ev.killerTeam === 'player'
+                                      ? 'text-[#38bdf8]'
+                                      : ev.killerTeam === 'enemy'
+                                      ? 'text-[#f87171]'
+                                      : 'text-[#fb923c]'
+                                  }`}
+                                >
+                                  {ev.killerName}
+                                </span>
+                                <span className="text-[#7c8c9e]"> downed </span>
+                                <span
+                                  className={`font-semibold ${
+                                    ev.victimTeam === 'player'
+                                      ? 'text-[#7dd3fc]'
+                                      : 'text-[#fca5a5]'
+                                  }`}
+                                >
+                                  {ev.victimName}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="text-[11px] font-mono-tabular text-[#94a3b8] shrink-0">
+                              {ev.weaponName}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="px-4 py-3 rounded-xl bg-[#161c24] border border-[#252f3b] text-xs text-[#8c9baa] text-center">
+                        No fighters were taken Out of Action before the skirmish ended.
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                /* Fighter Performance Ledger */
+                <div className="rounded-xl bg-[#161c24] border border-[#252f3b] overflow-x-auto">
+                  <table className="w-full text-xs font-mono-tabular border-collapse">
+                    <thead>
+                      <tr className="text-[#7c8c9e] border-b border-[#232c36] text-left">
+                        <th className="py-2 px-3 font-medium">Fighter</th>
+                        <th className="py-2 px-2 text-right font-medium">OOA</th>
+                        <th className="py-2 px-2 text-right font-medium">Wds</th>
+                        <th className="py-2 px-2 text-right font-medium">Acc</th>
+                        <th className="py-2 px-3 text-right font-medium">Saves</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#232c36]">
+                      {[...state.fighters]
+                        .sort((a, b) => {
+                          const sa = getFighterStats(a);
+                          const sb = getFighterStats(b);
+                          const scoreA = sa.kills * 10 + sa.woundsDealt * 3 + sa.savesMade;
+                          const scoreB = sb.kills * 10 + sb.woundsDealt * 3 + sb.savesMade;
+                          return scoreB - scoreA;
+                        })
+                        .map((f) => {
+                          const st = getFighterStats(f);
+                          const acc =
+                            st.shotsFired > 0
+                              ? `${Math.round((st.shotsHit / st.shotsFired) * 100)}%`
+                              : '—';
+                          return (
+                            <tr
+                              key={f.id}
+                              className={f.condition === 'out_of_action' ? 'opacity-65' : ''}
+                            >
+                              <td className="py-2 px-3 font-sans">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`font-semibold truncate ${
+                                      f.team === 'player' ? 'text-[#38bdf8]' : 'text-[#f87171]'
+                                    }`}
+                                  >
+                                    {f.name}
+                                  </span>
+                                  {f.condition === 'out_of_action' && (
+                                    <span className="text-[10px] font-mono-tabular text-[#f87171]">
+                                      OOA
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2 text-right font-bold text-[#e89b2d]">
+                                {st.kills}
+                              </td>
+                              <td className="py-2 px-2 text-right text-white">{st.woundsDealt}</td>
+                              <td className="py-2 px-2 text-right text-[#94a3b8]">{acc}</td>
+                              <td className="py-2 px-3 text-right text-[#93c5fd]">{st.savesMade}</td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Footer CTA */}
+            <div className="px-5 py-4 border-t border-[#232c36] bg-[#0e1114] pb-safe">
+              <button
+                onClick={() => onFinishBattle(state)}
+                className="w-full min-h-[48px] rounded-xl bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-sm whitespace-nowrap transition-colors"
+              >
+                {isCampaignBattle ? 'Proceed to Post-Battle Sequence' : 'Return to Menu'}
+              </button>
+            </div>
           </div>
         </div>
       )}

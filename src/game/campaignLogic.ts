@@ -20,7 +20,9 @@ import {
   WEAPON_ATTACHMENTS,
 } from '../data/wargear';
 import { ARMOR_CATALOG, WEAPON_CATALOG } from '../data/weapons';
+import { computeBattleAwards, getFighterStats } from './battleAwards';
 import {
+  BattleAward,
   BionicId,
   CampaignPlayerGang,
   CampaignState,
@@ -339,11 +341,12 @@ function resolveSingleHumanGangPostBattle(params: {
   territoryClaimedByThisGang: boolean;
   territories: Territory[];
   skirmish: SkirmishState;
+  awards: BattleAward[];
   opponentId: string;
   opponentName: string;
   opponentHouseId: HouseId;
 }): { updatedGang: CampaignPlayerGang; summary: PostBattleGangSummary } {
-  const { gang, team, won, territoryClaimedByThisGang, territories, skirmish, opponentId, opponentName, opponentHouseId } = params;
+  const { gang, team, won, territoryClaimedByThisGang, territories, skirmish, awards, opponentId, opponentName, opponentHouseId } = params;
   const ownedIds = territories.filter((t) => t.ownerId === gang.id).map((t) => t.id);
   const hasFreeDoc = ownedIds.includes('rogue_doc') || Boolean(gang.hangersOn?.includes('rogue_doc'));
   const hasSlopper = Boolean(gang.hangersOn?.includes('slopper'));
@@ -422,7 +425,34 @@ function resolveSingleHumanGangPostBattle(params: {
       meatHarvested += battleUnit.killsThisBattle;
     }
 
-    const xpGained = 1 + battleUnit.xpEarnedThisBattle + (won ? 1 : 0);
+    const fAwards = awards.filter(
+      (a) => a.team === team && a.sourceFighterId === fighter.id
+    );
+    const earnedMvp = fAwards.some((a) => a.id === 'mvp');
+    const bStats = getFighterStats(battleUnit);
+    const prevCareer = fighter.careerStats || {
+      battles: 0,
+      woundsDealt: 0,
+      shotsFired: 0,
+      shotsHit: 0,
+      barrelsDetonated: 0,
+      mvpAwards: 0,
+      awardHistory: [],
+    };
+    const nextCareer = {
+      battles: prevCareer.battles + 1,
+      woundsDealt: prevCareer.woundsDealt + bStats.woundsDealt,
+      shotsFired: prevCareer.shotsFired + bStats.shotsFired,
+      shotsHit: prevCareer.shotsHit + bStats.shotsHit,
+      barrelsDetonated: prevCareer.barrelsDetonated + bStats.barrelsDetonated,
+      mvpAwards: prevCareer.mvpAwards + (earnedMvp ? 1 : 0),
+      awardHistory: [
+        ...fAwards.map((a) => a.title),
+        ...prevCareer.awardHistory,
+      ].slice(0, 8),
+    };
+
+    const xpGained = 1 + battleUnit.xpEarnedThisBattle + (won ? 1 : 0) + (earnedMvp ? 1 : 0);
     let injuryRolled: LastingInjury | undefined;
     let nextStats = { ...fighter.stats };
     let nextInRecovery = false;
@@ -439,7 +469,12 @@ function resolveSingleHumanGangPostBattle(params: {
         Math.random() < captureChance
       ) {
         capturedRecord = {
-          fighter: { ...fighter, xp: fighter.xp + xpGained, kills: fighter.kills + battleUnit.killsThisBattle },
+          fighter: {
+            ...fighter,
+            xp: fighter.xp + xpGained,
+            kills: fighter.kills + battleUnit.killsThisBattle,
+            careerStats: nextCareer,
+          },
           capturedById: opponentId,
           capturedByName: opponentName,
           capturedByHouseId: opponentHouseId,
@@ -495,6 +530,7 @@ function resolveSingleHumanGangPostBattle(params: {
       injuries: nextInjuries,
       inRecovery: nextInRecovery,
       chemElixir: undefined, // Single-battle Escher elixirs expire after the skirmish
+      careerStats: nextCareer,
     });
   }
 
@@ -585,6 +621,8 @@ export function resolvePostBattle(
     rivalEvent = `${expandingRival.name} (${HOUSES[expandingRival.houseId].shortName}) claimed ${targetTerr.name}.`;
   }
 
+  const battleAwards = computeBattleAwards(skirmish);
+
   // 3. Resolve Attacker Human Gang
   const attackerRes = resolveSingleHumanGangPostBattle({
     gang: attackerGang,
@@ -593,6 +631,7 @@ export function resolvePostBattle(
     territoryClaimedByThisGang: territoryClaimed && attackerWon,
     territories,
     skirmish,
+    awards: battleAwards,
     opponentId: defenderId || 'rival_0',
     opponentName: skirmish.enemyGangName,
     opponentHouseId: skirmish.enemyHouseId,
@@ -610,6 +649,7 @@ export function resolvePostBattle(
       territoryClaimedByThisGang: territoryClaimed && !attackerWon,
       territories,
       skirmish,
+      awards: battleAwards,
       opponentId: attackerGang.id,
       opponentName: skirmish.playerGangName,
       opponentHouseId: skirmish.playerHouseId,
@@ -698,6 +738,8 @@ export function resolvePostBattle(
       fighterReports: attackerRes.summary.fighterReports,
       attackerSummary: attackerRes.summary,
       defenderSummary,
+      awards: battleAwards,
+      killFeed: skirmish.killFeed || [],
       rivalEvent,
     },
   };

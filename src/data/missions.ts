@@ -1,4 +1,54 @@
-import { BookMission, MissionId } from '../types/game';
+import { BoardSize, BookMission, MissionId } from '../types/game';
+
+export interface BoardSizeSpec {
+  id: BoardSize;
+  label: string;
+  shortLabel: string;
+  tiles: number;
+  inches: number;
+  maxRounds: number;
+  deployCap: number;
+  description: string;
+}
+
+export const BOARD_SIZES: Record<BoardSize, BoardSizeSpec> = {
+  compact: {
+    id: 'compact',
+    label: 'Compact',
+    shortLabel: "2'×2'",
+    tiles: 12,
+    inches: 24,
+    maxRounds: 6,
+    deployCap: 6,
+    description: '24"×24" close-quarters Underhive',
+  },
+  standard: {
+    id: 'standard',
+    label: 'Standard',
+    shortLabel: "3'×3'",
+    tiles: 18,
+    inches: 36,
+    maxRounds: 7,
+    deployCap: 7,
+    description: '36"×36" balanced tactical tabletop',
+  },
+  large: {
+    id: 'large',
+    label: 'Large',
+    shortLabel: "4'×4'",
+    tiles: 24,
+    inches: 48,
+    maxRounds: 8,
+    deployCap: 8,
+    description: '48"×48" full-scale Necromunda board',
+  },
+};
+
+export const BOARD_SIZE_LIST: BoardSizeSpec[] = [
+  BOARD_SIZES.compact,
+  BOARD_SIZES.standard,
+  BOARD_SIZES.large,
+];
 
 export const BOOK_MISSIONS: Record<MissionId, BookMission> = {
   stand_off: {
@@ -6,6 +56,7 @@ export const BOOK_MISSIONS: Record<MissionId, BookMission> = {
     name: 'Stand-Off',
     bookRef: 'Rulebook Scenario 1',
     defaultStyle: 'sector_mechanicus',
+    defaultSize: 'standard',
     deployment: 'opposing',
     objectiveCount: 3,
     summary: 'Two rival gangs clash across a congested industrial sector for turf and reputation.',
@@ -16,6 +67,7 @@ export const BOOK_MISSIONS: Record<MissionId, BookMission> = {
     name: 'Tunnel Skirmish',
     bookRef: 'Underhive Scenario 1',
     defaultStyle: 'zone_mortalis',
+    defaultSize: 'compact',
     deployment: 'opposing',
     objectiveCount: 3,
     summary: 'Claustrophobic firefight through intersecting bulkhead corridors and armored blast doors.',
@@ -26,6 +78,7 @@ export const BOOK_MISSIONS: Record<MissionId, BookMission> = {
     name: 'Looters',
     bookRef: 'Rulebook Scenario 2',
     defaultStyle: 'sector_mechanicus',
+    defaultSize: 'standard',
     deployment: 'breach',
     objectiveCount: 4,
     summary: 'Seize four Archeotech Loot Caskets guarded inside a fortified central compound.',
@@ -36,6 +89,7 @@ export const BOOK_MISSIONS: Record<MissionId, BookMission> = {
     name: 'Ambush',
     bookRef: 'Rulebook Scenario 3',
     defaultStyle: 'sector_mechanicus',
+    defaultSize: 'standard',
     deployment: 'ambush',
     objectiveCount: 2,
     summary: 'A patrol convoy is caught in a killing box flanked by dense walls and catwalk overhangs.',
@@ -46,6 +100,7 @@ export const BOOK_MISSIONS: Record<MissionId, BookMission> = {
     name: 'Sabotage',
     bookRef: 'Rulebook Scenario 4',
     defaultStyle: 'zone_mortalis',
+    defaultSize: 'compact',
     deployment: 'breach',
     objectiveCount: 2,
     summary: 'Infiltrate a heavily walled sump generator bay and secure the promethium core.',
@@ -56,6 +111,7 @@ export const BOOK_MISSIONS: Record<MissionId, BookMission> = {
     name: 'Sneak Attack',
     bookRef: 'Rulebook Scenario 5',
     defaultStyle: 'sector_mechanicus',
+    defaultSize: 'standard',
     deployment: 'opposing',
     objectiveCount: 3,
     summary: 'Advance under cover of high walls, stairs, and gantry shadows to raid enemy supply relays.',
