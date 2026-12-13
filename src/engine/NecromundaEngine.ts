@@ -4,11 +4,21 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ArenaBlueprint, SkirmishFighter, SkirmishState, SkirmishVfxEvent } from '../types/game';
 import {
   animateMiniatureRig,
+  applyMiniatureLodVisuals,
   createFighterMiniature,
+  disposeMiniatureHandle,
   MiniatureHandle,
+  MiniatureMotionInput,
   refreshMiniatureEquipment,
+  triggerMiniatureCombatAction,
   updateMiniatureStatusPlate,
 } from './miniatures';
+import {
+  loadModelDetailPref,
+  ModelDetailPref,
+  ModelDetailTier,
+  resolveStaticDetailTier,
+} from './sculptedGeometry';
 import {
   buildArenaTerrain,
   ELEVATION_STEP,
@@ -501,6 +511,20 @@ export class NecromundaEngine {
   private textures: ProceduralTextureSet;
   private terrain: TerrainBuildResult;
   private miniatures = new Map<string, MiniatureHandle>();
+  private modelDetail: ModelDetailPref = loadModelDetailPref();
+  private lastSyncedFighters: SkirmishFighter[] = [];
+  private lastSyncedFighterMap = new Map<string, SkirmishFighter>();
+  private readonly lodPosScratch = new THREE.Vector3();
+  private readonly motionInputScratch: MiniatureMotionInput = {
+    moveSpeed: 0,
+    turnRate: 0,
+    clothScale: 1,
+    skipLimbs: false,
+    isAimed: false,
+  };
+  private readonly pendingLodSwapIds: [string | null, string | null] = [null, null];
+  private readonly pendingLodSwapTiers: [ModelDetailTier, ModelDetailTier] = ['standard', 'standard'];
+  private readonly pendingLodSwapVisuals: [0 | 1 | 2, 0 | 1 | 2] = [0, 0];
   private fightersGroup = new THREE.Group();
   private vfxGroup = new THREE.Group();
   private previewGroup = new THREE.Group();
@@ -1388,86 +1412,288 @@ export class NecromundaEngine {
     return out;
   }
 
+  private computeVisualLod(camDist: number, isHero: boolean): 0 | 1 | 2 {
+    if (this.modelDetail === 'low') return 2;
+    if (this.modelDetail === 'high') return 0;
+    if (this.modelDetail === 'standard') {
+      return !isHero && camDist > 23.0 ? 1 : 0;
+    }
+    // Auto distance-based LOD
+    if (isHero) return 0;
+    const nearDist = this.isSoftwareGl ? 8.5 : 11.5;
+    const farDist = this.isSoftwareGl ? 19.5 : 24.5;
+    if (camDist < nearDist) return 0;
+    if (camDist < farDist) return 1;
+    return 2;
+  }
+
+  private computeTargetDetailTier(
+    camDist: number,
+    isHero: boolean,
+    currentTier?: ModelDetailTier
+  ): ModelDetailTier {
+    if (this.modelDetail !== 'auto') {
+      return this.modelDetail;
+    }
+    if (isHero) return 'high';
+    const nearDist = this.isSoftwareGl ? 8.5 : 11.5;
+    const farDist = this.isSoftwareGl ? 19.5 : 24.5;
+    const hyst = 2.5;
+
+    if (!currentTier) {
+      if (camDist < nearDist) return 'high';
+      if (camDist < farDist) return 'standard';
+      return 'low';
+    }
+    if (currentTier === 'high') {
+      if (camDist > farDist + hyst) return 'low';
+      if (camDist > nearDist + hyst) return 'standard';
+      return 'high';
+    }
+    if (currentTier === 'standard') {
+      if (camDist < nearDist - hyst) return 'high';
+      if (camDist > farDist + hyst) return 'low';
+      return 'standard';
+    }
+    // currentTier === 'low'
+    if (camDist < nearDist - hyst) return 'high';
+    if (camDist < farDist - hyst) return 'standard';
+    return 'low';
+  }
+
+  private applyFighterSyncVisuals(
+    handle: MiniatureHandle,
+    f: SkirmishFighter,
+    selectedFighterId: string | null
+  ) {
+    // Live swap 3D weapon & offhand equipment when player switches weapons
+    refreshMiniatureEquipment(handle, f);
+
+    this.fighterWorldPos(f.x, f.z, f.elevation, handle.targetPos, f.id);
+    handle.targetFacing = f.facing;
+
+    // Selection ring, Aim reticle, and persistent Blaze flames
+    handle.selectRing.visible = f.id === selectedFighterId;
+    handle.aimRing.visible = Boolean(f.aimed && f.condition === 'standing');
+    handle.fireGroup.visible = Boolean(f.onFire);
+
+    // Status ring color: Ready vs Activated vs Seriously Injured vs On Fire
+    if (f.condition === 'seriously_injured') {
+      handle.statusRingMat.color.setHex(0xdc2626);
+      handle.statusRingMat.opacity = 0.9;
+    } else if (f.onFire) {
+      handle.statusRingMat.color.setHex(0xf97316);
+      handle.statusRingMat.opacity = 0.95;
+    } else if (f.activated) {
+      handle.statusRingMat.color.setHex(0x475569);
+      handle.statusRingMat.opacity = 0.45;
+    } else if (f.team === 'player') {
+      handle.statusRingMat.color.setHex(0xe89b2d);
+      handle.statusRingMat.opacity = 0.9;
+    } else {
+      handle.statusRingMat.color.setHex(0xef4444);
+      handle.statusRingMat.opacity = 0.85;
+    }
+
+    // Pinned or Seriously Injured smoothly tilts miniature prone in tick()
+    const targetTilt =
+      f.condition === 'seriously_injured'
+        ? Math.PI * 0.46
+        : f.condition === 'pinned'
+        ? Math.PI * 0.34
+        : 0;
+    const targetPivotY = f.condition === 'standing' ? 0.11 : 0.22;
+    handle.targetTilt = targetTilt;
+    handle.targetPivotY = targetPivotY;
+
+    // Update wound pips & cached world-space overhead plate
+    handle.woundPips.forEach((pip, idx) => {
+      pip.visible = !this.showPlates && idx < f.currentWounds;
+    });
+    handle.statusPlate.visible = this.showPlates && !this.dioramaMode;
+    if (this.showPlates && !this.dioramaMode) {
+      updateMiniatureStatusPlate(handle, f, f.id === selectedFighterId);
+    }
+  }
+
+  private swapFighterMiniatureTier(
+    fighterId: string,
+    desiredTier: ModelDetailTier,
+    visualLod: 0 | 1 | 2
+  ) {
+    const f = this.lastSyncedFighterMap.get(fighterId);
+    const old = this.miniatures.get(fighterId);
+    if (!f || !old || old.detailTier === desiredTier) return;
+
+    const next = createFighterMiniature(f, this.textures.baseAlbedo, desiredTier);
+    next.group.position.copy(old.group.position);
+    next.group.rotation.y = old.group.rotation.y;
+    next.group.visible = old.group.visible;
+    next.targetPos.copy(old.targetPos);
+    next.targetFacing = old.targetFacing;
+    next.targetTilt = old.targetTilt;
+    next.targetPivotY = old.targetPivotY;
+    next.bobPhase = old.bobPhase;
+    next.recoilTimer = old.recoilTimer;
+    next.lungeTimer = old.lungeTimer;
+    next.flinchTimer = old.flinchTimer;
+    next.stepDustAccum = old.stepDustAccum;
+    next.combatAction.kind = old.combatAction.kind;
+    next.combatAction.elapsed = old.combatAction.elapsed;
+    next.combatAction.duration = old.combatAction.duration;
+    next.combatAction.intensity = old.combatAction.intensity;
+    next.combatAction.localHitX = old.combatAction.localHitX;
+    next.combatAction.localHitZ = old.combatAction.localHitZ;
+    next.combatAction.burstCount = old.combatAction.burstCount;
+    next.aimWeight = old.aimWeight;
+    next.ooaCollapseTimer = old.ooaCollapseTimer;
+    next.lastCondition = old.lastCondition;
+    next.bodyPivot.position.copy(old.bodyPivot.position);
+    next.bodyPivot.rotation.copy(old.bodyPivot.rotation);
+    const oldClothRig = old.poseRig?.clothRig;
+    const nextClothRig = next.poseRig?.clothRig;
+    if (oldClothRig && nextClothRig) {
+      const ou = oldClothRig.uniforms;
+      const nu = nextClothRig.uniforms;
+      nu.uClothTime.value = ou.uClothTime.value;
+      nu.uClothWind.value = ou.uClothWind.value;
+      nu.uClothStride.value = ou.uClothStride.value;
+      nu.uClothTurn.value = ou.uClothTurn.value;
+      nu.uClothPhase.value = ou.uClothPhase.value;
+    }
+
+    if (f.condition !== 'out_of_action') {
+      this.applyFighterSyncVisuals(next, f, this.selectedFighterId);
+    } else {
+      next.selectRing.visible = false;
+      next.aimRing.visible = false;
+      next.statusRing.visible = false;
+      next.statusPlate.visible = false;
+      next.woundPips.forEach((pip) => {
+        pip.visible = false;
+      });
+    }
+    applyMiniatureLodVisuals(next, visualLod);
+    next.lodHysteresisTimer = 0;
+
+    this.fightersGroup.remove(old.group);
+    this.fightersGroup.add(next.group);
+    this.miniatures.set(fighterId, next);
+    disposeMiniatureHandle(old);
+  }
+
   public syncFighters(fighters: SkirmishFighter[], selectedFighterId: string | null) {
     this.selectedFighterId = selectedFighterId;
+    this.lastSyncedFighters = fighters;
+    this.lastSyncedFighterMap.clear();
     const activeIds = new Set<string>();
 
     fighters.forEach((f) => {
       activeIds.add(f.id);
+      this.lastSyncedFighterMap.set(f.id, f);
       let handle = this.miniatures.get(f.id);
       if (!handle) {
-        handle = createFighterMiniature(f, this.textures.baseAlbedo);
-        this.fighterWorldPos(f.x, f.z, f.elevation, handle.targetPos, f.id);
-        handle.group.position.copy(handle.targetPos);
+        this.fighterWorldPos(f.x, f.z, f.elevation, this.lodPosScratch, f.id);
+        const camDist = this.camera.position.distanceTo(this.lodPosScratch);
+        const isHero = f.id === selectedFighterId || f.id === this.cameraTrackFighterId;
+        const initTier =
+          this.modelDetail === 'auto'
+            ? this.computeTargetDetailTier(camDist, isHero)
+            : resolveStaticDetailTier(this.modelDetail, 'standard');
+        handle = createFighterMiniature(f, this.textures.baseAlbedo, initTier);
+        handle.targetPos.copy(this.lodPosScratch);
+        handle.group.position.copy(this.lodPosScratch);
         handle.group.rotation.y = f.facing;
+        handle.lastCondition = f.condition;
+        applyMiniatureLodVisuals(handle, this.computeVisualLod(camDist, isHero));
         this.fightersGroup.add(handle.group);
         this.miniatures.set(f.id, handle);
       }
 
+      const prevCond = handle.lastCondition;
       const isOoa = f.condition === 'out_of_action';
-      handle.group.visible = !isOoa;
-      if (isOoa) return;
-
-      // Live swap 3D weapon & offhand equipment when player switches weapons
-      refreshMiniatureEquipment(handle, f);
-
-      this.fighterWorldPos(f.x, f.z, f.elevation, handle.targetPos, f.id);
-      handle.targetFacing = f.facing;
-
-      // Selection ring, Aim reticle, and persistent Blaze flames
-      handle.selectRing.visible = f.id === selectedFighterId;
-      handle.aimRing.visible = Boolean(f.aimed && f.condition === 'standing');
-      handle.fireGroup.visible = Boolean(f.onFire);
-
-      // Status ring color: Ready vs Activated vs Seriously Injured vs On Fire
-      if (f.condition === 'seriously_injured') {
-        handle.statusRingMat.color.setHex(0xdc2626);
-        handle.statusRingMat.opacity = 0.9;
-      } else if (f.onFire) {
-        handle.statusRingMat.color.setHex(0xf97316);
-        handle.statusRingMat.opacity = 0.95;
-      } else if (f.activated) {
-        handle.statusRingMat.color.setHex(0x475569);
-        handle.statusRingMat.opacity = 0.45;
-      } else if (f.team === 'player') {
-        handle.statusRingMat.color.setHex(0xe89b2d);
-        handle.statusRingMat.opacity = 0.9;
-      } else {
-        handle.statusRingMat.color.setHex(0xef4444);
-        handle.statusRingMat.opacity = 0.85;
+      if (isOoa) {
+        if (prevCond && prevCond !== 'out_of_action') {
+          // Dramatic 0.65s tabletop collapse before removing miniature from the board
+          handle.ooaCollapseTimer = Math.max(handle.ooaCollapseTimer, 0.65);
+          if (handle.combatAction.kind !== 'ooa_collapse') {
+            triggerMiniatureCombatAction(handle, 'ooa_collapse', { intensity: 1.15 });
+          }
+          handle.targetTilt = Math.PI * 0.48;
+          handle.targetPivotY = 0.24;
+          handle.selectRing.visible = false;
+          handle.aimRing.visible = false;
+          handle.statusRing.visible = false;
+          handle.statusPlate.visible = false;
+          handle.woundPips.forEach((pip) => {
+            pip.visible = false;
+          });
+        }
+        handle.lastCondition = 'out_of_action';
+        handle.group.visible = handle.ooaCollapseTimer > 0;
+        return;
       }
 
-      // Pinned or Seriously Injured smoothly tilts miniature prone in tick()
-      const targetTilt =
-        f.condition === 'seriously_injured'
-          ? Math.PI * 0.46
-          : f.condition === 'pinned'
-          ? Math.PI * 0.34
-          : 0;
-      const targetPivotY = f.condition === 'standing' ? 0.11 : 0.22;
-      handle.targetTilt = targetTilt;
-      handle.targetPivotY = targetPivotY;
-
-      // Update wound pips & cached world-space overhead plate
-      handle.woundPips.forEach((pip, idx) => {
-        pip.visible = !this.showPlates && idx < f.currentWounds;
-      });
-      handle.statusPlate.visible = this.showPlates && !this.dioramaMode;
-      if (this.showPlates && !this.dioramaMode) {
-        updateMiniatureStatusPlate(handle, f, f.id === selectedFighterId);
+      if (prevCond && prevCond !== f.condition) {
+        if (
+          prevCond === 'standing' &&
+          (f.condition === 'pinned' || f.condition === 'seriously_injured')
+        ) {
+          triggerMiniatureCombatAction(handle, 'knockdown', {
+            intensity: f.condition === 'seriously_injured' ? 1.25 : 0.95,
+          });
+        } else if (
+          (prevCond === 'pinned' || prevCond === 'seriously_injured') &&
+          f.condition === 'standing'
+        ) {
+          triggerMiniatureCombatAction(handle, 'stand_up', { intensity: 1.0 });
+        }
       }
+
+      handle.ooaCollapseTimer = 0;
+      handle.lastCondition = f.condition;
+      handle.group.visible = true;
+      this.applyFighterSyncVisuals(handle, f, selectedFighterId);
     });
 
     // Remove stale fighters if arena reset
     this.miniatures.forEach((handle, id) => {
       if (!activeIds.has(id)) {
-        const spMat = handle.statusPlate.material as THREE.SpriteMaterial;
-        spMat.map?.dispose();
-        spMat.dispose();
         this.fightersGroup.remove(handle.group);
+        disposeMiniatureHandle(handle);
         this.miniatures.delete(id);
       }
     });
+  }
+
+  public setModelDetail(pref: ModelDetailPref) {
+    if (pref === this.modelDetail) return;
+    this.modelDetail = pref;
+
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const ids = Array.from(this.miniatures.keys());
+
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const handle = this.miniatures.get(id);
+      if (!handle) continue;
+      const camDist = Math.hypot(
+        camX - handle.group.position.x,
+        camY - handle.group.position.y,
+        camZ - handle.group.position.z
+      );
+      const isHero = id === this.selectedFighterId || id === this.cameraTrackFighterId;
+      const visualLod = this.computeVisualLod(camDist, isHero);
+      const targetTier = this.computeTargetDetailTier(camDist, isHero);
+      if (handle.detailTier !== targetTier) {
+        this.swapFighterMiniatureTier(id, targetTier, visualLod);
+      } else {
+        applyMiniatureLodVisuals(handle, visualLod);
+        handle.lodHysteresisTimer = 0;
+      }
+    }
   }
 
   public setShowPlates(show: boolean) {
@@ -2373,23 +2599,100 @@ export class NecromundaEngine {
     const isBlast = Boolean(ev.isBlast || ev.type === 'explosion');
     const isTemplate = Boolean(ev.isTemplate || visual === 'flamer');
 
-    // Trigger miniature kinematics (attacker recoil / melee lunge + target flinch)
+    // Trigger articulated weapon-class combat choreography + directional defender reactions
     if (ev.attackerId) {
       const atk = this.miniatures.get(ev.attackerId);
       if (atk) {
-        if (isMelee) {
+        const atkFighter = this.lastSyncedFighterMap.get(ev.attackerId);
+        const atkWeapon =
+          atkFighter?.weapons.find((w) => w.id === atkFighter.selectedWeaponId) ||
+          atkFighter?.weapons[0];
+        const baseJoints = atk.poseRig?.baseJoints;
+        const burstCount = Math.max(1, Math.min(3, ev.hitCount ?? 1));
+
+        if (ev.isJammed) {
+          atk.recoilTimer = 0.14;
+          triggerMiniatureCombatAction(atk, 'jam_clear', { intensity: 1.0 });
+        } else if (ev.type === 'smoke' || (isBlast && atkWeapon?.category === 'Grenade')) {
+          atk.lungeDir.copy(_vec3Dir);
+          atk.lungeTimer = 0.22;
+          triggerMiniatureCombatAction(atk, 'throw_grenade', { intensity: 1.0 });
+        } else if (isMelee) {
           atk.lungeDir.copy(_vec3Dir);
           atk.lungeTimer = 0.28;
-        } else {
+          const meleeKind = baseJoints?.isPolearm
+            ? 'melee_thrust'
+            : visual === 'heavyaxe' || baseJoints?.isTwoHanded
+            ? 'melee_heavy'
+            : 'melee_slash';
+          triggerMiniatureCombatAction(atk, meleeKind, {
+            intensity: ev.isCrit || isOoa ? 1.25 : 1.0,
+          });
+        } else if (isTemplate || visual === 'flamer' || visual === 'web') {
+          atk.recoilTimer = 0.16;
+          triggerMiniatureCombatAction(atk, 'shoot_flamer', {
+            intensity: ev.isCrit ? 1.18 : 1.0,
+          });
+        } else if (
+          baseJoints?.isHeavy ||
+          atkWeapon?.category === 'Heavy' ||
+          visual === 'plasma' ||
+          visual === 'shotgun'
+        ) {
           atk.recoilTimer = 0.22;
+          triggerMiniatureCombatAction(atk, 'shoot_heavy', {
+            intensity: ev.isCrit || isBlast ? 1.22 : 1.0,
+          });
+        } else if (!baseJoints?.isTwoHanded || atkWeapon?.category === 'Pistol') {
+          atk.recoilTimer = 0.14;
+          triggerMiniatureCombatAction(atk, 'shoot_pistol', {
+            burstCount,
+            intensity: ev.isCrit ? 1.15 : 1.0,
+          });
+        } else {
+          atk.recoilTimer = 0.17;
+          triggerMiniatureCombatAction(atk, 'shoot_rifle', {
+            burstCount,
+            intensity: ev.isCrit ? 1.18 : 1.0,
+          });
         }
       }
     }
-    if (ev.targetId && !isMiss) {
+    if (ev.targetId) {
       const tgt = this.miniatures.get(ev.targetId);
       if (tgt) {
-        tgt.flinchDir.copy(_vec3Dir);
-        tgt.flinchTimer = 0.26;
+        // Transform incoming world impact vector into defender's local XZ frame (zero GC)
+        const cosY = Math.cos(tgt.group.rotation.y);
+        const sinY = Math.sin(tgt.group.rotation.y);
+        const localHitX = _vec3Dir.x * cosY - _vec3Dir.z * sinY;
+        const localHitZ = _vec3Dir.x * sinY + _vec3Dir.z * cosY;
+
+        if (isOoa) {
+          tgt.flinchDir.copy(_vec3Dir);
+          tgt.flinchTimer = 0.28;
+          tgt.ooaCollapseTimer = Math.max(tgt.ooaCollapseTimer, 0.65);
+          tgt.targetTilt = Math.PI * 0.48;
+          tgt.targetPivotY = 0.24;
+          triggerMiniatureCombatAction(tgt, 'ooa_collapse', {
+            intensity: 1.2,
+            localHitX,
+            localHitZ,
+          });
+        } else if (ev.isSaved || isMiss) {
+          triggerMiniatureCombatAction(tgt, 'brace_save', {
+            intensity: ev.isSaved ? 1.1 : 0.72,
+            localHitX,
+            localHitZ,
+          });
+        } else {
+          tgt.flinchDir.copy(_vec3Dir);
+          tgt.flinchTimer = 0.26;
+          triggerMiniatureCombatAction(tgt, 'flinch', {
+            intensity: isBlast || ev.isCrit || ev.isKnockback ? 1.35 : 1.0,
+            localHitX,
+            localHitZ,
+          });
+        }
       }
     }
 
@@ -3722,13 +4025,22 @@ export class NecromundaEngine {
       this.scene.fog.density += (fogDensityTarget - this.scene.fog.density) * lightAlpha;
     }
 
-    // Animate miniatures along smooth curved Catmull-Rom splines with ease-in/out & turn banking
+    // Animate miniatures along smooth curved Catmull-Rom splines with ease-in/out, turn banking,
+    // reactive cloth physics, and distance-based LOD (zero per-frame GC allocations)
     const moveAlpha = 1 - Math.exp(-8.0 * delta);
     const speedMult = this.animSpeed === 2 ? 1.78 : 1.0;
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    let pendingSwapCount = 0;
+    this.pendingLodSwapIds[0] = null;
+    this.pendingLodSwapIds[1] = null;
+
     this.miniatures.forEach((m, fighterId) => {
       if (!m.group.visible) return;
       const path = this.moveQueues.get(fighterId);
       let isMoving = false;
+      let moveSpeed = 0;
       let elevDelta = m.targetPos.y - m.group.position.y;
       let turnBank = 0;
 
@@ -3741,7 +4053,8 @@ export class NecromundaEngine {
           Math.min(0.75, path.totalLength * 0.35)
         );
         const paceFactor = 0.54 + 0.46 * Math.min(accelEase, decelEase);
-        path.distance = Math.min(path.totalLength, path.distance + baseSpeed * paceFactor * delta);
+        moveSpeed = baseSpeed * paceFactor;
+        path.distance = Math.min(path.totalLength, path.distance + moveSpeed * delta);
 
         // Locate segment along precomputed arc-length table (Zero GC)
         let segIdx = 0;
@@ -3777,7 +4090,7 @@ export class NecromundaEngine {
 
         // Grounded bootstep dust puffs along walking/charging paths (GPU only)
         if (!this.isSoftwareGl) {
-          m.stepDustAccum += baseSpeed * paceFactor * delta;
+          m.stepDustAccum += moveSpeed * delta;
           if (m.stepDustAccum >= (path.isSprint ? 0.65 : 1.0)) {
             m.stepDustAccum = 0;
             this.spawnVolumetricPuff({
@@ -3811,6 +4124,9 @@ export class NecromundaEngine {
         );
         m.group.position.lerp(m.targetPos, moveAlpha);
         isMoving = horizDist > 0.06;
+        if (isMoving) {
+          moveSpeed = Math.min(5.2, horizDist * 6.0);
+        }
       }
 
       // Walk-stride bob & torso sway while moving across tiles; dramatic tumble arc when knocked off a gantry!
@@ -3826,24 +4142,34 @@ export class NecromundaEngine {
         strideRollZ += stride * 0.052;
       }
 
+      // Dramatic OOA collapse lifecycle: stay visible during 0.65s fall, then clear from tabletop
+      if (m.ooaCollapseTimer > 0) {
+        m.ooaCollapseTimer = Math.max(0, m.ooaCollapseTimer - simDelta);
+        if (m.ooaCollapseTimer <= 0 && m.lastCondition === 'out_of_action') {
+          m.group.visible = false;
+          m.combatAction.kind = 'none';
+          return;
+        }
+      }
+
       // Combat lunge / recoil / flinch transient offsets on bodyPivot (paused during hit-stop)
       let pivotOffsetX = 0;
       let pivotOffsetZ = 0;
       if (m.lungeTimer > 0) {
         m.lungeTimer = Math.max(0, m.lungeTimer - simDelta);
         const arc = Math.sin((m.lungeTimer / 0.28) * Math.PI);
-        pivotOffsetZ += arc * 0.46;
+        pivotOffsetZ += arc * 0.42;
       }
       if (m.recoilTimer > 0) {
         m.recoilTimer = Math.max(0, m.recoilTimer - simDelta);
         const kick = Math.sin((m.recoilTimer / 0.22) * Math.PI);
-        pivotOffsetZ -= kick * 0.16;
+        pivotOffsetZ -= kick * 0.11;
       }
       if (m.flinchTimer > 0) {
         m.flinchTimer = Math.max(0, m.flinchTimer - simDelta);
         const jolt = Math.sin((m.flinchTimer / 0.26) * Math.PI);
-        pivotOffsetX += Math.sin(elapsed * 48) * 0.08 * jolt;
-        pivotOffsetZ -= jolt * 0.18;
+        pivotOffsetX += Math.sin(elapsed * 48) * 0.065 * jolt;
+        pivotOffsetZ -= jolt * 0.14;
       }
       m.bodyPivot.position.x = pivotOffsetX;
       m.bodyPivot.position.z = pivotOffsetZ;
@@ -3856,15 +4182,47 @@ export class NecromundaEngine {
       const desiredPivotY = m.targetPivotY + (isStanding ? strideBobY : 0);
       m.bodyPivot.position.y += (desiredPivotY - m.bodyPivot.position.y) * Math.min(1, postureAlpha * 1.4);
 
-      // Smooth angular facing
+      // Smooth angular facing + angular velocity for reactive cape/coat sweep
       let diff = m.targetFacing - m.group.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      m.group.rotation.y += diff * Math.min(1, simDelta * (isMoving ? 11 : 9));
+      const yawStep = diff * Math.min(1, simDelta * (isMoving ? 11 : 9));
+      const turnRate = simDelta > 0.0001 ? yawStep / simDelta : 0;
+      m.group.rotation.y += yawStep;
+
+      // Distance-based LOD evaluation (instant micro-detail culling + hysteresis-guarded geometry tier swaps)
+      const camDist = Math.hypot(
+        camX - m.group.position.x,
+        camY - m.group.position.y,
+        camZ - m.group.position.z
+      );
+      const isHero =
+        fighterId === this.selectedFighterId ||
+        fighterId === this.cameraTrackFighterId ||
+        (this.cinematicReturnTimer > 0 && camDist < 16);
+      const visualLod = this.computeVisualLod(camDist, isHero);
+      applyMiniatureLodVisuals(m, visualLod);
+
+      const inCombatAction = m.combatAction.kind !== 'none' || m.ooaCollapseTimer > 0;
+      if (this.modelDetail === 'auto') {
+        const desiredTier = this.computeTargetDetailTier(camDist, isHero, m.detailTier);
+        if (desiredTier !== m.detailTier) {
+          m.lodHysteresisTimer += delta;
+          if (m.lodHysteresisTimer >= 0.45 && pendingSwapCount < 2 && !path && !inCombatAction) {
+            this.pendingLodSwapIds[pendingSwapCount] = fighterId;
+            this.pendingLodSwapTiers[pendingSwapCount] = desiredTier;
+            this.pendingLodSwapVisuals[pendingSwapCount] = visualLod;
+            pendingSwapCount++;
+          }
+        } else {
+          m.lodHysteresisTimer = 0;
+        }
+      }
 
       // Compute head/spine look offset toward previewed shot target
       let lookYawOffset = 0;
-      if (this.lookTarget && this.lookTarget.fighterId === fighterId && !isMoving) {
+      const isTargetingLook = Boolean(this.lookTarget && this.lookTarget.fighterId === fighterId && !isMoving);
+      if (isTargetingLook && this.lookTarget) {
         const dx = this.lookTarget.worldPos.x - m.group.position.x;
         const dz = this.lookTarget.worldPos.z - m.group.position.z;
         if (dx * dx + dz * dz > 0.04) {
@@ -3876,8 +4234,37 @@ export class NecromundaEngine {
         }
       }
 
-      // Articulated walk stride, idle breathing & target head tracking
-      animateMiniatureRig(m, elapsed, simDelta, isMoving, isStanding, lookYawOffset);
+      // Far-LOD idle animation throttling (full rate during movement, combat, or close/mid range)
+      let skipLimbs = false;
+      if (
+        m.lodLevel === 2 &&
+        !isMoving &&
+        isStanding &&
+        !inCombatAction &&
+        m.recoilTimer <= 0 &&
+        m.lungeTimer <= 0 &&
+        m.flinchTimer <= 0
+      ) {
+        m.animFrameCounter = (m.animFrameCounter + 1) % 3;
+        skipLimbs = m.animFrameCounter !== 0;
+      }
+
+      const fighterData = this.lastSyncedFighterMap.get(fighterId);
+      const isAimedStance = Boolean(
+        isStanding &&
+          !isMoving &&
+          m.ooaCollapseTimer <= 0 &&
+          ((fighterData && (fighterData.aimed || fighterData.onOverwatch)) || isTargetingLook)
+      );
+
+      this.motionInputScratch.moveSpeed = moveSpeed;
+      this.motionInputScratch.turnRate = turnRate;
+      this.motionInputScratch.clothScale = m.lodLevel === 0 ? 1.0 : m.lodLevel === 1 ? 0.68 : 0.28;
+      this.motionInputScratch.skipLimbs = skipLimbs;
+      this.motionInputScratch.isAimed = isAimedStance;
+
+      // Articulated walk stride, idle breathing, aim stance, combat choreography & flowing cloth dynamics
+      animateMiniatureRig(m, elapsed, simDelta, isMoving, isStanding, lookYawOffset, this.motionInputScratch);
 
       // Selection ring spin + gentle breathing scale & Aim reticle spin
       if (m.selectRing.visible) {
@@ -3895,6 +4282,18 @@ export class NecromundaEngine {
         m.fireGroup.scale.set(1, flicker, 1);
       }
     });
+
+    // Execute up to 2 budgeted distance-LOD geometry tier swaps outside the iteration loop
+    for (let i = 0; i < pendingSwapCount; i++) {
+      const swapId = this.pendingLodSwapIds[i];
+      if (swapId) {
+        this.swapFighterMiniatureTier(
+          swapId,
+          this.pendingLodSwapTiers[i],
+          this.pendingLodSwapVisuals[i]
+        );
+      }
+    }
 
     // Smoothly slide Zone Mortalis Blast Door slabs up/down
     const doorAlpha = 1 - Math.exp(-8 * delta);
@@ -4156,9 +4555,8 @@ export class NecromundaEngine {
     this.scarSmokePuffs = [];
 
     this.miniatures.forEach((handle) => {
-      const spMat = handle.statusPlate.material as THREE.SpriteMaterial;
-      spMat.map?.dispose();
-      spMat.dispose();
+      this.fightersGroup.remove(handle.group);
+      disposeMiniatureHandle(handle);
     });
     this.miniatures.clear();
 

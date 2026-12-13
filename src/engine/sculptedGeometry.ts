@@ -15,8 +15,45 @@ export type BodyArchetype =
   | 'spyrer_predator'
   | 'mutant_hybrid';
 
+export type ModelDetailTier = 'low' | 'standard' | 'high';
+export type ModelDetailPref = 'auto' | ModelDetailTier;
+
+export const MODEL_DETAIL_STORAGE_KEY = 'necromunda_model_detail_v2';
+
+export function loadModelDetailPref(): ModelDetailPref {
+  try {
+    const raw = window.localStorage.getItem(MODEL_DETAIL_STORAGE_KEY);
+    if (raw === 'auto' || raw === 'low' || raw === 'standard' || raw === 'high') return raw;
+    return 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+export function saveModelDetailPref(pref: ModelDetailPref): void {
+  try {
+    window.localStorage.setItem(MODEL_DETAIL_STORAGE_KEY, pref);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resolveStaticDetailTier(
+  pref: ModelDetailPref,
+  autoFallback: ModelDetailTier = 'high'
+): ModelDetailTier {
+  return pref === 'auto' ? autoFallback : pref;
+}
+
+export type CraniumArchetype =
+  | 'sharp_feminine'
+  | 'heavy_jaw'
+  | 'gaunt_angular'
+  | 'rugged_veteran';
+
 export interface SculptedGeoBank {
   torsoByArch: Record<BodyArchetype, THREE.BufferGeometry>;
+  craniumByArch: Record<CraniumArchetype, THREE.BufferGeometry>;
   pelvis: THREE.BufferGeometry;
   thigh: THREE.BufferGeometry;
   shin: THREE.BufferGeometry;
@@ -47,9 +84,18 @@ export interface SculptedGeoBank {
   grenade: THREE.BufferGeometry;
   canteen: THREE.BufferGeometry;
   skullCharm: THREE.BufferGeometry;
+  swallowtailBanner: THREE.BufferGeometry;
+  pennantBanner: THREE.BufferGeometry;
+  shoulderMantle: THREE.BufferGeometry;
+  butcherApron: THREE.BufferGeometry;
+  hipSash: THREE.BufferGeometry;
+  tatteredClothStrip: THREE.BufferGeometry;
+  jointBall: THREE.BufferGeometry;
+  lumbarCore: THREE.BufferGeometry;
+  jointCollar: THREE.BufferGeometry;
 }
 
-let cachedGeos: SculptedGeoBank | null = null;
+const cachedGeosByTier = new Map<ModelDetailTier, SculptedGeoBank>();
 
 type SculptModifier = (
   x: number,
@@ -140,7 +186,8 @@ function smoothLathe(
   curveSamples = 44,
   radialSegments = 56,
   scaleZ = 1.0,
-  modifier?: SculptModifier
+  modifier?: SculptModifier,
+  phiStart = 0
 ): THREE.BufferGeometry {
   const vecs = controlPts.map(([r, y]) => new THREE.Vector2(Math.max(0.001, r), y));
   // THREE.LatheGeometry winds outward-facing triangles only when profile points ascend (+Y).
@@ -158,7 +205,7 @@ function smoothLathe(
   });
   const ySpan = Math.max(0.0001, maxY - minY);
 
-  const geo = new THREE.LatheGeometry(sampled, radialSegments);
+  const geo = new THREE.LatheGeometry(sampled, radialSegments, phiStart, Math.PI * 2);
   const pos = geo.attributes.position;
   const aoValues = new Float32Array(pos.count);
 
@@ -277,7 +324,8 @@ function makeTorsoSculpt(
   };
 }
 
-function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
+function buildSculptedTorsoGeo(arch: BodyArchetype, segScale = 1.0): THREE.BufferGeometry {
+  const sc = (n: number, min = 14) => Math.max(min, Math.round(n * segScale));
   if (arch === 'feminine_agile') {
     return smoothLathe(
       [
@@ -289,8 +337,8 @@ function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
         [0.164, 0.425],
         [0.074, 0.468],
       ],
-      48,
-      60,
+      sc(48, 20),
+      sc(60, 24),
       0.62,
       makeTorsoSculpt(0.025, 0.007, 0.013, 0.012)
     );
@@ -305,8 +353,8 @@ function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
         [0.278, 0.445],
         [0.132, 0.498],
       ],
-      52,
-      64,
+      sc(52, 22),
+      sc(64, 26),
       0.63,
       makeTorsoSculpt(0.032, 0.014, 0.02, 0.024)
     );
@@ -321,8 +369,8 @@ function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
         [0.244, 0.442],
         [0.12, 0.492],
       ],
-      52,
-      64,
+      sc(52, 22),
+      sc(64, 26),
       0.62,
       makeTorsoSculpt(0.028, 0.013, 0.02, 0.02)
     );
@@ -337,8 +385,8 @@ function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
         [0.236, 0.435],
         [0.118, 0.472],
       ],
-      48,
-      60,
+      sc(48, 20),
+      sc(60, 24),
       0.65,
       makeTorsoSculpt(0.023, 0.009, 0.015, 0.015)
     );
@@ -353,8 +401,8 @@ function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
         [0.16, 0.445],
         [0.074, 0.482],
       ],
-      48,
-      56,
+      sc(48, 20),
+      sc(56, 24),
       0.6,
       makeTorsoSculpt(0.015, 0.007, 0.014, 0.011)
     );
@@ -369,8 +417,8 @@ function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
         [0.21, 0.435],
         [0.088, 0.472],
       ],
-      48,
-      60,
+      sc(48, 20),
+      sc(60, 24),
       0.61,
       makeTorsoSculpt(0.025, 0.01, 0.016, 0.018)
     );
@@ -384,8 +432,8 @@ function buildSculptedTorsoGeo(arch: BodyArchetype): THREE.BufferGeometry {
       [0.21, 0.435],
       [0.092, 0.472],
     ],
-    48,
-    60,
+    sc(48, 20),
+    sc(60, 24),
     0.62,
     makeTorsoSculpt(0.025, 0.011, 0.016, 0.018)
   );
@@ -769,12 +817,13 @@ function buildSculptedTassetGeo(): THREE.BufferGeometry {
 }
 
 /**
- * Organic draped multi-fold cloak/cape built from a thickened curved cloth mesh
- * with deep sinusoidal folds, outward lower sweep, and baked AO in every fabric valley!
+ * Organic draped multi-fold cloak/cape with an integrated wrap-over shoulder yoke connecting
+ * cleanly to front chest clasps, deep sinusoidal drapery folds, stitched perimeter thickness,
+ * and baked cloth flow weight in uv.y (1.0 pinned at shoulder yoke -> 0.0 at free bottom hem).
  */
-function buildDrapedCapeGeo(): THREE.BufferGeometry {
-  const segW = 28;
-  const segH = 20;
+function buildDrapedCapeGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segW = Math.max(14, Math.round(30 * segScale));
+  const segH = Math.max(12, Math.round(24 * segScale));
   const positions: number[] = [];
   const uvs: number[] = [];
   const colors: number[] = [];
@@ -783,38 +832,70 @@ function buildDrapedCapeGeo(): THREE.BufferGeometry {
 
   [0, 1].forEach((layer) => {
     const isInner = layer === 1;
-    const thickZ = isInner ? 0.013 : 0;
+    const thick = isInner ? 0.014 : 0;
 
     for (let ih = 0; ih <= segH; ih++) {
-      const v = ih / segH; // 0 = top shoulders, 1 = bottom hem
-      const widthAtV = 0.24 + v * 0.25; // flares gracefully downward
-      const y = -v * 0.64;
-      // Natural outward billow + slight tattered wave along hem
-      const hemScallop = v > 0.82 ? Math.sin(v * Math.PI) * 0.01 : 0;
+      // First 20% of rows curve over the shoulders toward front chest clasps; remaining 80% drape down the back
+      const tRaw = ih / segH;
+      const isYoke = tRaw < 0.2;
+      const yokeT = isYoke ? tRaw / 0.2 : 1.0; // 0 = front clasps, 1 = rear shoulder crest
+      const v = isYoke ? 0.0 : (tRaw - 0.2) / 0.8; // 0 = rear shoulder crest, 1 = bottom hem
+
+      const widthAtV = isYoke
+        ? 0.215 + yokeT * 0.045
+        : 0.26 + v * 0.265;
+
+      const hemScallop = v > 0.78 ? Math.sin(v * Math.PI) * 0.012 : 0;
 
       for (let iw = 0; iw <= segW; iw++) {
         const u = iw / segW; // 0 = left, 1 = right
         const uCentered = (u - 0.5) * 2; // -1..1
 
-        // Slight shoulder drape at top that flares cleanly backward/outward so it NEVER clips trailing legs!
-        const wrapAngle = uCentered * (0.72 - v * 0.24);
-        const foldPrimary = Math.sin(uCentered * Math.PI * 3.5) * 0.032 * (0.25 + 0.75 * v);
-        const foldSecondary = Math.sin(uCentered * Math.PI * 7.5 + 0.6) * 0.011 * v;
-        const fold = foldPrimary + foldSecondary;
+        let x: number;
+        let yMod: number;
+        let z: number;
+        let fold = 0;
 
-        const x = Math.sin(wrapAngle) * widthAtV * 1.18;
-        // Edge sweep curves gently backward (-Z) instead of forward into legs
-        const zWrap = -(1 - Math.cos(wrapAngle)) * widthAtV * 0.38;
-        const rearBillow = -0.045 - v * 0.29 - v * v * 0.11;
-        const z = zWrap + rearBillow - fold + thickZ;
-        const yMod = y - hemScallop - Math.abs(Math.sin(u * Math.PI * 5)) * 0.024 * Math.pow(v, 3);
+        if (isYoke) {
+          // Arch smoothly from front chest clasps (+Z) up over trapezius/shoulders and down to rear shoulder crest (-Z)
+          const collarOpening = Math.exp(-Math.pow(uCentered / 0.44, 2)) * (1.0 - yokeT);
+          const wrapAngle = uCentered * (0.86 - yokeT * 0.12);
+          x = Math.sin(wrapAngle) * widthAtV * 1.04;
+          // Hug shoulders snugly without floating up like a stiff collar
+          const shoulderArchY = Math.sin(yokeT * Math.PI) * 0.042 - (1 - yokeT) * 0.026;
+          yMod = shoulderArchY - collarOpening * 0.022 - (isInner ? thick * 0.75 : 0);
+          // Sweep from front collarbone (+0.16) cleanly over shoulders to upper back (-0.03)
+          const zSweep = THREE.MathUtils.lerp(0.16, -0.032, yokeT) - collarOpening * 0.068;
+          const zWrap = -(1 - Math.cos(wrapAngle)) * widthAtV * 0.24;
+          z = zSweep + zWrap + (isInner ? thick * 0.45 : 0);
+          fold = Math.sin(uCentered * Math.PI * 3.5) * 0.006 * yokeT;
+          z -= fold;
+        } else {
+          // Gravity-true vertical cloak drape hugging the back with tailored pleats and subtle heel clearance
+          const wrapAngle = uCentered * (0.76 - v * 0.22);
+          const foldPrimary = Math.sin(uCentered * Math.PI * 3.5) * 0.024 * (0.25 + 0.75 * v);
+          const foldSecondary = Math.sin(uCentered * Math.PI * 7.5 + 0.65) * 0.009 * v;
+          fold = foldPrimary + foldSecondary;
+
+          x = Math.sin(wrapAngle) * (0.24 + v * 0.145) * 1.12;
+          const zWrap = -(1 - Math.cos(wrapAngle)) * (0.24 + v * 0.12) * 0.28;
+          // Hang nearly straight down under gravity (only -0.105 total heel clearance instead of jutting -0.46 back!)
+          const gravityDropZ = -0.032 - v * 0.058 - v * v * 0.026;
+          z = zWrap + gravityDropZ - fold + thick;
+          const y = -v * 0.72;
+          yMod = y - hemScallop - Math.abs(Math.sin(u * Math.PI * 5)) * 0.018 * Math.pow(v, 2.6);
+        }
 
         positions.push(x, yMod, z);
+        // Baked flow weight: uv.y = 1.0 on pinned shoulder yoke -> 0.0 at free lower hem
         uvs.push(u, 1 - v);
 
-        // Bake deep shadow inside fabric valleys (fold < 0) and on inner lining
-        const valleyAO = THREE.MathUtils.clamp(0.88 + fold * 5.2, 0.54, 1.06);
-        const c = THREE.MathUtils.clamp((isInner ? 0.64 : valleyAO) * (1.02 - v * 0.14), 0.42, 1.06);
+        const valleyAO = THREE.MathUtils.clamp(0.89 + fold * 5.6, 0.54, 1.06);
+        const c = THREE.MathUtils.clamp(
+          (isInner ? 0.62 : valleyAO) * (1.02 - v * 0.14),
+          0.42,
+          1.06
+        );
         colors.push(c, c, c);
       }
     }
@@ -826,9 +907,9 @@ function buildDrapedCapeGeo(): THREE.BufferGeometry {
       const b = a + 1;
       const c = a + (segW + 1);
       const d = c + 1;
-      // Outer back face (-Z facing)
+      // Outer back/top face
       indices.push(a, b, c, b, d, c);
-      // Inner face (+Z facing)
+      // Inner lining face
       const ia = layerVerts + a;
       const ib = layerVerts + b;
       const ic = layerVerts + c;
@@ -836,6 +917,202 @@ function buildDrapedCapeGeo(): THREE.BufferGeometry {
       indices.push(ia, ic, ib, ib, ic, id);
     }
   }
+  // Stitch hem & side borders so the cape reads with solid tailored cloth thickness from every angle
+  const stitch = (o0: number, o1: number) => {
+    const i0 = layerVerts + o0;
+    const i1 = layerVerts + o1;
+    indices.push(o0, o1, i0, o1, i1, i0);
+  };
+  for (let iw = 0; iw < segW; iw++) {
+    stitch(segH * (segW + 1) + iw + 1, segH * (segW + 1) + iw); // bottom hem
+    stitch(iw, iw + 1); // front collar edge
+  }
+  for (let ih = 0; ih < segH; ih++) {
+    stitch((ih + 1) * (segW + 1), ih * (segW + 1)); // left border
+    stitch(ih * (segW + 1) + segW, (ih + 1) * (segW + 1) + segW); // right border
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Double-sided thickened split-tail trench coat / longcoat skirt (Delaque & Ash Waste Nomads).
+ * Features a real darker inner lining, open front stride gap, rear tactical vent slit so tails part naturally,
+ * deep pleated folds, and unified cloth flow weight in uv.y (1.0 pinned at belt -> 0.0 free hem).
+ */
+function buildSplitCoatSkirtGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segHalfW = Math.max(9, Math.round(16 * segScale));
+  const segH = Math.max(9, Math.round(16 * segScale));
+  const parts: THREE.BufferGeometry[] = [];
+
+  // Build left (-1) and right (+1) split coat panels with front stride opening & rear vent slit!
+  ([-1, 1] as const).forEach((side) => {
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    const layerVerts = (segHalfW + 1) * (segH + 1);
+
+    [0, 1].forEach((layer) => {
+      const isInner = layer === 1;
+      const rThick = isInner ? -0.014 : 0.0;
+
+      for (let ih = 0; ih <= segH; ih++) {
+        const v = ih / segH; // 0 = waist belt, 1 = bottom hem
+        const y = 0.27 - v * 0.56;
+        // Tailored narrow Delaque/Nomad trenchcoat hanging sleekly along the legs (flares dynamically on movement)
+        const frontOpen = 0.48 + v * 0.2;
+        const rearVent = Math.max(0, (v - 0.32) / 0.68) * 0.14 + 0.02;
+        const angStart = frontOpen;
+        const angEnd = Math.PI - rearVent;
+
+        const baseR = 0.172 + v * 0.092 + v * v * 0.014 + rThick;
+
+        for (let iw = 0; iw <= segHalfW; iw++) {
+          const u = iw / segHalfW; // 0 = front lapel edge, 1 = rear vent edge
+          const angMag = THREE.MathUtils.lerp(angStart, angEnd, u);
+          const angle = side * angMag;
+
+          // Crisp tailored trenchcoat vertical pleats
+          const fold =
+            (Math.sin(angMag * 8.5) * 0.012 + Math.sin(angMag * 15.5 + 0.6) * 0.005) *
+            (0.18 + 0.82 * v * v);
+          const r = baseR + fold;
+          let x = Math.sin(angle) * r;
+          let z = Math.cos(angle) * r;
+
+          // Subtle gravity-weighted heel clearance at rear (no stiff bell-skirt stick-out at rest)
+          const rearBias = Math.max(0, -Math.cos(angle));
+          z -= rearBias * v * v * 0.048;
+          x += Math.sin(angle) * v * 0.012;
+          const hemDrop = Math.sin(u * Math.PI * 0.85) * 0.022 * v * v;
+
+          positions.push(x, y - hemDrop, z);
+          uvs.push(u, 1 - v);
+
+          const foldAO = THREE.MathUtils.clamp(0.89 + fold * 16.0 - v * 0.1, 0.5, 1.06);
+          const c = THREE.MathUtils.clamp(isInner ? 0.56 : foldAO, 0.42, 1.06);
+          colors.push(c, c, c);
+        }
+      }
+    });
+
+    for (let ih = 0; ih < segH; ih++) {
+      for (let iw = 0; iw < segHalfW; iw++) {
+        const a = ih * (segHalfW + 1) + iw;
+        const b = a + 1;
+        const c = a + (segHalfW + 1);
+        const d = c + 1;
+        const ia = layerVerts + a;
+        const ib = layerVerts + b;
+        const ic = layerVerts + c;
+        const id = layerVerts + d;
+        if (side > 0) {
+          indices.push(a, c, b, b, c, d);
+          indices.push(ia, ib, ic, ib, id, ic);
+        } else {
+          indices.push(a, b, c, b, d, c);
+          indices.push(ia, ic, ib, ib, ic, id);
+        }
+      }
+    }
+
+    // Stitch bottom hem & front/rear slit edges so coat has real thickness
+    const stitch = (o0: number, o1: number) => {
+      const i0 = layerVerts + o0;
+      const i1 = layerVerts + o1;
+      if (side > 0) {
+        indices.push(o0, o1, i0, o1, i1, i0);
+      } else {
+        indices.push(o0, i0, o1, o1, i0, i1);
+      }
+    };
+    for (let iw = 0; iw < segHalfW; iw++) {
+      stitch(segH * (segHalfW + 1) + iw, segH * (segHalfW + 1) + iw + 1);
+    }
+    for (let ih = 0; ih < segH; ih++) {
+      stitch(ih * (segHalfW + 1), (ih + 1) * (segHalfW + 1));
+      stitch((ih + 1) * (segHalfW + 1) + segHalfW, ih * (segHalfW + 1) + segHalfW);
+    }
+
+    const panelGeo = new THREE.BufferGeometry();
+    panelGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    panelGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    panelGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    panelGeo.setIndex(indices);
+    panelGeo.computeVertexNormals();
+    parts.push(normalizeForMerge(panelGeo, 1.0));
+    panelGeo.dispose();
+  });
+
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  merged.computeVertexNormals();
+  return merged;
+}
+
+/**
+ * Organic curved tattered cloth strip for Cawdor ragged robes, shawl fringes & shredded banners.
+ * Replaces plank-like BoxGeometry strips with creased, double-sided frayed fabric panels.
+ * Pinned at top (y = 0, uv.y = 1.0) -> frayed pointed tip at bottom (y = -1.0, uv.y = 0.0).
+ */
+function buildTatteredClothStripGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segW = Math.max(4, Math.round(6 * segScale));
+  const segH = Math.max(7, Math.round(12 * segScale));
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const layerVerts = (segW + 1) * (segH + 1);
+
+  [0, 1].forEach((layer) => {
+    const isBack = layer === 1;
+    const thickZ = isBack ? -0.011 : 0.0;
+    for (let ih = 0; ih <= segH; ih++) {
+      const v = ih / segH; // 0 = waist/shawl seam, 1 = frayed bottom tatter tip
+      // Slight organic widening mid-strip then jagged taper into a frayed swallowtail/point
+      const widthEnv = v < 0.72 ? 0.5 + 0.09 * Math.sin(v * Math.PI) : 0.55 * (1 - ((v - 0.72) / 0.28) * 0.78);
+      for (let iw = 0; iw <= segW; iw++) {
+        const u = iw / segW;
+        const uc = (u - 0.5) * 2; // -1..1
+        const x = uc * widthEnv + Math.sin(v * Math.PI * 1.4) * 0.06 * v;
+        // Asymmetric jagged fray drop at bottom
+        const frayDrop = Math.sin(u * Math.PI * 2.5 + 0.4) * 0.08 * v * v;
+        const y = -v - frayDrop;
+        // Heavy hanging vertical crease with minimal idle outward curl
+        const crease = Math.sin(uc * Math.PI * 1.6) * 0.022 * (0.2 + 0.8 * v);
+        const curl = v * v * 0.032 + Math.sin(v * Math.PI * 2.0) * 0.014 * v;
+        const z = curl + crease + thickZ;
+
+        positions.push(x, y, z);
+        uvs.push(u, 1 - v);
+        const shade = THREE.MathUtils.clamp((isBack ? 0.62 : 0.92) + crease * 5.0 - v * 0.14, 0.45, 1.06);
+        colors.push(shade, shade, shade);
+      }
+    }
+  });
+
+  for (let ih = 0; ih < segH; ih++) {
+    for (let iw = 0; iw < segW; iw++) {
+      const a = ih * (segW + 1) + iw;
+      const b = a + 1;
+      const c = a + (segW + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+      const ia = layerVerts + a;
+      const ib = layerVerts + b;
+      const ic = layerVerts + c;
+      const id = layerVerts + d;
+      indices.push(ia, ib, ic, ib, id, ic);
+    }
+  }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
@@ -848,9 +1125,9 @@ function buildDrapedCapeGeo(): THREE.BufferGeometry {
 /**
  * Flowing pleated cloth tabard with curved belt wrap, outward stride clearance, vertical folds & baked AO.
  */
-function buildSculptedTabardGeo(): THREE.BufferGeometry {
-  const segW = 16;
-  const segH = 14;
+function buildSculptedTabardGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segW = Math.max(10, Math.round(16 * segScale));
+  const segH = Math.max(9, Math.round(14 * segScale));
   const positions: number[] = [];
   const uvs: number[] = [];
   const colors: number[] = [];
@@ -862,22 +1139,22 @@ function buildSculptedTabardGeo(): THREE.BufferGeometry {
     const thickZ = isBack ? -0.011 : 0;
     for (let ih = 0; ih <= segH; ih++) {
       const v = ih / segH;
-      const halfW = 0.068 + v * 0.022;
+      const halfW = 0.068 + v * 0.024;
       for (let iw = 0; iw <= segW; iw++) {
         const u = iw / segW;
         const uc = (u - 0.5) * 2;
         const x = uc * halfW;
         // Subtle pointed banner tip at center bottom, trimmed to clear forward-striding knees
-        const tipDrop = (1 - Math.abs(uc)) * 0.036 * Math.pow(v, 2);
-        const y = -v * 0.28 - tipDrop;
-        const fold = Math.sin(uc * Math.PI * 2.5) * 0.011 * (0.2 + 0.8 * v);
-        const curveWrap = -uc * uc * 0.012;
-        // Sweeps cleanly forward (+Z) over striding thighs so legs never clip through!
-        const z = curveWrap + fold + v * 0.09 + v * v * 0.04 + thickZ;
+        const tipDrop = (1 - Math.abs(uc)) * 0.038 * Math.pow(v, 2);
+        const y = -v * 0.29 - tipDrop;
+        const fold = Math.sin(uc * Math.PI * 2.5) * 0.009 * (0.2 + 0.8 * v);
+        const curveWrap = -uc * uc * 0.01;
+        // Gravity-true vertical drape at rest (swings outward dynamically on stride via pivot!)
+        const z = curveWrap + fold + v * 0.022 + v * v * 0.012 + thickZ;
 
         positions.push(x, y, z);
         uvs.push(u, 1 - v);
-        const ao = isBack ? 0.68 : THREE.MathUtils.clamp(0.92 + fold * 9.0 - v * 0.08, 0.56, 1.06);
+        const ao = isBack ? 0.66 : THREE.MathUtils.clamp(0.92 + fold * 9.0 - v * 0.08, 0.56, 1.06);
         colors.push(ao, ao, ao);
       }
     }
@@ -896,6 +1173,19 @@ function buildSculptedTabardGeo(): THREE.BufferGeometry {
       const id = layerVerts + d;
       indices.push(ia, ib, ic, ib, id, ic);
     }
+  }
+  // Stitch perimeter edges cleanly for crisp silhouette thickness
+  const stitch = (o0: number, o1: number) => {
+    const i0 = layerVerts + o0;
+    const i1 = layerVerts + o1;
+    indices.push(o0, i0, o1, o1, i0, i1);
+  };
+  for (let iw = 0; iw < segW; iw++) {
+    stitch(segH * (segW + 1) + iw, segH * (segW + 1) + iw + 1);
+  }
+  for (let ih = 0; ih < segH; ih++) {
+    stitch((ih + 1) * (segW + 1), ih * (segW + 1));
+    stitch(ih * (segW + 1) + segW, (ih + 1) * (segW + 1) + segW);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -1265,8 +1555,486 @@ function buildBeveledAccessoryBox(
   return bakeSurfaceAO(geo);
 }
 
-export function getSculptGeo(): SculptedGeoBank {
-  if (cachedGeos) return cachedGeos;
+/**
+ * Builds one of 4 House-matched anatomical cranium sculpts with integrated nose bridge,
+ * nostril wings, deep eye orbitals, cheekbones, jaw contour, and seamless front-centered UVs
+ * (phiStart = PI places seam cleanly at back of skull so u = 0.5 is dead-center front face).
+ */
+function buildSculptedCraniumGeo(
+  arch: CraniumArchetype,
+  segScale: number
+): THREE.BufferGeometry {
+  const sc = (n: number, min = 22) => Math.max(min, Math.round(n * segScale));
+
+  // Archetype-specific profile curves [radius, y]
+  const profilePts: Array<[number, number]> =
+    arch === 'sharp_feminine'
+      ? [
+          [0.004, -0.106],
+          [0.034, -0.096],
+          [0.052, -0.08],
+          [0.074, -0.044],
+          [0.088, -0.008],
+          [0.098, 0.026],
+          [0.105, 0.068],
+          [0.099, 0.102],
+          [0.079, 0.128],
+          [0.044, 0.144],
+          [0.004, 0.15],
+        ]
+      : arch === 'heavy_jaw'
+      ? [
+          [0.004, -0.112],
+          [0.056, -0.102],
+          [0.08, -0.082],
+          [0.098, -0.044],
+          [0.106, -0.006],
+          [0.111, 0.028],
+          [0.116, 0.068],
+          [0.108, 0.102],
+          [0.085, 0.128],
+          [0.048, 0.144],
+          [0.004, 0.151],
+        ]
+      : arch === 'gaunt_angular'
+      ? [
+          [0.004, -0.114],
+          [0.036, -0.103],
+          [0.052, -0.084],
+          [0.072, -0.044],
+          [0.088, -0.004],
+          [0.099, 0.03],
+          [0.11, 0.074],
+          [0.105, 0.11],
+          [0.084, 0.136],
+          [0.046, 0.152],
+          [0.004, 0.158],
+        ]
+      : [
+          [0.004, -0.109],
+          [0.044, -0.099],
+          [0.064, -0.083],
+          [0.086, -0.045],
+          [0.097, -0.008],
+          [0.105, 0.026],
+          [0.111, 0.068],
+          [0.104, 0.102],
+          [0.082, 0.129],
+          [0.046, 0.146],
+          [0.004, 0.152],
+        ];
+
+  const browStrength =
+    arch === 'heavy_jaw' ? 0.022 : arch === 'gaunt_angular' ? 0.017 : arch === 'sharp_feminine' ? 0.011 : 0.016;
+  const jawFlare =
+    arch === 'heavy_jaw' ? 0.014 : arch === 'sharp_feminine' ? -0.007 : arch === 'gaunt_angular' ? -0.006 : 0.003;
+  const cheekHollowAmt =
+    arch === 'gaunt_angular' ? 0.011 : arch === 'sharp_feminine' ? 0.007 : arch === 'heavy_jaw' ? 0.003 : 0.006;
+  const noseLen = arch === 'sharp_feminine' ? 0.022 : arch === 'heavy_jaw' ? 0.025 : 0.024;
+  const scaleZ = arch === 'gaunt_angular' ? 1.18 : arch === 'heavy_jaw' ? 1.12 : 1.14;
+
+  const geo = smoothLathe(
+    profilePts,
+    sc(60, 26),
+    sc(72, 32),
+    scaleZ,
+    (x, y, _z, angle, _r, _yNorm) => {
+      const front = Math.max(0, Math.cos(angle));
+      const back = Math.max(0, -Math.cos(angle));
+      let dz = 0;
+      let dx = 0;
+      let ao = 1.0;
+
+      if (front > 0.08) {
+        // Sculpted brow ridge & glabella
+        const brow =
+          Math.exp(-Math.pow((y - 0.047) / 0.015, 2)) * Math.exp(-Math.pow(angle / 0.72, 2));
+        dz += brow * browStrength;
+
+        // Deep orbital eye sockets with baked miniature-paint wash
+        const eyeL =
+          Math.exp(-Math.pow((y - 0.022) / 0.015, 2)) * Math.exp(-Math.pow((angle - 0.36) / 0.17, 2));
+        const eyeR =
+          Math.exp(-Math.pow((y - 0.022) / 0.015, 2)) * Math.exp(-Math.pow((angle + 0.36) / 0.17, 2));
+        dz -= (eyeL + eyeR) * 0.016;
+        ao -= (eyeL + eyeR) * 0.34;
+
+        // Integrated sculpted nasal bridge, tip & nostril wings (no separate blobby primitive spheres!)
+        const noseBridge =
+          Math.exp(-Math.pow((y - 0.006) / 0.022, 2)) * Math.exp(-Math.pow(angle / 0.115, 2));
+        const noseTip =
+          Math.exp(-Math.pow((y + 0.01) / 0.011, 2)) * Math.exp(-Math.pow(angle / 0.125, 2));
+        const nostrilL =
+          Math.exp(-Math.pow((y + 0.014) / 0.0075, 2)) * Math.exp(-Math.pow((angle - 0.115) / 0.06, 2));
+        const nostrilR =
+          Math.exp(-Math.pow((y + 0.014) / 0.0075, 2)) * Math.exp(-Math.pow((angle + 0.115) / 0.06, 2));
+        const underNose =
+          Math.exp(-Math.pow((y + 0.023) / 0.008, 2)) * Math.exp(-Math.pow(angle / 0.17, 2));
+        dz += noseBridge * noseLen + noseTip * 0.015 + (nostrilL + nostrilR) * 0.009;
+        dx += Math.sign(x || 1) * (nostrilL + nostrilR) * 0.0055;
+        ao -= underNose * 0.24;
+
+        // Defined upper/lower lip planes with crisp parting shadow
+        const upperLip =
+          Math.exp(-Math.pow((y + 0.039) / 0.0075, 2)) * Math.exp(-Math.pow(angle / 0.23, 2));
+        const mouthCrease =
+          Math.exp(-Math.pow((y + 0.049) / 0.0045, 2)) * Math.exp(-Math.pow(angle / 0.24, 2));
+        const lowerLip =
+          Math.exp(-Math.pow((y + 0.058) / 0.008, 2)) * Math.exp(-Math.pow(angle / 0.2, 2));
+        dz += (upperLip + lowerLip) * 0.0105 - mouthCrease * 0.0095;
+        ao -= mouthCrease * 0.34;
+
+        // Strong chin & jawline definition
+        const chin =
+          Math.exp(-Math.pow((y + 0.084) / 0.018, 2)) * Math.exp(-Math.pow(angle / 0.26, 2));
+        const labiomental =
+          Math.exp(-Math.pow((y + 0.068) / 0.0075, 2)) * Math.exp(-Math.pow(angle / 0.22, 2));
+        const jawAngle =
+          Math.exp(-Math.pow((y + 0.062) / 0.026, 2)) *
+          (Math.exp(-Math.pow((angle - 0.85) / 0.26, 2)) +
+            Math.exp(-Math.pow((angle + 0.85) / 0.26, 2)));
+        dz += chin * (arch === 'heavy_jaw' ? 0.02 : 0.016) - labiomental * 0.0045;
+        dx += Math.sign(x || 1) * jawAngle * jawFlare;
+        ao -= labiomental * 0.19;
+
+        // Sculpted cheekbones & cheek hollows
+        const cheek =
+          Math.exp(-Math.pow((y + 0.008) / 0.02, 2)) *
+          (Math.exp(-Math.pow((angle - 0.56) / 0.22, 2)) +
+            Math.exp(-Math.pow((angle + 0.56) / 0.22, 2)));
+        const cheekHollow =
+          Math.exp(-Math.pow((y + 0.05) / 0.02, 2)) *
+          (Math.exp(-Math.pow((angle - 0.54) / 0.21, 2)) +
+            Math.exp(-Math.pow((angle + 0.54) / 0.21, 2)));
+        dx += Math.sign(x || 1) * (cheek * 0.012 - cheekHollow * cheekHollowAmt);
+        dz += cheek * 0.009;
+        ao -= cheekHollow * (arch === 'gaunt_angular' ? 0.26 : 0.16);
+      }
+
+      if (y < -0.086) {
+        ao -= ((-0.086 - y) / 0.026) * 0.28;
+      }
+      if (back > 0.2 && y > -0.02 && y < 0.09) {
+        const occ = Math.exp(-Math.pow((y - 0.032) / 0.048, 2));
+        dz -= back * occ * 0.012;
+      }
+      return { dx, dy: 0, dz, ao };
+    },
+    Math.PI // Seam cleanly behind the skull -> u = 0.5 is dead-center front face!
+  );
+
+  // Enforce exact linear vertical UV from y ∈ [-0.112, 0.156] so portrait face features align across all 4 archetypes
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const v = THREE.MathUtils.clamp((y + 0.109) / 0.261, 0, 1);
+    uv.setY(i, v);
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+/**
+ * Flowing wavy double-sided swallowtail battle standard banner (replaces flat BoxGeometry Leader banners).
+ */
+function buildSwallowtailBannerGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segW = Math.max(8, Math.round(14 * segScale));
+  const segH = Math.max(10, Math.round(16 * segScale));
+  const width = 0.24;
+  const height = 0.34;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const layerVerts = (segW + 1) * (segH + 1);
+
+  [0, 1].forEach((layer) => {
+    const thickZ = layer === 1 ? -0.012 : 0.0;
+    for (let ih = 0; ih <= segH; ih++) {
+      const v = ih / segH; // 0 = crossbar top, 1 = bottom swallowtail tips
+      for (let iw = 0; iw <= segW; iw++) {
+        const u = iw / segW;
+        const uc = (u - 0.5) * 2; // -1..1
+        // Swallowtail V-notch cutout rising at the center bottom
+        const notch = Math.max(0, 1 - Math.abs(uc) * 1.15) * 0.095;
+        const effectiveH = height - notch;
+        const y = -v * effectiveH;
+        // Slight taper inward at mid-banner, then slight flare at bottom tips
+        const x = uc * (width * 0.5) * (1.0 - Math.sin(v * Math.PI) * 0.07 + v * 0.04);
+        // Sculpted cloth billow wave
+        const wave =
+          Math.sin(v * Math.PI * 1.7 + uc * 1.4) * 0.022 * v +
+          Math.cos(uc * Math.PI * 2.2) * 0.008 * v;
+        const z = wave + thickZ;
+        positions.push(x, y, z);
+        uvs.push(u, 1 - v);
+        const shade = THREE.MathUtils.clamp(0.92 + wave * 4.5 - v * 0.08, 0.58, 1.08);
+        colors.push(shade, shade, shade);
+      }
+    }
+  });
+
+  for (let ih = 0; ih < segH; ih++) {
+    for (let iw = 0; iw < segW; iw++) {
+      const a = ih * (segW + 1) + iw;
+      const b = a + 1;
+      const c = a + (segW + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+      const ia = layerVerts + a;
+      const ib = layerVerts + b;
+      const ic = layerVerts + c;
+      const id = layerVerts + d;
+      indices.push(ia, ib, ic, ib, id, ic);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Tapered rippling Champion pennant flag flying from a dorsal pole.
+ */
+function buildPennantBannerGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segW = Math.max(8, Math.round(14 * segScale));
+  const segH = Math.max(5, Math.round(8 * segScale));
+  const len = 0.25;
+  const baseH = 0.13;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const layerVerts = (segW + 1) * (segH + 1);
+
+  [0, 1].forEach((layer) => {
+    const thickZ = layer === 1 ? -0.01 : 0.0;
+    for (let ih = 0; ih <= segH; ih++) {
+      const v = ih / segH;
+      const vc = (v - 0.5) * 2; // -1..1
+      for (let iw = 0; iw <= segW; iw++) {
+        const u = iw / segW; // 0 = pole, 1 = forked tip
+        const halfH = baseH * 0.5 * (1 - u * 0.72);
+        const y = vc * halfH - u * u * 0.028;
+        const x = u * len;
+        const wave = Math.sin(u * Math.PI * 2.4) * 0.022 * u;
+        const z = wave + thickZ;
+        positions.push(x, y, z);
+        // Store 1 - u in uv.y so unified cloth shader pins u = 0 (pole) and ripples u = 1 (forked tip)
+        uvs.push(v, 1 - u);
+        const shade = THREE.MathUtils.clamp(0.94 + wave * 5.0, 0.62, 1.08);
+        colors.push(shade, shade, shade);
+      }
+    }
+  });
+
+  for (let ih = 0; ih < segH; ih++) {
+    for (let iw = 0; iw < segW; iw++) {
+      const a = ih * (segW + 1) + iw;
+      const b = a + 1;
+      const c = a + (segW + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+      const ia = layerVerts + a;
+      const ib = layerVerts + b;
+      const ic = layerVerts + c;
+      const id = layerVerts + d;
+      indices.push(ia, ib, ic, ib, id, ic);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Draped sculpted shoulder mantle / high upturned collar wrapping around upper back & shoulders.
+ */
+function buildShoulderMantleGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segU = Math.max(14, Math.round(24 * segScale));
+  const segV = Math.max(6, Math.round(10 * segScale));
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const layerVerts = (segU + 1) * (segV + 1);
+
+  [0, 1].forEach((layer) => {
+    const rOff = layer === 1 ? -0.014 : 0.0;
+    for (let iv = 0; iv <= segV; iv++) {
+      const v = iv / segV; // 0 = high neck rim, 1 = shoulder edge
+      const rad = 0.14 + v * 0.13 + rOff;
+      const y = 0.085 - v * 0.17;
+      for (let iu = 0; iu <= segU; iu++) {
+        const u = iu / segU;
+        // Wraps across back & sides (angle PI*0.24 .. PI*1.76, open at front throat)
+        const ang = Math.PI * (0.24 + u * 1.52);
+        const pleat = Math.sin(u * Math.PI * 10) * 0.011 * v;
+        const x = Math.sin(ang) * (rad + pleat);
+        const z = Math.cos(ang) * (rad * 0.86 + pleat);
+        const scallop = v > 0.7 ? Math.abs(Math.sin(u * Math.PI * 8)) * 0.018 * v : 0;
+        positions.push(x, y - scallop, z);
+        uvs.push(u, 1 - v);
+        const ao = THREE.MathUtils.clamp((layer === 1 ? 0.66 : 0.94) + pleat * 8.0, 0.48, 1.08);
+        colors.push(ao, ao, ao);
+      }
+    }
+  });
+
+  for (let iv = 0; iv < segV; iv++) {
+    for (let iu = 0; iu < segU; iu++) {
+      const a = iv * (segU + 1) + iu;
+      const b = a + 1;
+      const c = a + (segU + 1);
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+      const ia = layerVerts + a;
+      const ib = layerVerts + b;
+      const ic = layerVerts + c;
+      const id = layerVerts + d;
+      indices.push(ia, ic, ib, ib, ic, id);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Draped heavy leather butcher apron skirt with deep organic folds and leg-clearing forward sweep.
+ */
+function buildButcherApronGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segW = Math.max(10, Math.round(16 * segScale));
+  const segH = Math.max(8, Math.round(14 * segScale));
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const layerVerts = (segW + 1) * (segH + 1);
+
+  [0, 1].forEach((layer) => {
+    const thickZ = layer === 1 ? -0.014 : 0.0;
+    for (let ih = 0; ih <= segH; ih++) {
+      const v = ih / segH;
+      const y = -v * 0.42;
+      const halfW = 0.145 + v * 0.075;
+      for (let iw = 0; iw <= segW; iw++) {
+        const u = iw / segW;
+        const uc = (u - 0.5) * 2;
+        const wrap = uc * 0.62;
+        const fold = Math.sin(uc * Math.PI * 3.0) * 0.016 * v;
+        const x = Math.sin(wrap) * halfW * 1.42;
+        const zCurve = Math.cos(wrap) * 0.16 + v * 0.115 + fold + thickZ;
+        positions.push(x, y, zCurve);
+        uvs.push(u, 1 - v);
+        const shade = THREE.MathUtils.clamp((layer === 1 ? 0.6 : 0.92) + fold * 9.0 - v * 0.12, 0.45, 1.06);
+        colors.push(shade, shade, shade);
+      }
+    }
+  });
+
+  for (let ih = 0; ih < segH; ih++) {
+    for (let iw = 0; iw < segW; iw++) {
+      const a = ih * (segW + 1) + iw;
+      const b = a + 1;
+      const c = a + (segW + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+      const ia = layerVerts + a;
+      const ib = layerVerts + b;
+      const ic = layerVerts + c;
+      const id = layerVerts + d;
+      indices.push(ia, ib, ic, ib, id, ic);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Draped asymmetric diagonal cloth hip sash with pleated folds (replaces flat Escher BoxGeometry sash).
+ */
+function buildHipSashGeo(segScale = 1.0): THREE.BufferGeometry {
+  const segW = Math.max(8, Math.round(12 * segScale));
+  const segH = Math.max(8, Math.round(14 * segScale));
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const layerVerts = (segW + 1) * (segH + 1);
+
+  [0, 1].forEach((layer) => {
+    const thick = layer === 1 ? -0.01 : 0;
+    for (let ih = 0; ih <= segH; ih++) {
+      const v = ih / segH;
+      const y = -v * 0.34;
+      const w = 0.08 + v * 0.045;
+      for (let iw = 0; iw <= segW; iw++) {
+        const u = iw / segW;
+        const uc = (u - 0.5) * 2;
+        const fold = Math.sin(uc * Math.PI * 3.5) * 0.012 * (0.2 + 0.8 * v);
+        const x = uc * w - v * 0.075;
+        const z = 0.04 + v * 0.065 + fold + thick;
+        positions.push(x, y - u * 0.045 * v, z);
+        uvs.push(u, 1 - v);
+        const shade = THREE.MathUtils.clamp((layer === 1 ? 0.65 : 0.94) + fold * 10.0, 0.5, 1.06);
+        colors.push(shade, shade, shade);
+      }
+    }
+  });
+
+  for (let ih = 0; ih < segH; ih++) {
+    for (let iw = 0; iw < segW; iw++) {
+      const a = ih * (segW + 1) + iw;
+      const b = a + 1;
+      const c = a + (segW + 1);
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+      const ia = layerVerts + a;
+      const ib = layerVerts + b;
+      const ic = layerVerts + c;
+      const id = layerVerts + d;
+      indices.push(ia, ib, ic, ib, id, ic);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function getSculptGeo(tier: ModelDetailTier = 'standard'): SculptedGeoBank {
+  const existing = cachedGeosByTier.get(tier);
+  if (existing) return existing;
+
+  const segScale = tier === 'low' ? 0.48 : tier === 'standard' ? 0.76 : 1.0;
+  const sc = (n: number, min = 12) => Math.max(min, Math.round(n * segScale));
 
   const arches: BodyArchetype[] = [
     'feminine_agile',
@@ -1284,7 +2052,18 @@ export function getSculptGeo(): SculptedGeoBank {
   ];
   const torsoByArch = {} as Record<BodyArchetype, THREE.BufferGeometry>;
   arches.forEach((a) => {
-    torsoByArch[a] = buildSculptedTorsoGeo(a);
+    torsoByArch[a] = buildSculptedTorsoGeo(a, segScale);
+  });
+
+  const craniumArches: CraniumArchetype[] = [
+    'sharp_feminine',
+    'heavy_jaw',
+    'gaunt_angular',
+    'rugged_veteran',
+  ];
+  const craniumByArch = {} as Record<CraniumArchetype, THREE.BufferGeometry>;
+  craniumArches.forEach((ca) => {
+    craniumByArch[ca] = buildSculptedCraniumGeo(ca, segScale);
   });
 
   // Sculpted pelvis with iliac crest contour & hip-crease AO
@@ -1295,8 +2074,8 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.158, 0.035],
       [0.148, 0.082],
     ],
-    28,
-    48,
+    sc(28, 14),
+    sc(48, 20),
     0.72,
     (_x, _y, _z, _angle, _r, yNorm) => ({
       dx: 0,
@@ -1315,8 +2094,8 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.069, -0.82],
       [0.058, -1.0],
     ],
-    36,
-    48,
+    sc(36, 16),
+    sc(48, 20),
     1.08,
     (_x, _y, _z, angle, _r, yNorm) => {
       const quad = Math.max(0, Math.cos(angle)) * Math.sin(yNorm * Math.PI) * 0.015;
@@ -1337,8 +2116,8 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.051, -0.82],
       [0.047, -1.0],
     ],
-    36,
-    48,
+    sc(36, 16),
+    sc(48, 20),
     1.06,
     (_x, _y, _z, angle, _r, yNorm) => {
       const calfBell = Math.sin(Math.max(0, Math.min(1, (yNorm - 0.35) / 0.6)) * Math.PI);
@@ -1359,8 +2138,8 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.051, -0.9],
       [0.047, -1.0],
     ],
-    34,
-    44,
+    sc(34, 16),
+    sc(44, 18),
     1.04,
     (_x, _y, _z, angle, _r, yNorm) => {
       const bicep = Math.max(0, Math.cos(angle)) * Math.sin(yNorm * Math.PI) * 0.011;
@@ -1381,8 +2160,8 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.038, -0.92],
       [0.035, -1.0],
     ],
-    32,
-    44,
+    sc(32, 14),
+    sc(44, 18),
     1.03,
     (_x, _y, _z, angle, _r, yNorm) => {
       const ridge = Math.max(0, Math.sin(angle)) * Math.sin(yNorm * Math.PI) * 0.006;
@@ -1399,149 +2178,72 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.058, 0.095],
       [0.066, 0.122],
     ],
-    30,
-    44,
+    sc(30, 14),
+    sc(44, 18),
     1.03,
     (_x, _y, _z, angle, _r, yNorm) => {
       const tendonL = Math.exp(-Math.pow((angle - 0.52) / 0.22, 2));
       const tendonR = Math.exp(-Math.pow((angle + 0.52) / 0.22, 2));
       const env = Math.sin(yNorm * Math.PI);
       const adam = Math.exp(-Math.pow(angle / 0.2, 2)) * Math.exp(-Math.pow((yNorm - 0.56) / 0.16, 2));
-      // Deep shadow directly beneath jawline (yNorm > 0.78)
       const jawShadow = yNorm > 0.76 ? ((yNorm - 0.76) / 0.24) * 0.26 : 0;
       const ao = 1.0 - jawShadow - Math.exp(-Math.pow(angle / 0.28, 2)) * (1 - yNorm) * 0.16;
       return { dx: 0, dy: 0, dz: (tendonL + tendonR) * env * 0.005 + adam * 0.0055, ao };
     }
   );
 
-  // Sculpted anatomical cranium (60x72) with crisp facial planes & baked facial crevice AO
-  const cranium = smoothLathe(
+  const cranium = craniumByArch.rugged_veteran;
+
+  const coatSkirt = buildSplitCoatSkirtGeo(segScale);
+
+  // Seamless anatomical joint ball dome (shoulders, elbows, knees, hips, wrists, ankles)
+  const jointBall = bakeSurfaceAO(
+    new THREE.SphereGeometry(1.0, sc(20, 10), sc(14, 8)),
+    (_x, y) => 0.92 + y * 0.08
+  );
+
+  // Tapered internal lumbar/waist core bridging pelvis -> spine smoothly across twists & crouches
+  const lumbarCore = smoothLathe(
     [
-      [0.004, -0.109],
-      [0.042, -0.1],
-      [0.062, -0.084],
-      [0.084, -0.046],
-      [0.096, -0.008],
-      [0.104, 0.026],
-      [0.111, 0.068],
-      [0.104, 0.102],
-      [0.082, 0.129],
-      [0.046, 0.146],
-      [0.004, 0.152],
+      [0.118, -0.055],
+      [0.132, -0.01],
+      [0.138, 0.042],
+      [0.146, 0.095],
+      [0.136, 0.128],
     ],
-    60,
-    72,
-    1.14,
-    (x, y, _z, angle, _r, _yNorm) => {
-      const front = Math.max(0, Math.cos(angle));
-      const back = Math.max(0, -Math.cos(angle));
-      let dz = 0;
-      let dx = 0;
-      let ao = 1.0;
-
-      if (front > 0.08) {
-        // Sculpted brow ridge & glabella
-        const brow =
-          Math.exp(-Math.pow((y - 0.047) / 0.016, 2)) * Math.exp(-Math.pow(angle / 0.72, 2));
-        dz += brow * 0.015;
-        // Deep orbital eye sockets with baked miniature-paint eye-socket wash
-        const eyeL =
-          Math.exp(-Math.pow((y - 0.022) / 0.016, 2)) * Math.exp(-Math.pow((angle - 0.36) / 0.18, 2));
-        const eyeR =
-          Math.exp(-Math.pow((y - 0.022) / 0.016, 2)) * Math.exp(-Math.pow((angle + 0.36) / 0.18, 2));
-        dz -= (eyeL + eyeR) * 0.017;
-        ao -= (eyeL + eyeR) * 0.36;
-
-        // Crisp nasal bridge, tip & under-nose philtrum shadow
-        const noseBridge =
-          Math.exp(-Math.pow((y - 0.006) / 0.022, 2)) * Math.exp(-Math.pow(angle / 0.12, 2));
-        const noseTip =
-          Math.exp(-Math.pow((y + 0.01) / 0.011, 2)) * Math.exp(-Math.pow(angle / 0.14, 2));
-        const underNose =
-          Math.exp(-Math.pow((y + 0.024) / 0.009, 2)) * Math.exp(-Math.pow(angle / 0.18, 2));
-        dz += noseBridge * 0.018 + noseTip * 0.01;
-        ao -= underNose * 0.22;
-
-        // Defined upper/lower lip planes with dark mouth parting line
-        const upperLip =
-          Math.exp(-Math.pow((y + 0.039) / 0.008, 2)) * Math.exp(-Math.pow(angle / 0.24, 2));
-        const mouthCrease =
-          Math.exp(-Math.pow((y + 0.049) / 0.005, 2)) * Math.exp(-Math.pow(angle / 0.24, 2));
-        const lowerLip =
-          Math.exp(-Math.pow((y + 0.058) / 0.0085, 2)) * Math.exp(-Math.pow(angle / 0.21, 2));
-        dz += (upperLip + lowerLip) * 0.0095 - mouthCrease * 0.0085;
-        ao -= mouthCrease * 0.3;
-
-        // Strong chin + under-lip cleft shadow
-        const chin =
-          Math.exp(-Math.pow((y + 0.084) / 0.018, 2)) * Math.exp(-Math.pow(angle / 0.26, 2));
-        const labiomental =
-          Math.exp(-Math.pow((y + 0.068) / 0.008, 2)) * Math.exp(-Math.pow(angle / 0.22, 2));
-        dz += chin * 0.016 - labiomental * 0.004;
-        ao -= labiomental * 0.18;
-
-        // High sculpted cheekbones & shadowed hollow cheeks beneath
-        const cheek =
-          Math.exp(-Math.pow((y + 0.01) / 0.021, 2)) *
-          (Math.exp(-Math.pow((angle - 0.56) / 0.23, 2)) +
-            Math.exp(-Math.pow((angle + 0.56) / 0.23, 2)));
-        const cheekHollow =
-          Math.exp(-Math.pow((y + 0.052) / 0.02, 2)) *
-          (Math.exp(-Math.pow((angle - 0.54) / 0.21, 2)) +
-            Math.exp(-Math.pow((angle + 0.54) / 0.21, 2)));
-        dx += Math.sign(x || 1) * (cheek * 0.011 - cheekHollow * 0.0055);
-        dz += cheek * 0.0085;
-        ao -= cheekHollow * 0.16;
-      }
-      if (y < -0.088) {
-        ao -= ((-0.088 - y) / 0.022) * 0.26;
-      }
-      if (back > 0.2 && y > -0.02 && y < 0.09) {
-        const occ = Math.exp(-Math.pow((y - 0.032) / 0.048, 2));
-        dz -= back * occ * 0.012;
-      }
-      return { dx, dy: 0, dz, ao };
-    }
+    sc(16, 8),
+    sc(28, 14),
+    0.66,
+    (_x, _y, _z, _angle, _r, yNorm) => ({
+      dx: 0,
+      dy: 0,
+      dz: 0,
+      ao: 0.78 + Math.sin(yNorm * Math.PI) * 0.14,
+    })
   );
 
-  // High-poly pleated open-front longcoat skirt with generous stride slit & billowing rear flare so legs NEVER clip!
-  const coatSkirt = new THREE.CylinderGeometry(
-    0.208,
-    0.375,
-    0.54,
-    60,
-    16,
-    true,
-    Math.PI * 0.36,
-    Math.PI * 1.28
+  // Contoured flared sleeve/armor joint collar bridging wrists, ankles, neck, elbows & knees
+  const jointCollar = smoothLathe(
+    [
+      [1.06, -0.5],
+      [0.95, -0.18],
+      [0.92, 0.0],
+      [0.96, 0.2],
+      [1.08, 0.5],
+    ],
+    sc(14, 8),
+    sc(24, 12),
+    1.0,
+    (_x, _y, _z, _angle, _r, yNorm) => ({
+      dx: 0,
+      dy: 0,
+      dz: 0,
+      ao: 0.84 + Math.sin(yNorm * Math.PI) * 0.18,
+    })
   );
-  const cPos = coatSkirt.attributes.position;
-  const cCols = new Float32Array(cPos.count * 3);
-  for (let i = 0; i < cPos.count; i++) {
-    const x = cPos.getX(i);
-    const y = cPos.getY(i);
-    const z = cPos.getZ(i);
-    const angle = Math.atan2(x, z);
-    const foldWeight = Math.max(0, (0.27 - y) / 0.54);
-    const ripple =
-      (Math.sin(angle * 9) * 0.018 + Math.sin(angle * 17 + 0.7) * 0.007) *
-      foldWeight *
-      foldWeight;
-    const len = Math.hypot(x, z) + 0.0001;
-    // Extra rear/side billow so trailing boots & calves stay completely inside/clear of the coat tail
-    const rearSweep = z < 0 ? Math.abs(z / len) * foldWeight * foldWeight * 0.14 : 0;
-    cPos.setX(i, x + (x / len) * (ripple + foldWeight * 0.032));
-    cPos.setZ(i, z + (z / len) * ripple - rearSweep);
-    const foldAO = THREE.MathUtils.clamp(0.88 + ripple * 16.0 - foldWeight * 0.1, 0.52, 1.06);
-    cCols[i * 3] = foldAO;
-    cCols[i * 3 + 1] = foldAO;
-    cCols[i * 3 + 2] = foldAO;
-  }
-  coatSkirt.setAttribute('color', new THREE.BufferAttribute(cCols, 3));
-  coatSkirt.computeVertexNormals();
 
   // Contoured armored gorget neck guard with baked inner-collar AO
-  const collarGorget = new THREE.TorusGeometry(0.112, 0.022, 16, 40, Math.PI * 1.25);
+  const collarGorget = new THREE.TorusGeometry(0.112, 0.022, sc(16, 8), sc(40, 18), Math.PI * 1.25);
   collarGorget.rotateX(Math.PI / 2);
   collarGorget.rotateZ(-Math.PI * 0.125);
   collarGorget.computeVertexNormals();
@@ -1561,8 +2263,8 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.016, 0.056],
       [0.002, 0.058],
     ],
-    26,
-    28,
+    sc(26, 12),
+    sc(28, 12),
     1.0,
     (_x, _y, _z, angle, _r, yNorm) => {
       const groove = Math.sin(yNorm * Math.PI * 8) * Math.sin(angle * 6);
@@ -1581,8 +2283,8 @@ export function getSculptGeo(): SculptedGeoBank {
       [0.016, 0.04],
       [0.002, 0.042],
     ],
-    22,
-    28,
+    sc(22, 12),
+    sc(28, 14),
     1.12,
     (_x, y, _z, angle) => {
       const front = Math.max(0, Math.cos(angle));
@@ -1595,8 +2297,9 @@ export function getSculptGeo(): SculptedGeoBank {
     }
   );
 
-  cachedGeos = {
+  const bank: SculptedGeoBank = {
     torsoByArch,
+    craniumByArch,
     pelvis,
     thigh,
     shin,
@@ -1614,8 +2317,8 @@ export function getSculptGeo(): SculptedGeoBank {
     greave: buildCurvedGuardGeo(0.105, 0.22, 2.1),
     collarGorget,
     coatSkirt,
-    drapedCape: buildDrapedCapeGeo(),
-    sculptedTabard: buildSculptedTabardGeo(),
+    drapedCape: buildDrapedCapeGeo(segScale),
+    sculptedTabard: buildSculptedTabardGeo(segScale),
     sculptedTasset: buildSculptedTassetGeo(),
     sculptedHood: buildSculptedHoodGeo(),
     sculptedTacticalHelm: buildSculptedTacticalHelmGeo(),
@@ -1627,6 +2330,16 @@ export function getSculptGeo(): SculptedGeoBank {
     grenade,
     canteen: buildBeveledAccessoryBox(0.072, 0.098, 0.048, 0.018),
     skullCharm,
+    swallowtailBanner: buildSwallowtailBannerGeo(segScale),
+    pennantBanner: buildPennantBannerGeo(segScale),
+    shoulderMantle: buildShoulderMantleGeo(segScale),
+    butcherApron: buildButcherApronGeo(segScale),
+    hipSash: buildHipSashGeo(segScale),
+    tatteredClothStrip: buildTatteredClothStripGeo(segScale),
+    jointBall,
+    lumbarCore,
+    jointCollar,
   };
-  return cachedGeos;
+  cachedGeosByTier.set(tier, bank);
+  return bank;
 }

@@ -742,11 +742,49 @@ export function buildArenaTerrain(
   // Fragile catwalk non-overlapping X hazard stripes (staggered Y so zero coplanar faces ever collide!)
   const fragileStripeGeo = makeBeveledBox(TILE_SIZE * 0.86, 0.018, 0.21, 0.005);
 
-  // Composite Bulkhead geometries
-  const bulkheadCoreGeo = makeBeveledBox(TILE_SIZE * 0.88, 1.92, TILE_SIZE * 0.88, 0.03);
-  const bulkheadCapGeo = makeBeveledBox(TILE_SIZE * 0.96, 0.2, TILE_SIZE * 0.96, 0.04);
-  const buttressGeo = makeBeveledBox(0.26, 1.85, 0.26, 0.03);
+  // Continuous Connected Bulkhead & High-Wall Architectural Geometries (Zero-Gap Runs, Corner Pillars & End-Caps)
+  const WALL_T = 1.24;
+  const WALL_CAP_T = 1.38;
+  const PILLAR_W = 1.5;
+  const PILLAR_CAP_W = 1.66;
+  const ENDCAP_W = 1.38;
+
+  // Straight full-span segments (span exact TILE_SIZE = 2.0 along local X, thickness along Z)
+  const wallStraightLowerGeo = track(new THREE.BoxGeometry(TILE_SIZE, 1.92, WALL_T));
+  const wallStraightCapGeo = track(new THREE.BoxGeometry(TILE_SIZE, 0.18, WALL_CAP_T));
+  const wallStraightMidBeltGeo = track(new THREE.BoxGeometry(TILE_SIZE, 0.2, WALL_T + 0.08));
+  const wallStraightUpperGeo = track(new THREE.BoxGeometry(TILE_SIZE, 1.42, WALL_T - 0.08));
+  const wallStraightUpperCapGeo = track(new THREE.BoxGeometry(TILE_SIZE, 0.18, WALL_CAP_T - 0.04));
+
+  // Directional half-span arms (extend from tile center 0 to exact tile edge +1.0 along local +Z)
+  const wallArmLowerGeo = track(new THREE.BoxGeometry(WALL_T, 1.92, TILE_SIZE * 0.5));
+  const wallArmCapGeo = track(new THREE.BoxGeometry(WALL_CAP_T, 0.18, TILE_SIZE * 0.5));
+  const wallArmMidBeltGeo = track(new THREE.BoxGeometry(WALL_T + 0.08, 0.2, TILE_SIZE * 0.5));
+  const wallArmUpperGeo = track(new THREE.BoxGeometry(WALL_T - 0.08, 1.42, TILE_SIZE * 0.5));
+  const wallArmUpperCapGeo = track(new THREE.BoxGeometry(WALL_CAP_T - 0.04, 0.18, TILE_SIZE * 0.5));
+
+  // Heavy Structural Corner / T-Junction / 4-Way / Standalone Anchor Pillars
+  const wallPillarLowerGeo = makeBeveledBox(PILLAR_W, 1.96, PILLAR_W, 0.03);
+  const wallPillarCapGeo = makeBeveledBox(PILLAR_CAP_W, 0.22, PILLAR_CAP_W, 0.035);
+  const wallPillarMidBeltGeo = makeBeveledBox(PILLAR_W + 0.1, 0.22, PILLAR_W + 0.1, 0.025);
+  const wallPillarUpperGeo = makeBeveledBox(PILLAR_W - 0.08, 1.46, PILLAR_W - 0.08, 0.03);
+  const wallPillarUpperCapGeo = makeBeveledBox(PILLAR_CAP_W - 0.04, 0.24, PILLAR_CAP_W - 0.04, 0.035);
+  const wallPillarPlinthGeo = makeBeveledBox(PILLAR_W + 0.14, 0.18, PILLAR_W + 0.14, 0.02);
+
+  // Armored Terminal End-Cap Pier & Bumper Plates (for free terminal wall ends)
+  const wallEndPierLowerGeo = makeBeveledBox(ENDCAP_W, 1.95, ENDCAP_W, 0.03);
+  const wallEndPierCapGeo = makeBeveledBox(ENDCAP_W + 0.16, 0.21, ENDCAP_W + 0.16, 0.035);
+  const wallEndPierMidBeltGeo = makeBeveledBox(ENDCAP_W + 0.1, 0.22, ENDCAP_W + 0.1, 0.025);
+  const wallEndPierUpperGeo = makeBeveledBox(ENDCAP_W - 0.08, 1.45, ENDCAP_W - 0.08, 0.03);
+  const wallEndBumperGeo = makeBeveledBox(WALL_T * 0.78, 1.62, 0.14, 0.02);
+  const wallEndHazardGeo = track(new THREE.BoxGeometry(WALL_T * 0.72, 0.22, 0.17));
+
+  const buttressGeo = makeBeveledBox(0.24, 1.88, 0.24, 0.025);
+  const tallButtressGeo = makeBeveledBox(0.24, 3.34, 0.24, 0.025);
+  const wallRibGeo = makeBeveledBox(0.18, 1.84, 0.14, 0.02);
+  const tallWallRibGeo = makeBeveledBox(0.18, 3.28, 0.14, 0.02);
   const sconceGeo = makeBeveledBox(0.24, 0.13, 0.12, 0.02);
+  const wallSignGeo = track(new THREE.PlaneGeometry(1.06, 0.52));
 
   // High-Poly Composite Pillar geometries
   const pillarGeo = track(new THREE.CylinderGeometry(0.66, 0.78, 2.55, 44));
@@ -827,6 +865,347 @@ export function buildArenaTerrain(
 
   const tileLookup = new Map<string, ArenaTile>();
   arena.tiles.forEach((t) => tileLookup.set(`${t.x},${t.z}`, t));
+
+  // Helper: determine whether a wall tile (bulkhead/high_wall) connects seamlessly in direction (dx, dz)
+  const isDoorwayHorizontal = (t: ArenaTile): boolean => {
+    const lb = tileLookup.get(`${t.x - 1},${t.z}`)?.type === 'blocked';
+    const rb = tileLookup.get(`${t.x + 1},${t.z}`)?.type === 'blocked';
+    return lb || rb;
+  };
+
+  const connectsWallTo = (tile: ArenaTile, dx: number, dz: number): boolean => {
+    const nx = tile.x + dx;
+    const nz = tile.z + dz;
+    // Zone Mortalis outer hull walls enclose North, West & East edges at ground level
+    if (nx < 0 || nx >= arena.width || nz < 0 || nz >= arena.depth) {
+      return arena.boardStyle === 'zone_mortalis' && tile.elevation === 0 && nz < arena.depth;
+    }
+    const nb = tileLookup.get(`${nx},${nz}`);
+    if (!nb || nb.elevation !== tile.elevation) return false;
+    if (nb.propType === 'bulkhead' || nb.propType === 'high_wall' || nb.propType === 'pillar') {
+      return true;
+    }
+    if (nb.propType === 'doorway') {
+      const doorHoriz = isDoorwayHorizontal(nb);
+      return (dx !== 0 && doorHoriz) || (dz !== 0 && !doorHoriz);
+    }
+    return false;
+  };
+
+  // Helper: build a continuous connected wall tile (straight run, L/T/cross pillar, armored end-cap, or bastion)
+  const buildConnectedWallGroup = (tile: ArenaTile, isHigh: boolean): THREE.Group => {
+    const group = new THREE.Group();
+    const hasN = connectsWallTo(tile, 0, -1);
+    const hasS = connectsWallTo(tile, 0, 1);
+    const hasE = connectsWallTo(tile, 1, 0);
+    const hasW = connectsWallTo(tile, -1, 0);
+    const degree = (hasN ? 1 : 0) + (hasS ? 1 : 0) + (hasE ? 1 : 0) + (hasW ? 1 : 0);
+
+    const isStraightEW = hasE && hasW && !hasN && !hasS;
+    const isStraightNS = hasN && hasS && !hasE && !hasW;
+    const isStraight = isStraightEW || isStraightNS;
+    const isEndCap = degree === 1;
+
+    const addWallArm = (rotY: number) => {
+      const arm = new THREE.Group();
+      arm.rotation.y = rotY;
+      const lower = new THREE.Mesh(wallArmLowerGeo, bulkheadMat);
+      lower.position.set(0, 0.96, 0.5);
+      lower.castShadow = true;
+      lower.receiveShadow = true;
+      arm.add(lower);
+
+      if (isHigh) {
+        const mid = new THREE.Mesh(wallArmMidBeltGeo, hazardMat);
+        mid.position.set(0, 1.94, 0.5);
+        const upper = new THREE.Mesh(wallArmUpperGeo, steelMat);
+        upper.position.set(0, 2.66, 0.5);
+        upper.castShadow = true;
+        upper.receiveShadow = true;
+        const cap = new THREE.Mesh(wallArmUpperCapGeo, darkIronMat);
+        cap.position.set(0, 3.42, 0.5);
+        cap.castShadow = true;
+        arm.add(mid, upper, cap);
+      } else {
+        const cap = new THREE.Mesh(wallArmCapGeo, darkIronMat);
+        cap.position.set(0, 1.98, 0.5);
+        cap.castShadow = true;
+        arm.add(cap);
+      }
+      group.add(arm);
+    };
+
+    const addExposedFaceDressing = (
+      rotY: number,
+      surfaceZ: number,
+      includeFullDetails: boolean,
+      showSign: boolean
+    ) => {
+      const face = new THREE.Group();
+      face.rotation.y = rotY;
+
+      // Vertical copper conduit + clamping collars cleanly mounted on exposed wall face
+      const conduit = new THREE.Mesh(wallConduitGeo, copperMat);
+      conduit.position.set(-0.44, 0.96, surfaceZ + 0.035);
+      face.add(conduit);
+      [0.44, 1.44].forEach((cy) => {
+        const cl = new THREE.Mesh(wallClampGeo, darkIronMat);
+        cl.rotation.x = Math.PI / 2;
+        cl.position.set(-0.44, cy, surfaceZ + 0.035);
+        face.add(cl);
+      });
+
+      if (includeFullDetails) {
+        const jBox = new THREE.Mesh(junctionBoxGeo, darkIronMat);
+        jBox.position.set(0.46, isHigh ? 2.52 : 1.38, surfaceZ + 0.04);
+        const jLed = new THREE.Mesh(ledDotGeo, greenLedMat);
+        jLed.position.set(0.46, isHigh ? 2.6 : 1.46, surfaceZ + 0.115);
+        face.add(jBox, jLed);
+
+        const sconce = new THREE.Mesh(sconceGeo, amberLampMat);
+        sconce.position.set(0, isHigh ? 2.74 : 1.56, surfaceZ + 0.045);
+        face.add(sconce);
+        beaconLights.push(sconce);
+
+        if (showSign) {
+          const plate = new THREE.Mesh(wallSignGeo, signMat);
+          plate.position.set(0, 1.04, surfaceZ + 0.04);
+          face.add(plate);
+        }
+      }
+
+      // Parapet battlements along exposed upper wall edge
+      [-0.48, 0.48].forEach((cx) => {
+        const merlon = new THREE.Mesh(crenellationGeo, steelMat);
+        merlon.position.set(cx, isHigh ? 3.6 : 2.16, surfaceZ - 0.02);
+        face.add(merlon);
+      });
+
+      group.add(face);
+    };
+
+    if (isStraight) {
+      // Seamless continuous wall span (exact 2.0u length, ZERO seam gap between consecutive chunks!)
+      const span = new THREE.Group();
+      if (isStraightNS) span.rotation.y = Math.PI / 2;
+
+      const lower = new THREE.Mesh(wallStraightLowerGeo, bulkheadMat);
+      lower.position.y = 0.96;
+      lower.castShadow = true;
+      lower.receiveShadow = true;
+      span.add(lower);
+
+      if (isHigh) {
+        const mid = new THREE.Mesh(wallStraightMidBeltGeo, hazardMat);
+        mid.position.y = 1.94;
+        const upper = new THREE.Mesh(wallStraightUpperGeo, steelMat);
+        upper.position.y = 2.66;
+        upper.castShadow = true;
+        upper.receiveShadow = true;
+        const cap = new THREE.Mesh(wallStraightUpperCapGeo, darkIronMat);
+        cap.position.y = 3.42;
+        cap.castShadow = true;
+        span.add(mid, upper, cap);
+      } else {
+        const cap = new THREE.Mesh(wallStraightCapGeo, darkIronMat);
+        cap.position.y = 1.98;
+        cap.castShadow = true;
+        span.add(cap);
+      }
+
+      // Structural vertical wall seam pilasters framing the modular bay along both exposed faces
+      const ribGeoUse = isHigh ? tallWallRibGeo : wallRibGeo;
+      const ribY = isHigh ? 1.66 : 0.94;
+      [-0.86, 0.86].forEach((rx) => {
+        [-1, 1].forEach((sz) => {
+          const rib = new THREE.Mesh(ribGeoUse, darkIronMat);
+          rib.position.set(rx, ribY, sz * (WALL_T * 0.5 + 0.02));
+          span.add(rib);
+
+          const gusset = new THREE.Mesh(gussetGeo, steelMat);
+          gusset.position.set(rx, 0.21, sz * (WALL_T * 0.5 + 0.1));
+          gusset.rotation.x = sz > 0 ? -0.36 : 0.36;
+          span.add(gusset);
+        });
+      });
+
+      group.add(span);
+
+      // Dress camera-facing exposed side with conduit, sconce, junction box & occasional stencil sign
+      const primaryFaceRot = isStraightEW ? 0 : Math.PI / 2;
+      addExposedFaceDressing(
+        primaryFaceRot,
+        WALL_T * 0.5,
+        true,
+        isHigh || (tile.x + tile.z) % 2 === 0
+      );
+      // Light dressing on opposite exposed face so the corridor reads richly from both sides
+      addExposedFaceDressing(primaryFaceRot + Math.PI, WALL_T * 0.5, false, false);
+    } else if (isEndCap) {
+      // Terminal wall end: armored end-cap pier + 1 flush wall arm + heavy front bumper & gussets
+      const lower = new THREE.Mesh(wallEndPierLowerGeo, bulkheadMat);
+      lower.position.y = 0.975;
+      lower.castShadow = true;
+      lower.receiveShadow = true;
+      group.add(lower);
+
+      const plinth = new THREE.Mesh(wallPillarPlinthGeo, darkIronMat);
+      plinth.position.y = 0.09;
+      plinth.scale.set(0.92, 1, 0.92);
+      group.add(plinth);
+
+      if (isHigh) {
+        const mid = new THREE.Mesh(wallEndPierMidBeltGeo, hazardMat);
+        mid.position.y = 1.96;
+        const upper = new THREE.Mesh(wallEndPierUpperGeo, steelMat);
+        upper.position.y = 2.68;
+        upper.castShadow = true;
+        upper.receiveShadow = true;
+        const cap = new THREE.Mesh(wallEndPierCapGeo, darkIronMat);
+        cap.position.y = 3.46;
+        cap.castShadow = true;
+        group.add(mid, upper, cap);
+      } else {
+        const cap = new THREE.Mesh(wallEndPierCapGeo, darkIronMat);
+        cap.position.y = 2.02;
+        cap.castShadow = true;
+        group.add(cap);
+      }
+
+      // Connect the single arm flush to its neighbor, and armor the opposite free terminal face!
+      let connRotY = 0;
+      if (hasS) connRotY = 0;
+      else if (hasN) connRotY = Math.PI;
+      else if (hasE) connRotY = Math.PI / 2;
+      else if (hasW) connRotY = -Math.PI / 2;
+      addWallArm(connRotY);
+
+      const endFaceRotY = connRotY + Math.PI;
+      const capPlateGrp = new THREE.Group();
+      capPlateGrp.rotation.y = endFaceRotY;
+      const bumper = new THREE.Mesh(wallEndBumperGeo, steelMat);
+      bumper.position.set(0, 0.92, ENDCAP_W * 0.5 + 0.04);
+      bumper.castShadow = true;
+      const hazardStrip = new THREE.Mesh(wallEndHazardGeo, hazardMat);
+      hazardStrip.position.set(0, 0.3, ENDCAP_W * 0.5 + 0.05);
+      capPlateGrp.add(bumper, hazardStrip);
+
+      // Flanking steel base gussets bracing the terminal end-cap into the deck
+      [-0.44, 0.44].forEach((gx) => {
+        const gusset = new THREE.Mesh(gussetGeo, darkIronMat);
+        gusset.position.set(gx, 0.21, ENDCAP_W * 0.5 + 0.14);
+        gusset.rotation.x = -0.36;
+        capPlateGrp.add(gusset);
+      });
+      group.add(capPlateGrp);
+
+      // Corner armored ribs on the end-cap pier
+      const ribGeoUse = isHigh ? tallButtressGeo : buttressGeo;
+      const ribY = isHigh ? 1.68 : 0.95;
+      const cr = ENDCAP_W * 0.5 - 0.04;
+      [
+        [-cr, -cr],
+        [cr, -cr],
+        [-cr, cr],
+        [cr, cr],
+      ].forEach(([bx, bz]) => {
+        const rib = new THREE.Mesh(ribGeoUse, darkIronMat);
+        rib.position.set(bx, ribY, bz);
+        group.add(rib);
+      });
+
+      // Dress the terminal end face with sconce & conduit
+      addExposedFaceDressing(endFaceRotY, ENDCAP_W * 0.5 + 0.08, true, false);
+    } else {
+      // Corner (L), T-Junction, 4-Way Cross, or Standalone Bastion: heavy structural anchor pillar + arms!
+      const lower = new THREE.Mesh(wallPillarLowerGeo, bulkheadMat);
+      lower.position.y = 0.98;
+      lower.castShadow = true;
+      lower.receiveShadow = true;
+      group.add(lower);
+
+      const plinth = new THREE.Mesh(wallPillarPlinthGeo, darkIronMat);
+      plinth.position.y = 0.09;
+      group.add(plinth);
+
+      if (isHigh) {
+        const mid = new THREE.Mesh(wallPillarMidBeltGeo, hazardMat);
+        mid.position.y = 1.96;
+        const upper = new THREE.Mesh(wallPillarUpperGeo, steelMat);
+        upper.position.y = 2.69;
+        upper.castShadow = true;
+        upper.receiveShadow = true;
+        const cap = new THREE.Mesh(wallPillarUpperCapGeo, darkIronMat);
+        cap.position.y = 3.48;
+        cap.castShadow = true;
+        group.add(mid, upper, cap);
+      } else {
+        const cap = new THREE.Mesh(wallPillarCapGeo, darkIronMat);
+        cap.position.y = 2.04;
+        cap.castShadow = true;
+        group.add(cap);
+      }
+
+      // Four heavy corner armored buttresses + base gussets on exposed pillar corners
+      const ribGeoUse = isHigh ? tallButtressGeo : buttressGeo;
+      const ribY = isHigh ? 1.68 : 0.96;
+      const cr = PILLAR_W * 0.5 - 0.04;
+      [
+        [-cr, -cr],
+        [cr, -cr],
+        [-cr, cr],
+        [cr, cr],
+      ].forEach(([bx, bz]) => {
+        const rib = new THREE.Mesh(ribGeoUse, darkIronMat);
+        rib.position.set(bx, ribY, bz);
+        group.add(rib);
+
+        const gussetExposedZ = (bz > 0 && !hasS) || (bz < 0 && !hasN);
+        if (gussetExposedZ) {
+          const gusset = new THREE.Mesh(gussetGeo, steelMat);
+          gusset.position.set(bx, 0.21, bz + (bz > 0 ? 0.14 : -0.14));
+          gusset.rotation.x = bz > 0 ? -0.35 : 0.35;
+          group.add(gusset);
+        }
+      });
+
+      // Attach flush half-span wall arms in every connected direction
+      if (hasS) addWallArm(0);
+      if (hasN) addWallArm(Math.PI);
+      if (hasE) addWallArm(Math.PI / 2);
+      if (hasW) addWallArm(-Math.PI / 2);
+
+      // Rooftop exhaust vent cowl on corner / junction anchor pillars
+      const ventY = isHigh ? 3.74 : 2.3;
+      const roofPipe = new THREE.Mesh(roofPipeGeo, rustMat);
+      roofPipe.position.set(-0.28, ventY, -0.22);
+      const roofRim = new THREE.Mesh(roofRimGeo, darkIronMat);
+      roofRim.rotation.x = Math.PI / 2;
+      roofRim.position.set(-0.28, ventY + 0.22, -0.22);
+      group.add(roofPipe, roofRim);
+
+      // Pick the first exposed face (S -> E -> W -> N) for sconce, junction box & stencil plate
+      const exposedFaces: { rotY: number; exposed: boolean }[] = [
+        { rotY: 0, exposed: !hasS },
+        { rotY: Math.PI / 2, exposed: !hasE },
+        { rotY: -Math.PI / 2, exposed: !hasW },
+        { rotY: Math.PI, exposed: !hasN },
+      ];
+      let dressedPrimary = false;
+      for (const f of exposedFaces) {
+        if (!f.exposed) continue;
+        addExposedFaceDressing(
+          f.rotY,
+          PILLAR_W * 0.5,
+          !dressedPrimary,
+          !dressedPrimary && (isHigh || (tile.x + tile.z) % 2 === 0)
+        );
+        dressedPrimary = true;
+      }
+    }
+
+    return group;
+  };
 
   const pos = new THREE.Vector3();
 
@@ -1210,93 +1589,8 @@ export function buildArenaTerrain(
     const ySurface = tile.elevation * ELEVATION_STEP;
 
     if (tile.propType === 'high_wall') {
-      // Extra-tall multi-story Sector Mechanicus sightline-breaking bulkhead bastion (3.35u tall!)
-      const highGroup = new THREE.Group();
-      const lower = new THREE.Mesh(bulkheadCoreGeo, bulkheadMat);
-      lower.position.y = 0.96;
-      lower.castShadow = true;
-      lower.receiveShadow = true;
-      highGroup.add(lower);
-
-      const upper = new THREE.Mesh(
-        track(new THREE.BoxGeometry(TILE_SIZE * 0.84, 1.45, TILE_SIZE * 0.84)),
-        steelMat
-      );
-      upper.position.y = 2.62;
-      upper.castShadow = true;
-      upper.receiveShadow = true;
-      highGroup.add(upper);
-
-      const midBelt = new THREE.Mesh(bulkheadCapGeo, hazardMat);
-      midBelt.position.y = 1.92;
-      highGroup.add(midBelt);
-
-      const topCap = new THREE.Mesh(bulkheadCapGeo, darkIronMat);
-      topCap.position.y = 3.38;
-      highGroup.add(topCap);
-
-      // Tall corner structural buttresses + base gusset brackets
-      [
-        [-0.82, -0.82],
-        [0.82, -0.82],
-        [-0.82, 0.82],
-        [0.82, 0.82],
-      ].forEach(([bx, bz]) => {
-        const tallRib = new THREE.Mesh(
-          track(new THREE.BoxGeometry(0.24, 3.3, 0.24)),
-          darkIronMat
-        );
-        tallRib.position.set(bx, 1.66, bz);
-        highGroup.add(tallRib);
-
-        const gusset = new THREE.Mesh(gussetGeo, steelMat);
-        gusset.position.set(bx, 0.22, bz + (bz > 0 ? 0.14 : -0.14));
-        gusset.rotation.x = bz > 0 ? -0.35 : 0.35;
-        highGroup.add(gusset);
-      });
-
-      // Surface-mounted vertical conduit pipe + clamping collars & junction box
-      [-0.52, 0.52].forEach((cx, idx) => {
-        const conduit = new THREE.Mesh(wallConduitGeo, idx === 0 ? copperMat : rustMat);
-        conduit.position.set(cx, 1.0, 0.89);
-        highGroup.add(conduit);
-        [0.45, 1.45].forEach((cy) => {
-          const cl = new THREE.Mesh(wallClampGeo, darkIronMat);
-          cl.rotation.x = Math.PI / 2;
-          cl.position.set(cx, cy, 0.89);
-          highGroup.add(cl);
-        });
-      });
-
-      const jBox = new THREE.Mesh(junctionBoxGeo, darkIronMat);
-      jBox.position.set(0.56, 2.55, 0.88);
-      const jLed = new THREE.Mesh(ledDotGeo, greenLedMat);
-      jLed.position.set(0.56, 2.63, 0.96);
-      highGroup.add(jBox, jLed);
-
-      // Rooftop crenellations & exhaust vent cowl
-      [-0.52, 0.52].forEach((cx) => {
-        const merlon = new THREE.Mesh(crenellationGeo, steelMat);
-        merlon.position.set(cx, 3.58, 0.82);
-        highGroup.add(merlon);
-      });
-      const highVent = new THREE.Mesh(roofPipeGeo, rustMat);
-      highVent.position.set(-0.28, 3.65, -0.2);
-      const highVentRim = new THREE.Mesh(roofRimGeo, darkIronMat);
-      highVentRim.rotation.x = Math.PI / 2;
-      highVentRim.position.set(-0.28, 3.86, -0.2);
-      highGroup.add(highVent, highVentRim);
-
-      // Mounted amber sconce & stencil signage
-      const sconce = new THREE.Mesh(sconceGeo, amberLampMat);
-      sconce.position.set(0, 2.75, 0.88);
-      highGroup.add(sconce);
-      beaconLights.push(sconce);
-
-      const plate = new THREE.Mesh(track(new THREE.PlaneGeometry(1.15, 0.58)), signMat);
-      plate.position.set(0, 1.15, 0.91);
-      highGroup.add(plate);
-
+      // Extra-tall multi-story connected Sector Mechanicus bulkhead bastion (3.5u tall, zero-gap runs!)
+      const highGroup = buildConnectedWallGroup(tile, true);
       highGroup.position.set(pos.x, ySurface, pos.z);
       terrainGroup.add(highGroup);
     } else if (tile.propType === 'container') {
@@ -1396,29 +1690,29 @@ export function buildArenaTerrain(
       const rightBlocked = tileLookup.get(`${tile.x + 1},${tile.z}`)?.type === 'blocked';
       const horizontalWall = leftBlocked || rightBlocked;
 
-      const jambGeo = makeBeveledBox(0.38, 2.05, 0.56, 0.03);
+      const jambGeo = makeBeveledBox(0.42, 2.05, 0.84, 0.03);
       const leftJamb = new THREE.Mesh(jambGeo, steelMat);
-      leftJamb.position.set(-0.78, 1.02, 0);
+      leftJamb.position.set(-0.81, 1.02, 0);
       leftJamb.castShadow = true;
       const rightJamb = new THREE.Mesh(jambGeo, steelMat);
-      rightJamb.position.set(0.78, 1.02, 0);
+      rightJamb.position.set(0.81, 1.02, 0);
       rightJamb.castShadow = true;
 
       // Flanking hydraulic lift ram pistons on both jambs
-      [-0.78, 0.78].forEach((jx) => {
+      [-0.8, 0.8].forEach((jx) => {
         const ramOuter = new THREE.Mesh(doorRamOuterGeo, rustMat);
-        ramOuter.position.set(jx, 0.76, 0.31);
+        ramOuter.position.set(jx, 0.76, 0.44);
         const ramRod = new THREE.Mesh(doorRamRodGeo, steelMat);
-        ramRod.position.set(jx, 1.56, 0.31);
+        ramRod.position.set(jx, 1.56, 0.44);
         doorGroup.add(ramOuter, ramRod);
       });
 
       // Wall keypad control panel + status LED on right jamb
       const keypad = new THREE.Mesh(junctionBoxGeo, darkIronMat);
-      keypad.position.set(0.84, 1.08, 0.31);
+      keypad.position.set(0.84, 1.08, 0.44);
       keypad.scale.set(0.7, 0.75, 0.7);
       const padLed = new THREE.Mesh(ledDotGeo, greenLedMat);
-      padLed.position.set(0.84, 1.14, 0.365);
+      padLed.position.set(0.84, 1.14, 0.495);
       doorGroup.add(keypad, padLed);
 
       // Raised metallic floor threshold tread bar
@@ -1427,7 +1721,7 @@ export function buildArenaTerrain(
       doorGroup.add(threshold);
 
       const lintel = new THREE.Mesh(
-        makeBeveledBox(TILE_SIZE * 0.96, 0.36, 0.62, 0.035),
+        makeBeveledBox(TILE_SIZE, 0.36, 0.9, 0.035),
         hazardMat
       );
       lintel.position.set(0, 1.98, 0);
@@ -1496,7 +1790,7 @@ export function buildArenaTerrain(
         })
       );
       const statusLamp = new THREE.Mesh(sconceGeo, doorLampMat);
-      statusLamp.position.set(0, 2.02, 0.34);
+      statusLamp.position.set(0, 2.02, 0.48);
 
       doorGroup.add(leftJamb, rightJamb, lintel, slabGroup, statusLamp);
       if (!horizontalWall) {
@@ -1513,81 +1807,8 @@ export function buildArenaTerrain(
         targetClosed: startClosed,
       });
     } else if (tile.propType === 'bulkhead') {
-      const wallGroup = new THREE.Group();
-
-      const wall = new THREE.Mesh(bulkheadCoreGeo, bulkheadMat);
-      wall.position.y = 0.96;
-      wall.castShadow = true;
-      wall.receiveShadow = true;
-      wallGroup.add(wall);
-
-      // Heavy cast-iron top cornice + crenelated battlements
-      const cap = new THREE.Mesh(bulkheadCapGeo, darkIronMat);
-      cap.position.y = 1.96;
-      cap.castShadow = true;
-      wallGroup.add(cap);
-
-      [-0.54, 0.54].forEach((cx) => {
-        const battlement = new THREE.Mesh(crenellationGeo, steelMat);
-        battlement.position.set(cx, 2.15, 0.82);
-        wallGroup.add(battlement);
-      });
-
-      // Four corner gothic-industrial armored buttresses + base gusset struts
-      [
-        [-0.82, -0.82],
-        [0.82, -0.82],
-        [-0.82, 0.82],
-        [0.82, 0.82],
-      ].forEach(([bx, bz]) => {
-        const rib = new THREE.Mesh(buttressGeo, steelMat);
-        rib.position.set(bx, 0.94, bz);
-        wallGroup.add(rib);
-
-        const gusset = new THREE.Mesh(gussetGeo, darkIronMat);
-        gusset.position.set(bx, 0.21, bz + (bz > 0 ? 0.13 : -0.13));
-        gusset.rotation.x = bz > 0 ? -0.35 : 0.35;
-        wallGroup.add(gusset);
-      });
-
-      // Vertical surface conduit + wall clamps & control junction box
-      const conduit = new THREE.Mesh(wallConduitGeo, copperMat);
-      conduit.position.set(-0.52, 0.96, 0.9);
-      wallGroup.add(conduit);
-      [0.45, 1.42].forEach((cy) => {
-        const cl = new THREE.Mesh(wallClampGeo, darkIronMat);
-        cl.rotation.x = Math.PI / 2;
-        cl.position.set(-0.52, cy, 0.9);
-        wallGroup.add(cl);
-      });
-
-      const jBox = new THREE.Mesh(junctionBoxGeo, darkIronMat);
-      jBox.position.set(0.55, 1.38, 0.9);
-      const jLed = new THREE.Mesh(ledDotGeo, greenLedMat);
-      jLed.position.set(0.55, 1.46, 0.975);
-      wallGroup.add(jBox, jLed);
-
-      // Mounted amber industrial sconce light on front face
-      const sconce = new THREE.Mesh(sconceGeo, amberLampMat);
-      sconce.position.set(0, 1.56, 0.91);
-      wallGroup.add(sconce);
-      beaconLights.push(sconce);
-
-      // Rooftop high-poly ventilation duct / exhaust pipe + rim cowl
-      const roofPipe = new THREE.Mesh(roofPipeGeo, rustMat);
-      roofPipe.position.set(-0.34, 2.22, -0.25);
-      const roofRim = new THREE.Mesh(roofRimGeo, darkIronMat);
-      roofRim.rotation.x = Math.PI / 2;
-      roofRim.position.set(-0.34, 2.44, -0.25);
-      wallGroup.add(roofPipe, roofRim);
-
-      // Occasional sector stencil warning sign bolted to bulkhead
-      if ((tile.x + tile.z) % 2 === 0) {
-        const plate = new THREE.Mesh(track(new THREE.PlaneGeometry(1.1, 0.55)), signMat);
-        plate.position.set(0, 1.0, 0.92);
-        wallGroup.add(plate);
-      }
-
+      // Continuous connected Zone Mortalis / Underhive bulkhead wall run with corner pillars & armored end-caps
+      const wallGroup = buildConnectedWallGroup(tile, false);
       wallGroup.position.set(pos.x, ySurface, pos.z);
       terrainGroup.add(wallGroup);
     } else if (tile.propType === 'pillar') {

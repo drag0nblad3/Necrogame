@@ -338,14 +338,17 @@ function eliminateOpenKillZones(
         : [[cx, cz]];
 
     const placed = tryPlaceStructure(tiles, w, d, seg, kind, false);
-    if (placed === 0 && halfCoverCount < 2) {
+    if (placed === 0 && halfCoverCount === 0) {
       const center = getAt(tiles, w, d, cx, cz);
       if (
         center &&
         center.type === 'floor' &&
         center.propType === 'none' &&
         !center.objective &&
-        !isAdjacentToDoorway(tiles, w, d, cx, cz)
+        !center.hasStairs &&
+        !center.hasLadder &&
+        !isAdjacentToDoorway(tiles, w, d, cx, cz) &&
+        !hasAdjacentLooseCover(tiles, w, d, cx, cz)
       ) {
         center.cover = 'half';
         center.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
@@ -421,35 +424,268 @@ function enforceShortSightlines(
   }
 }
 
-// Scatter tactical half-cover (barricades, crates, pipes) AFTER structural & sightline passes
+function isLooseCoverProp(prop: ArenaTile['propType']): boolean {
+  return prop === 'barricade' || prop === 'crate' || prop === 'pipe' || prop === 'fuel_barrel';
+}
+
+function hasAdjacentLooseCover(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  x: number,
+  z: number
+): boolean {
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    const nb = getAt(tiles, w, d, x + dx, z + dz);
+    if (nb && isLooseCoverProp(nb.propType)) return true;
+  }
+  return false;
+}
+
+function isAdjacentToVerticalAccess(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  x: number,
+  z: number
+): boolean {
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    const nb = getAt(tiles, w, d, x + dx, z + dz);
+    if (nb && (nb.hasStairs || nb.hasLadder)) return true;
+  }
+  return false;
+}
+
+function countOpenWalkableNeighbors(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  x: number,
+  z: number
+): number {
+  const self = getAt(tiles, w, d, x, z);
+  if (!self) return 0;
+  let open = 0;
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    const nb = getAt(tiles, w, d, x + dx, z + dz);
+    if (!nb || !isWalkable(nb)) continue;
+    if (Math.abs(nb.elevation - self.elevation) > 1) continue;
+    if (nb.propType === 'none' && nb.cover === 'none') open++;
+  }
+  return open;
+}
+
+function isHuggingStructure(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  x: number,
+  z: number
+): boolean {
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    const nb = getAt(tiles, w, d, x + dx, z + dz);
+    if (!nb) continue;
+    if (nb.type === 'blocked' || nb.type === 'sump') return true;
+  }
+  return false;
+}
+
+// Build a protected walkable-lane mask via BFS shortest paths connecting deployment flanks,
+// center cross-corridor, doorways, stair/ladder landings, and mission objectives.
+function buildWalkableLaneMask(tiles: ArenaTile[], w: number, d: number): Uint8Array {
+  const total = w * d;
+  const mask = new Uint8Array(total);
+  const visited = new Uint8Array(total);
+  const parent = new Int32Array(total);
+  const queue = new Int32Array(total);
+
+  // Protect deployment edges, doorways + approaches, stair/ladder landings, and objectives
+  for (let i = 0; i < total; i++) {
+    const t = tiles[i];
+    if (t.z === 0 || t.z === d - 1 || t.objective) {
+      mask[i] = 1;
+    }
+    if (t.propType === 'doorway' || t.hasStairs || t.hasLadder) {
+      mask[i] = 1;
+      for (const [dx, dz] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nb = getAt(tiles, w, d, t.x + dx, t.z + dz);
+        if (nb && isWalkable(nb)) {
+          mask[idxOf(nb.x, nb.z, w)] = 1;
+        }
+      }
+    }
+  }
+
+  const findNearestWalkable = (tx: number, tz: number): number => {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < total; i++) {
+      const t = tiles[i];
+      if (!isWalkable(t)) continue;
+      const dist = Math.abs(t.x - tx) + Math.abs(t.z - tz);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  const markShortestPath = (startIdx: number, goalIdx: number) => {
+    if (startIdx < 0 || goalIdx < 0 || startIdx === goalIdx) return;
+    visited.fill(0);
+    parent.fill(-1);
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = startIdx;
+    visited[startIdx] = 1;
+
+    while (head < tail) {
+      const curr = queue[head++];
+      if (curr === goalIdx) break;
+      const ct = tiles[curr];
+      for (const [dx, dz] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = ct.x + dx;
+        const nz = ct.z + dz;
+        if (nx < 0 || nz < 0 || nx >= w || nz >= d) continue;
+        const ni = idxOf(nx, nz, w);
+        if (visited[ni]) continue;
+        const nt = tiles[ni];
+        if (!isWalkable(nt)) continue;
+        const elevDiff = Math.abs(nt.elevation - ct.elevation);
+        if (
+          elevDiff > 1 ||
+          (elevDiff === 1 && !ct.hasStairs && !ct.hasLadder && !nt.hasStairs && !nt.hasLadder)
+        ) {
+          continue;
+        }
+        visited[ni] = 1;
+        parent[ni] = curr;
+        queue[tail++] = ni;
+      }
+    }
+
+    if (!visited[goalIdx]) return;
+    let p = goalIdx;
+    while (p !== -1) {
+      mask[p] = 1;
+      p = parent[p];
+    }
+  };
+
+  // Three North <-> South primary deployment transit lanes (left flank, center, right flank)
+  const laneXs = [
+    Math.max(1, Math.floor(w * 0.2)),
+    Math.floor(w * 0.5),
+    Math.min(w - 2, Math.floor(w * 0.8)),
+  ];
+  const northAnchors = laneXs.map((lx) => findNearestWalkable(lx, 0));
+  const southAnchors = laneXs.map((lx) => findNearestWalkable(lx, d - 1));
+  for (let k = 0; k < laneXs.length; k++) {
+    markShortestPath(northAnchors[k], southAnchors[k]);
+  }
+
+  // Mid-board East <-> West cross-corridor
+  const midZ = Math.floor(d * 0.5);
+  markShortestPath(findNearestWalkable(1, midZ), findNearestWalkable(w - 2, midZ));
+
+  // Connect every mission objective to center deployment anchors so objectives always have clean approaches
+  for (let i = 0; i < total; i++) {
+    if (!tiles[i].objective) continue;
+    markShortestPath(northAnchors[1], i);
+    markShortestPath(southAnchors[1], i);
+  }
+
+  return mask;
+}
+
+// Scatter tactical half-cover (barricades, crates, pipes) AFTER structural, sightline & objective passes
+// Keeps primary walkable corridors open, forbids adjacent loose-prop clumping, and hugs walls/corners first!
 function scatterHalfCover(
   tiles: ArenaTile[],
   w: number,
   d: number,
   boardStyle: BoardStyle,
+  laneMask: Uint8Array,
   rng: () => number
 ) {
   const areaScale = (w * d) / 144;
   const coverKinds: ArenaTile['propType'][] = ['barricade', 'crate', 'pipe'];
-  const baseCount = boardStyle === 'zone_mortalis' ? 18 : 24;
+  const baseCount = boardStyle === 'zone_mortalis' ? 10 : 13;
   const targetCover = Math.round(baseCount * areaScale);
+  const wallHugGoal = Math.round(targetCover * 0.75);
   let coverPlaced = 0;
 
-  for (let tries = 0; tries < targetCover * 5 && coverPlaced < targetCover; tries++) {
-    const cx = Math.floor(rng() * w);
-    const cz = 1 + Math.floor(rng() * (d - 2));
-    const t = tiles[idxOf(cx, cz, w)];
+  const isEligibleCoverTile = (t: ArenaTile, requireWallHug: boolean): boolean => {
+    const i = idxOf(t.x, t.z, w);
     if (
       !isWalkable(t) ||
+      t.z === 0 ||
+      t.z === d - 1 ||
+      laneMask[i] === 1 ||
       t.hasStairs ||
       t.hasLadder ||
       t.cover !== 'none' ||
       t.propType !== 'none' ||
       t.objective ||
-      isAdjacentToDoorway(tiles, w, d, cx, cz)
+      isAdjacentToDoorway(tiles, w, d, t.x, t.z) ||
+      isAdjacentToVerticalAccess(tiles, w, d, t.x, t.z) ||
+      hasAdjacentLooseCover(tiles, w, d, t.x, t.z)
     ) {
-      continue;
+      return false;
     }
+    const openNbs = countOpenWalkableNeighbors(tiles, w, d, t.x, t.z);
+    if (requireWallHug) {
+      return isHuggingStructure(tiles, w, d, t.x, t.z) && openNbs >= 2;
+    }
+    return openNbs >= 3;
+  };
+
+  // Pass 1: Tuck tactical crates/barricades cleanly alongside walls, corners & machinery islands
+  const wallHugCands = tiles.filter((t) => isEligibleCoverTile(t, true)).sort(() => rng() - 0.5);
+  for (const t of wallHugCands) {
+    if (coverPlaced >= wallHugGoal) break;
+    if (!isEligibleCoverTile(t, true)) continue;
+    t.cover = 'half';
+    t.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
+    coverPlaced++;
+  }
+
+  // Pass 2: Place remaining cover sparingly in spacious pockets (>= 3 open neighbors) so lanes never choke
+  const pocketCands = tiles.filter((t) => isEligibleCoverTile(t, false)).sort(() => rng() - 0.5);
+  for (const t of pocketCands) {
+    if (coverPlaced >= targetCover) break;
+    if (!isEligibleCoverTile(t, false)) continue;
     t.cover = 'half';
     t.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
     coverPlaced++;
@@ -1185,6 +1421,7 @@ function placeBoardHazards(
   tiles: ArenaTile[],
   w: number,
   d: number,
+  laneMask: Uint8Array,
   rng: () => number
 ) {
   const linearScale = Math.sqrt((w * d) / 144);
@@ -1197,10 +1434,13 @@ function placeBoardHazards(
       t.elevation === 0 &&
       t.cover === 'none' &&
       t.propType === 'none' &&
+      laneMask[idxOf(t.x, t.z, w)] === 0 &&
       !t.objective &&
       !t.hasStairs &&
       !t.hasLadder &&
       !isAdjacentToDoorway(tiles, w, d, t.x, t.z) &&
+      !isAdjacentToVerticalAccess(tiles, w, d, t.x, t.z) &&
+      !hasAdjacentLooseCover(tiles, w, d, t.x, t.z) &&
       t.x >= 2 &&
       t.x <= w - 3 &&
       t.z >= 2 &&
@@ -1275,14 +1515,17 @@ export function generateProceduralArena(params: {
   // Enforce authentic Necromunda fire-lane sightlines across rows, columns & diagonals
   enforceShortSightlines(tiles, w, d, params.boardStyle, rng);
 
-  // Scatter tactical half-cover (barricades, crates, pipes) across alleys, rooms & catwalks
-  scatterHalfCover(tiles, w, d, params.boardStyle, rng);
-
-  // Place Book Mission objectives on valid reachable tiles
+  // Place Book Mission objectives on valid reachable tiles first so transit lanes protect them
   placeMissionObjectives(tiles, w, d, params.missionId, rng);
 
+  // Build protected BFS walkable transit corridor mask (deployment lanes, doorways, stairs, objectives)
+  const laneMask = buildWalkableLaneMask(tiles, w, d);
+
+  // Scatter tactical half-cover sparingly along walls & pockets without blocking primary walkable paths
+  scatterHalfCover(tiles, w, d, params.boardStyle, laneMask, rng);
+
   // Place interactive 3D Promethium Fuel Barrels & Fragile Catwalks
-  placeBoardHazards(tiles, w, d, rng);
+  placeBoardHazards(tiles, w, d, laneMask, rng);
 
   // Compute real sightline & structure metrics
   const { maxRun } = measureMaxSightlineTiles(tiles, w, d);

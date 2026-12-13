@@ -4,9 +4,48 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Pause, Play, ZoomIn, ZoomOut } from 'lucide-react';
 import { HOUSES } from '../data/houses';
 import { ARMOR_CATALOG, WEAPON_CATALOG } from '../data/weapons';
-import { animateMiniatureRig, createFighterMiniature, MiniatureHandle } from '../engine/miniatures';
+import {
+  animateMiniatureRig,
+  CombatActionKind,
+  createFighterMiniature,
+  disposeMiniatureHandle,
+  MiniatureHandle,
+  MiniatureMotionInput,
+  triggerMiniatureCombatAction,
+} from '../engine/miniatures';
+import { loadModelDetailPref, resolveStaticDetailTier } from '../engine/sculptedGeometry';
 import { toSkirmishFighter } from '../game/skirmishLogic';
-import { Fighter, HouseId } from '../types/game';
+import { Fighter, HouseId, Weapon } from '../types/game';
+
+type TurntablePoseMode = 'idle' | 'aim' | 'fire' | 'melee';
+
+function pickTurntableCombatAction(
+  mini: MiniatureHandle,
+  mode: 'fire' | 'melee',
+  weapon?: Weapon
+): { kind: CombatActionKind; burstCount?: number } {
+  const joints = mini.poseRig?.baseJoints;
+  const visual = weapon?.visualType;
+  if (mode === 'melee') {
+    if (joints?.isPolearm) return { kind: 'melee_thrust' };
+    if (visual === 'heavyaxe' || joints?.isTwoHanded) return { kind: 'melee_heavy' };
+    return { kind: 'melee_slash' };
+  }
+  if (visual === 'flamer' || visual === 'web') return { kind: 'shoot_flamer' };
+  if (
+    joints?.isHeavy ||
+    weapon?.category === 'Heavy' ||
+    visual === 'plasma' ||
+    visual === 'shotgun'
+  ) {
+    return { kind: 'shoot_heavy' };
+  }
+  const hasRapid = Boolean(weapon?.traits.includes('Rapid Fire'));
+  if (!joints?.isTwoHanded || weapon?.category === 'Pistol') {
+    return { kind: 'shoot_pistol', burstCount: hasRapid ? 2 : 1 };
+  }
+  return { kind: 'shoot_rifle', burstCount: hasRapid ? 2 : 1 };
+}
 
 interface FighterTurntable3DProps {
   fighter: Fighter;
@@ -17,11 +56,18 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [autoSpin, setAutoSpin] = useState(true);
   const [closeUp, setCloseUp] = useState(false);
+  const [poseMode, setPoseMode] = useState<TurntablePoseMode>('idle');
 
+  const primaryWeapon = WEAPON_CATALOG[fighter.weapons[0]];
   const autoSpinRef = useRef(autoSpin);
   const closeUpRef = useRef(closeUp);
+  const poseModeRef = useRef<TurntablePoseMode>(poseMode);
+  const primaryWeaponRef = useRef<Weapon | undefined>(primaryWeapon);
+  const actionReplayTimerRef = useRef(0);
   autoSpinRef.current = autoSpin;
   closeUpRef.current = closeUp;
+  poseModeRef.current = poseMode;
+  primaryWeaponRef.current = primaryWeapon;
 
   const sceneRefs = useRef<{
     stageGroup: THREE.Group;
@@ -176,6 +222,13 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
     const targetCamPos = new THREE.Vector3(0, 1.48, 3.65);
     const currentLook = new THREE.Vector3(0, 0.92, 0);
     const targetLook = new THREE.Vector3(0, 0.92, 0);
+    const turntableMotion: MiniatureMotionInput = {
+      moveSpeed: 0,
+      turnRate: 0,
+      clothScale: 1,
+      skipLimbs: false,
+      isAimed: false,
+    };
 
     let rafId = 0;
     let disposed = false;
@@ -186,6 +239,7 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
       const delta = Math.min(clock.getDelta(), 0.08);
       const elapsed = clock.getElapsedTime();
 
+      const prevYaw = stageGroup.rotation.y;
       if (!dragRef.current.active) {
         if (Math.abs(dragRef.current.velocity) > 0.0005) {
           dragRef.current.yaw += dragRef.current.velocity;
@@ -206,7 +260,21 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
 
       const mini = sceneRefs.current?.miniHandle;
       if (mini) {
-        animateMiniatureRig(mini, elapsed, delta, false, true, 0);
+        const mode = poseModeRef.current;
+        turntableMotion.isAimed = mode === 'aim';
+        if (mode === 'fire' || mode === 'melee') {
+          actionReplayTimerRef.current -= delta;
+          if (actionReplayTimerRef.current <= 0 && mini.combatAction.kind === 'none') {
+            const spec = pickTurntableCombatAction(mini, mode, primaryWeaponRef.current);
+            triggerMiniatureCombatAction(mini, spec.kind, {
+              intensity: 1.05,
+              burstCount: spec.burstCount,
+            });
+            actionReplayTimerRef.current = 1.45;
+          }
+        }
+        turntableMotion.turnRate = delta > 0.0001 ? (dragRef.current.yaw - prevYaw) / delta : 0;
+        animateMiniatureRig(mini, elapsed, delta, false, true, 0, turntableMotion);
       }
 
       renderer.render(scene, camera);
@@ -219,10 +287,8 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
       resizeObserver.disconnect();
       if (sceneRefs.current?.miniHandle) {
         const old = sceneRefs.current.miniHandle;
-        const spMat = old.statusPlate.material as THREE.SpriteMaterial;
-        spMat.map?.dispose();
-        spMat.dispose();
         stageGroup.remove(old.group);
+        disposeMiniatureHandle(old);
         sceneRefs.current.miniHandle = null;
       }
       plinthTopGeo.dispose();
@@ -243,10 +309,8 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
     if (!refs) return;
 
     if (refs.miniHandle) {
-      const spMat = refs.miniHandle.statusPlate.material as THREE.SpriteMaterial;
-      spMat.map?.dispose();
-      spMat.dispose();
       refs.stageGroup.remove(refs.miniHandle.group);
+      disposeMiniatureHandle(refs.miniHandle);
       refs.miniHandle = null;
     }
 
@@ -258,7 +322,11 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
       0,
       0
     );
-    const handle = createFighterMiniature(previewSkirmish);
+    const handle = createFighterMiniature(
+      previewSkirmish,
+      undefined,
+      resolveStaticDetailTier(loadModelDetailPref(), 'high')
+    );
     handle.statusPlate.visible = false;
     handle.selectRing.visible = false;
     handle.aimRing.visible = false;
@@ -273,11 +341,30 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
     if (refs.plinthGlowMat) {
       refs.plinthGlowMat.color.set(HOUSES[houseId]?.accentHex || '#e89b2d');
     }
+    actionReplayTimerRef.current = 0.25;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visualKey]);
 
-  const primaryWeaponName =
-    WEAPON_CATALOG[fighter.weapons[0]]?.name || 'Unarmed';
+  const handleSelectPose = (mode: TurntablePoseMode) => {
+    setPoseMode(mode);
+    poseModeRef.current = mode;
+    const mini = sceneRefs.current?.miniHandle;
+    if (!mini) return;
+    if (mode === 'fire' || mode === 'melee') {
+      const spec = pickTurntableCombatAction(mini, mode, primaryWeapon);
+      triggerMiniatureCombatAction(mini, spec.kind, {
+        intensity: 1.05,
+        burstCount: spec.burstCount,
+      });
+      actionReplayTimerRef.current = 1.45;
+    } else {
+      mini.combatAction.kind = 'none';
+      mini.combatAction.elapsed = 0;
+      actionReplayTimerRef.current = 0;
+    }
+  };
+
+  const primaryWeaponName = primaryWeapon?.name || 'Unarmed';
   const armorName = ARMOR_CATALOG[fighter.armorId]?.name || 'No Armor';
 
   return (
@@ -352,6 +439,38 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
           {closeUp ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-3.5 h-3.5" />}
           <span>{closeUp ? 'Full' : 'Close'}</span>
         </button>
+      </div>
+
+      {/* Bottom-Left Pose & Combat Choreography Preview */}
+      <div
+        role="group"
+        aria-label="Miniature pose preview"
+        className="absolute bottom-2 left-2 flex items-center gap-0.5 p-0.5 rounded-md bg-[#0e131a]/92 border border-[#263140]"
+      >
+        {(
+          [
+            { id: 'idle', label: 'Idle' },
+            { id: 'aim', label: 'Aim' },
+            { id: 'fire', label: 'Fire' },
+            { id: 'melee', label: 'Melee' },
+          ] as const
+        ).map((item) => {
+          const active = poseMode === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectPose(item.id)}
+              className={`min-h-[26px] px-2 rounded text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                active
+                  ? 'bg-[#e89b2d] text-[#0e1114]'
+                  : 'text-[#cbd5e1] hover:text-white hover:bg-[#1a2330]'
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

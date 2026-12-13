@@ -73,6 +73,11 @@ import {
   NecromundaEngine,
 } from '../engine/NecromundaEngine';
 import {
+  loadModelDetailPref,
+  ModelDetailPref,
+  saveModelDetailPref,
+} from '../engine/sculptedGeometry';
+import {
   canAttackGenerator,
   canSummonAshStorm,
   canThrowSmoke,
@@ -330,6 +335,7 @@ export function SkirmishView({
   const [lightingScale, setLightingScale] = useState(0.6);
   const [showGlobalThreat, setShowGlobalThreat] = useState(false);
   const [aiSpeed, setAiSpeed] = useState<1 | 2>(1);
+  const [modelDetail, setModelDetail] = useState<ModelDetailPref>(() => loadModelDetailPref());
   const [cinematicCam, setCinematicCam] = useState<boolean>(() =>
     loadBoolPref(CINEMATIC_CAM_KEY, true)
   );
@@ -1159,6 +1165,11 @@ export function SkirmishView({
       // ignore storage quota errors
     }
   }, [cinematicCam]);
+
+  useEffect(() => {
+    saveModelDetailPref(modelDetail);
+    engineRef.current?.setModelDetail(modelDetail);
+  }, [modelDetail]);
 
   // --- SYNC FIGHTERS, WORLD PROPS, HIGHLIGHTS, ENEMY THREAT & 3D LOS/BLAST PREVIEW ---
   useEffect(() => {
@@ -2769,6 +2780,41 @@ export function SkirmishView({
               >
                 {showPlates ? 'Shown' : 'Hidden'}
               </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1] whitespace-nowrap">
+                <Sparkles className="w-3.5 h-3.5 text-[#94a3b8]" />
+                Model Detail
+              </span>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'low', label: 'Low' },
+                    { id: 'standard', label: 'Std' },
+                    { id: 'high', label: 'High' },
+                  ] as { id: ModelDetailPref; label: string }[]
+                ).map((opt) => {
+                  const active = modelDetail === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => {
+                        soundFX.playClick();
+                        setModelDetail(opt.id);
+                      }}
+                      className={`min-h-[32px] px-2 rounded-md text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                          : 'bg-[#1a222c] border-[#2c3846] text-[#cbd5e1] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-2">
