@@ -1,3 +1,4 @@
+import { BRUTE_VARIANTS, FIGHTER_VARIANTS, getAbhumanLineageCostDelta } from '../data/expansionContent';
 import { createStarterRoster, getDefaultGangName } from '../data/houses';
 import {
   BIONICS_CATALOG,
@@ -20,7 +21,17 @@ export function computeFighterCost(fighter: Fighter, baseRoleCost: number): numb
   const beastCost = fighter.exoticBeast ? EXOTIC_BEASTS[fighter.exoticBeast]?.cost ?? 0 : 0;
   const nameCost = fighter.legendaryName ? LEGENDARY_NAMES[fighter.legendaryName]?.cost ?? 0 : 0;
   const armCost = fighter.thirdArm ? 20 : 0;
-  return baseRoleCost + wepCost + armorCost + gearCost + attCost + bionicCost + beastCost + nameCost + armCost;
+  const effectiveBaseRoleCost =
+    fighter.fighterVariantId && FIGHTER_VARIANTS[fighter.fighterVariantId]
+      ? FIGHTER_VARIANTS[fighter.fighterVariantId].cost
+      : fighter.role === 'Brute' && fighter.bruteVariantId && BRUTE_VARIANTS[fighter.bruteVariantId]
+      ? BRUTE_VARIANTS[fighter.bruteVariantId].cost
+      : baseRoleCost;
+  const lineageCost = getAbhumanLineageCostDelta(fighter.abhumanLineage, fighter.role);
+  return Math.max(
+    15,
+    effectiveBaseRoleCost + lineageCost + wepCost + armorCost + gearCost + attCost + bionicCost + beastCost + nameCost + armCost
+  );
 }
 
 export function computeSavedGangTotalCost(gang: { fighters: Fighter[] }): number {
@@ -113,6 +124,11 @@ export function cloneRosterForBattle(roster: Fighter[]): Fighter[] {
     exoticBeast: f.exoticBeast,
     legendaryName: f.legendaryName,
     thirdArm: f.thirdArm,
+    abhumanLineage: f.abhumanLineage,
+    bruteVariantId: f.bruteVariantId,
+    fighterVariantId: f.fighterVariantId,
+    wyrdPowers: f.wyrdPowers ? [...f.wyrdPowers] : undefined,
+    outcastArchetype: f.outcastArchetype,
     injuries: f.injuries.map((inj) => ({ ...inj })),
     skills: [...f.skills],
   }));

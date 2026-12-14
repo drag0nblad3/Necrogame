@@ -6,11 +6,14 @@ import { CampaignPlayerSetup } from '../game/campaignLogic';
 import { computeSavedGangTotalCost, loadSavedGangs } from '../game/customGangs';
 import { generateProceduralArena } from '../game/mapGenerator';
 import { loadAiDifficultyPref, saveAiDifficultyPref } from '../game/skirmishPersistence';
+import { BADZONE_CONDITION_LIST, CAMPAIGN_MODE_LIST, CAMPAIGN_MODES } from '../data/expansionContent';
 import {
   AiDifficulty,
   ArenaBlueprint,
+  BadzoneConditionId,
   BoardSize,
   BoardStyle,
+  CampaignMode,
   Fighter,
   HouseId,
   MissionId,
@@ -21,6 +24,7 @@ import { HouseCrest } from './HouseCrest';
 
 export interface HouseSelectResult {
   playMode: PlayMode;
+  campaignMode?: CampaignMode;
   playerHouseId: HouseId;
   gangName: string;
   playerCustomRoster?: Fighter[];
@@ -30,6 +34,8 @@ export interface HouseSelectResult {
   hotseatPlayers?: CampaignPlayerSetup[];
   arena?: ArenaBlueprint;
   pitchBlack?: boolean;
+  badzoneCondition?: BadzoneConditionId;
+  badzoneEventsEnabled?: boolean;
   aiDifficulty?: AiDifficulty;
 }
 
@@ -53,6 +59,7 @@ export function HouseSelectModal({
   onConfirm,
 }: HouseSelectModalProps) {
   const [playMode, setPlayMode] = useState<PlayMode>('solo');
+  const [campaignMode, setCampaignMode] = useState<CampaignMode>('dominion');
   const [savedGangs] = useState<SavedGang[]>(() => loadSavedGangs());
 
   // Solo / Player 1 state
@@ -77,8 +84,10 @@ export function HouseSelectModal({
   const [boardSize, setBoardSize] = useState<BoardSize>(BOOK_MISSIONS.stand_off.defaultSize);
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficultyPref());
   const [pitchBlack, setPitchBlack] = useState<boolean>(false);
+  const [badzoneCondition, setBadzoneCondition] = useState<BadzoneConditionId>('standard');
+  const [badzoneEventsEnabled, setBadzoneEventsEnabled] = useState<boolean>(true);
   const [mapSeed, setMapSeed] = useState<number>(() => Math.floor(Math.random() * 899999 + 100000));
-  const [filter, setFilter] = useState<'all' | 'Clan House' | 'Hive Faction'>('all');
+  const [filter, setFilter] = useState<'all' | 'Clan House' | 'Hive Faction' | 'Outlaw Faction'>('all');
 
   const house = HOUSES[selectedHouse];
   const leaderStats = house.baseStats.Leader;
@@ -182,6 +191,7 @@ export function HouseSelectModal({
       });
       onConfirm({
         playMode: 'hotseat',
+        campaignMode,
         playerHouseId: players[0].houseId,
         gangName: players[0].gangName || getDefaultGangName(players[0].houseId),
         hotseatPlayers: players,
@@ -194,6 +204,7 @@ export function HouseSelectModal({
 
     onConfirm({
       playMode,
+      campaignMode: mode === 'campaign' ? campaignMode : undefined,
       playerHouseId: playerSaved ? playerSaved.houseId : selectedHouse,
       gangName: gangName.trim() || playerSaved?.name || getDefaultGangName(selectedHouse),
       playerCustomRoster: playerSaved?.fighters,
@@ -204,7 +215,9 @@ export function HouseSelectModal({
           : undefined,
       enemyCustomRoster: mode === 'skirmish' ? enemySaved?.fighters : undefined,
       arena: mode === 'skirmish' ? previewArena : undefined,
-      pitchBlack: mode === 'skirmish' ? pitchBlack : undefined,
+      pitchBlack: mode === 'skirmish' ? (pitchBlack || badzoneCondition === 'pitch_black') : undefined,
+      badzoneCondition: mode === 'skirmish' ? badzoneCondition : undefined,
+      badzoneEventsEnabled: mode === 'skirmish' ? badzoneEventsEnabled : undefined,
       aiDifficulty: mode === 'skirmish' && playMode === 'solo' ? aiDifficulty : undefined,
     });
   };
@@ -265,7 +278,39 @@ export function HouseSelectModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+          {mode === 'campaign' && (
+            <div className="p-3 rounded-xl bg-[#161c24] border border-[#252f3b] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-white">
+                  Indoor Campaign Mode
+                </span>
+                <div className="flex items-center gap-0.5 p-0.5 bg-[#0e1114] border border-[#252f3b] rounded-lg">
+                  {CAMPAIGN_MODE_LIST.map((cm) => (
+                    <button
+                      key={cm.id}
+                      onClick={() => setCampaignMode(cm.id)}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        campaignMode === cm.id
+                          ? 'bg-[#e89b2d] text-[#0e1114]'
+                          : 'text-[#94a3b8] hover:text-white'
+                      }`}
+                    >
+                      {cm.shortName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="text-[11px] text-[#cbd5e1] leading-snug">
+                <span className="font-semibold text-white">{CAMPAIGN_MODES[campaignMode].name}</span>
+                {' · '}
+                <span className="font-mono-tabular text-[#94a3b8]">{CAMPAIGN_MODES[campaignMode].bookRef}</span>
+                {' — '}
+                {CAMPAIGN_MODES[campaignMode].summary}
+              </div>
+            </div>
+          )}
+
           {mode === 'campaign' && playMode === 'hotseat' ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -381,17 +426,23 @@ export function HouseSelectModal({
               <div className="lg:col-span-5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-0.5 p-0.5 bg-[#0e1114] border border-[#232c36] rounded-lg">
-                    {(['all', 'Clan House', 'Hive Faction'] as const).map((cat) => (
+                    {(['all', 'Clan House', 'Hive Faction', 'Outlaw Faction'] as const).map((cat) => (
                       <button
                         key={cat}
                         onClick={() => setFilter(cat)}
-                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                        className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
                           filter === cat
                             ? 'bg-[#222b36] text-white'
                             : 'text-[#8c9baa] hover:text-white'
                         }`}
                       >
-                        {cat === 'all' ? 'All 12' : cat === 'Clan House' ? 'Houses' : 'Hive'}
+                        {cat === 'all'
+                          ? `All ${HOUSE_LIST.length}`
+                          : cat === 'Clan House'
+                          ? 'Houses'
+                          : cat === 'Hive Faction'
+                          ? 'Hive'
+                          : 'Outlaws'}
                       </button>
                     ))}
                   </div>
@@ -630,6 +681,33 @@ export function HouseSelectModal({
                         </div>
                       </div>
                     )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#8c9baa]">Badzone Sector Hazard</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <select
+                          value={badzoneCondition}
+                          onChange={(e) => setBadzoneCondition(e.target.value as BadzoneConditionId)}
+                          className="h-7 px-2 rounded-lg bg-[#0e1114] border border-[#252f3b] text-[11px] text-white focus:outline-none focus:border-[#e89b2d]"
+                        >
+                          {BADZONE_CONDITION_LIST.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.shortTag} — {c.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          onClick={() => setBadzoneEventsEnabled((v) => !v)}
+                          className={`h-7 px-2 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            badzoneEventsEnabled
+                              ? 'bg-[#10261b] border-[#22c55e] text-[#86efac]'
+                              : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8]'
+                          }`}
+                        >
+                          2D6 Events {badzoneEventsEnabled ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                    </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                       {BOOK_MISSION_LIST.map((m) => (

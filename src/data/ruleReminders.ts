@@ -18,6 +18,12 @@ import {
   WyrdPowerId,
 } from '../types/game';
 import {
+  ABHUMAN_LINEAGES,
+  BRUTE_VARIANTS,
+  FIGHTER_VARIANTS,
+  OUTCAST_ARCHETYPES,
+} from './expansionContent';
+import {
   getSpyrerRigForArmor,
   getSpyrerRigForWeapon,
   SPYRER_RIG_SETS,
@@ -36,6 +42,7 @@ import {
   SQUAT_ANCESTRIES,
   WARGEAR_CATALOG,
   WEAPON_ATTACHMENTS,
+  WYRD_DISCIPLINE_LABELS,
   WYRD_POWERS,
 } from './wargear';
 import { ARMOR_CATALOG, WEAPON_CATALOG } from './weapons';
@@ -291,12 +298,14 @@ export function getSkillReminder(id: SkillId | string): RuleReminderContent | nu
 export function getWyrdPowerReminder(id: WyrdPowerId | string): RuleReminderContent | null {
   const item = WYRD_POWERS[id as WyrdPowerId];
   if (!item) return null;
+  const disc = WYRD_DISCIPLINE_LABELS[item.discipline];
   return {
-    kind: 'Wyrd Psychic Power',
+    kind: `${disc?.name || item.discipline} Wyrd Power`,
     title: item.name,
-    subtitle: `${item.rangeTiles > 0 ? `${item.rangeTiles * 2}" Range` : 'Self'} · 1 AP Willpower`,
+    subtitle: `${disc?.name || item.discipline} · ${item.rangeTiles > 0 ? `${item.rangeTiles * 2}" Range` : 'Self'} · 1 AP Willpower`,
     summary: item.summary,
     stats: [
+      { label: 'Discipline', value: disc?.name || item.discipline },
       { label: 'Target', value: item.targetMode === 'enemy' ? 'Enemy' : 'Self' },
       { label: 'Range', value: item.rangeTiles > 0 ? `${item.rangeTiles * 2}"` : 'Self' },
     ],
@@ -306,8 +315,9 @@ export function getWyrdPowerReminder(id: WyrdPowerId | string): RuleReminderCont
 export function getTacticsCardReminder(id: TacticsCardId | string): RuleReminderContent | null {
   const card = UNDERDOG_TACTICS_CARDS[id as TacticsCardId];
   if (!card) return null;
+  const houseTag = card.houseId ? `${HOUSES[card.houseId]?.shortName || card.houseId} House Tactics Card` : 'Underdog Tactics Card';
   return {
-    kind: 'Underdog Tactics Card',
+    kind: houseTag,
     title: card.name,
     subtitle: `Single-use · 0 AP (${card.targetMode})`,
     summary: card.summary,
@@ -481,6 +491,76 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
     title: 'Vatborn',
     summary: 'Vat-grown muscle bulk: discount fighter cost with rugged Toughness resilience.',
   },
+  acid_rain: {
+    kind: 'Badzone Hazard',
+    title: 'Acid Rain',
+    summary: 'Corrosive dome runoff pours across the sector — fighters outside Full Cover suffer -1 Armor Save against ranged attacks.',
+  },
+  dark_shield: {
+    kind: 'Telekinesis / Warp Ward',
+    title: 'Force Dome / Dark Shield',
+    summary: 'Kinetic/warp barrier shields this fighter, granting a +2 Armor Save bonus until the end of the round.',
+  },
+  iron_arm: {
+    kind: 'Biomancy Wyrd Buff',
+    title: 'Iron Arm',
+    summary: 'Biomantic hardening grants +2 Strength and +1 Toughness until the end of the round.',
+  },
+  quickening: {
+    kind: 'Biomancy Wyrd Buff',
+    title: 'Quickening',
+    summary: 'Warp-accelerated reflexes grant +2 Move tiles and +1 Melee Attack until the end of the round.',
+  },
+  arachnosis: {
+    kind: 'Biomancy Wyrd Buff',
+    title: 'Arachnosis',
+    summary: 'Scales vertical elevation freely without ladders and adds Toxin to melee strikes until next round.',
+  },
+  hammerhand: {
+    kind: 'Biomancy Wyrd Buff',
+    title: 'Hammerhand',
+    summary: 'Psychic impact grants +2 Strength and Knockback on all melee hits until next round.',
+  },
+  fire_shield: {
+    kind: 'Pyromancy Wyrd Buff',
+    title: 'Wall of Flame / Fire Shield',
+    summary: '+1 Armor Save, -1 incoming ranged Hit, and melee attackers catch On Fire on a 4+.',
+  },
+  levitation: {
+    kind: 'Telekinesis Wyrd Buff',
+    title: 'Levitation',
+    summary: 'Hovering above the deck grants +2 Move and vertical flight over obstacles until next round.',
+  },
+  overcharge: {
+    kind: 'Technomancy Wyrd Buff',
+    title: 'Overcharge',
+    summary: 'Supercharged weaponry gains +1 Strength and -1 AP on all attacks until next round.',
+  },
+  scrambler: {
+    kind: 'Technomancy Wyrd Buff',
+    title: 'Scrambler Field',
+    summary: 'Static interference imposes -1 to Hit on incoming ranged fire until next round.',
+  },
+  telemetry: {
+    kind: 'Technomancy Wyrd Buff',
+    title: 'Telemetry Link',
+    summary: 'Neural targeting grants +2 to Hit and ignores Cover and Pitch Black until next round.',
+  },
+  unbreakable_mirror: {
+    kind: 'Psychoterica Wyrd Buff',
+    title: 'Unbreakable Mirror',
+    summary: 'Negates the first incoming hit completely and grants +2 Armor Save until next round.',
+  },
+  warp_strength: {
+    kind: 'Chaos Cult Wyrd Buff',
+    title: 'Warp Strength',
+    summary: 'Dark surge grants +2 Strength, +1 Melee Attack, and Pinning immunity until next round.',
+  },
+  chrono_slowed: {
+    kind: 'Chronomancy Debuff',
+    title: 'Chrono-Slowed',
+    summary: 'Locked in sluggish time: -1 Move and -2 to Hit on ranged attacks until next round.',
+  },
 };
 
 export function getStatusReminder(statusKey: string): RuleReminderContent | null {
@@ -494,10 +574,16 @@ export function getFighterInspectionReminder(
   const house = HOUSES[fighter.houseId];
   const activeRule = HOUSE_ACTIVE_RULES[fighter.houseId];
   const armor = fighter.armorId ? ARMOR_CATALOG[fighter.armorId] : null;
-  const roleTitle = house?.roleTitles?.[fighter.role] || fighter.role;
+  const variantDef = fighter.fighterVariantId ? FIGHTER_VARIANTS[fighter.fighterVariantId] : null;
+  const roleTitle = variantDef ? variantDef.name : house?.roleTitles?.[fighter.role] || fighter.role;
+  const lineageDef =
+    fighter.abhumanLineage && fighter.abhumanLineage !== 'human'
+      ? ABHUMAN_LINEAGES[fighter.abhumanLineage]
+      : null;
   const teamLabel = fighter.team === 'player' ? 'Your Gang' : 'Rival Gang';
 
   const statusTags: string[] = [];
+  if (lineageDef) statusTags.push(lineageDef.shortLabel);
   if (fighter.condition === 'standing') statusTags.push('Standing');
   else if (fighter.condition === 'pinned') statusTags.push('Pinned');
   else if (fighter.condition === 'seriously_injured') statusTags.push('Seriously Injured');
@@ -513,6 +599,16 @@ export function getFighterInspectionReminder(
   if (fighter.aimed) statusTags.push('Aimed');
   if (fighter.stimmed) statusTags.push('Stimmed');
   if (fighter.psychicShroud) statusTags.push('Psychic Shroud');
+  if (fighter.darkShieldActive) statusTags.push('Force Dome');
+  if (fighter.ironArmActive) statusTags.push('Iron Arm');
+  if (fighter.quickenedActive) statusTags.push('Quickened');
+  if (fighter.fireShieldActive) statusTags.push('Fire Shield');
+  if (fighter.levitatingActive) statusTags.push('Levitating');
+  if (fighter.overchargeActive) statusTags.push('Overcharged');
+  if (fighter.telemetryActive) statusTags.push('Telemetry');
+  if (fighter.unbreakableMirrorActive) statusTags.push('Mirror');
+  if (fighter.warpStrengthActive) statusTags.push('Warp Str');
+  if (fighter.chronoSlowed) statusTags.push('Chrono-Slow');
   if (fighter.disarmed) statusTags.push('Disarmed');
   if (fighter.carryingLoot) statusTags.push('Carrying Loot');
 
@@ -551,6 +647,40 @@ export function getFighterInspectionReminder(
     subItems.push({
       title: `${w.name}${w.id === fighter.selectedWeaponId ? ' (Active)' : ''}${ooaFlag}`,
       detail: `${rangeStr} · S${w.strength} · AP${w.ap === 0 ? '—' : w.ap} · D${w.damage}${isMelee ? '' : ` · Am ${w.ammo}+`}${traitStr}`,
+    });
+  }
+
+  const bruteDef = fighter.bruteVariantId ? BRUTE_VARIANTS[fighter.bruteVariantId] : null;
+  const archetypeDef =
+    fighter.houseId === 'outcasts' && fighter.role === 'Leader' && fighter.outcastArchetype
+      ? OUTCAST_ARCHETYPES[fighter.outcastArchetype]
+      : null;
+
+  if (lineageDef) {
+    subItems.push({
+      title: `Abhuman Lineage: ${lineageDef.name} — ${lineageDef.traitName}`,
+      detail: `${lineageDef.traitSummary} (${lineageDef.statSummary})`,
+    });
+  }
+
+  if (variantDef) {
+    subItems.push({
+      title: `House Specialist Variant: ${variantDef.name}`,
+      detail: variantDef.summary,
+    });
+  }
+
+  if (bruteDef) {
+    subItems.push({
+      title: `Iconic Brute: ${bruteDef.name} — ${bruteDef.passiveName}`,
+      detail: bruteDef.passiveDesc,
+    });
+  }
+
+  if (archetypeDef) {
+    subItems.push({
+      title: `Elevated Archetype: ${archetypeDef.name} — ${archetypeDef.traitName}`,
+      detail: archetypeDef.battleEffect,
     });
   }
 

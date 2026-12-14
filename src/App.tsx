@@ -6,10 +6,13 @@ import { GangBuilderModal } from './components/GangBuilderModal';
 import { HouseCrest } from './components/HouseCrest';
 import { HouseSelectModal, HouseSelectResult } from './components/HouseSelectModal';
 import { PostBattleModal } from './components/PostBattleModal';
+import { PreBattleBriefingModal, PreBattleBriefingResult } from './components/PreBattleBriefingModal';
 import { LongPressRule, RuleReminderProvider } from './components/RuleReminderProvider';
 import { RulesReferenceModal } from './components/RulesReferenceModal';
 import { SkirmishView } from './components/SkirmishView';
+import { createDramatisFighter } from './data/expansionContent';
 import { createStarterRoster, getDefaultGangName, HOUSE_LIST, HOUSES } from './data/houses';
+import { BOOK_MISSIONS } from './data/missions';
 import { getHouseRuleReminder } from './data/ruleReminders';
 import { ARENAS } from './data/territories';
 import { NecromundaEngine } from './engine/NecromundaEngine';
@@ -64,6 +67,15 @@ export default function App() {
   } | null>(null);
   const [savedGangCount, setSavedGangCount] = useState<number>(() => loadSavedGangs().length);
   const [postBattleReport, setPostBattleReport] = useState<PostBattleReport | null>(null);
+  const [pendingBriefing, setPendingBriefing] = useState<{
+    territory: Territory;
+    options?: {
+      boardStyle?: BoardStyle;
+      boardSize?: BoardSize;
+      defenderPlayerId?: string | null;
+      aiDifficulty?: AiDifficulty;
+    };
+  } | null>(null);
 
   // Live 3D Underhive turntable diorama on Home screen
   const dioramaRef = useRef<HTMLDivElement | null>(null);
@@ -130,14 +142,25 @@ export default function App() {
         enemyGangName: config.enemyGangName || getDefaultGangName(config.enemyHouseId),
         territoryName: arena.name,
         pitchBlack: config.pitchBlack,
+        badzoneCondition: config.badzoneCondition || (config.pitchBlack ? 'pitch_black' : 'standard'),
+        badzoneEventsEnabled: config.badzoneEventsEnabled ?? true,
+        playerOutcastArchetype:
+          config.playerHouseId === 'outcasts'
+            ? playerRoster.find((f) => f.role === 'Leader')?.outcastArchetype || 'survivor'
+            : null,
+        enemyOutcastArchetype:
+          config.enemyHouseId === 'outcasts'
+            ? enemyRoster.find((f) => f.role === 'Leader')?.outcastArchetype || 'survivor'
+            : null,
       });
       setIsCampaignBattle(false);
       setActiveSkirmish(skirmish);
       setScreen('skirmish');
     } else {
-      // New Dominion Campaign (Solo or Hot-Seat 2-4 Players, with optional Custom Saved Gangs)
+      // New Indoor Campaign (Dominion, Law & Misrule, or Underhells)
       const nextCampaign = createNewCampaign(config.playerHouseId, config.gangName, {
         mode: config.playMode,
+        campaignMode: config.campaignMode || 'dominion',
         customRoster: config.playerCustomRoster,
         hotseatPlayers: config.hotseatPlayers,
       });
@@ -162,6 +185,14 @@ export default function App() {
     }
   ) => {
     if (!campaign) return;
+    setPendingBriefing({ territory, options });
+  };
+
+  const handleConfirmBriefingLaunch = (briefing: PreBattleBriefingResult) => {
+    if (!campaign || !pendingBriefing) return;
+    const { territory, options } = pendingBriefing;
+    setPendingBriefing(null);
+
     const arena = generateProceduralArena({
       missionId: territory.missionId || 'stand_off',
       boardStyle: options?.boardStyle || territory.preferredStyle || 'sector_mechanicus',
@@ -172,19 +203,37 @@ export default function App() {
     const players = getCampaignPlayers(campaign);
     const activePlayer = getActiveCampaignPlayer(campaign);
 
+    // Inject 1-battle hired Dramatis Personae mercenary into player deployment roster
+    const deployedPlayerRoster = activePlayer.hiredDramatis
+      ? [...activePlayer.roster, createDramatisFighter(activePlayer.hiredDramatis)]
+      : activePlayer.roster;
+
     // Determine defender: another human player (Hot-Seat PvP) OR an AI rival
     const defenderHuman = options?.defenderPlayerId
       ? players.find((p) => p.id === options.defenderPlayerId && p.id !== activePlayer.id)
       : players.find((p) => p.id === territory.ownerId && p.id !== activePlayer.id);
 
+    const activeGuildId =
+      activePlayer.guildAlliance && !activePlayer.guildAlliance.brokePact
+        ? activePlayer.guildAlliance.guildId
+        : null;
+
     if (defenderHuman) {
+      const deployedDefenderRoster = defenderHuman.hiredDramatis
+        ? [...defenderHuman.roster, createDramatisFighter(defenderHuman.hiredDramatis)]
+        : defenderHuman.roster;
+      const defenderGuildId =
+        defenderHuman.guildAlliance && !defenderHuman.guildAlliance.brokePact
+          ? defenderHuman.guildAlliance.guildId
+          : null;
+
       const skirmish = createSkirmishState({
         arena,
         playMode: 'hotseat',
         playerGangId: activePlayer.id,
         enemyGangId: defenderHuman.id,
-        playerRoster: activePlayer.roster,
-        enemyRoster: defenderHuman.roster,
+        playerRoster: deployedPlayerRoster,
+        enemyRoster: deployedDefenderRoster,
         playerHouseId: activePlayer.houseId,
         enemyHouseId: defenderHuman.houseId,
         playerGangName: activePlayer.name,
@@ -193,7 +242,26 @@ export default function App() {
         territoryName: territory.name,
         playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
         enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, defenderHuman.id),
-        pitchBlack: territory.missionId === 'sneak_attack' || territory.id === 'sump_crossing',
+        pitchBlack:
+          briefing.badzoneCondition === 'pitch_black' ||
+          territory.missionId === 'sneak_attack' ||
+          territory.id === 'sump_crossing',
+        badzoneCondition: briefing.badzoneCondition,
+        badzoneEventsEnabled: briefing.badzoneEventsEnabled,
+        playerSubPlotId: briefing.subPlotId,
+        playerGuildAlliance: activeGuildId,
+        enemyGuildAlliance: defenderGuildId,
+        playerChaosPatron: activePlayer.chaosPatron ?? null,
+        enemyChaosPatron: defenderHuman.chaosPatron ?? null,
+        playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
+        enemyDarkRitualActive: Boolean(defenderHuman.darkRitualActive),
+        playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
+        enemyVenatorLegacy: defenderHuman.venatorLegacy ?? null,
+        playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
+        enemyOutcastArchetype: defenderHuman.outcastArchetype ?? null,
+        campaignMode: campaign.campaignMode || 'dominion',
+        playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
+        enemyDomeRunner: defenderHuman.hangersOn?.includes('dome_runner'),
         playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
         enemyAmmoJack: defenderHuman.hangersOn?.includes('ammo_jack'),
         playerSlopper: activePlayer.hangersOn?.includes('slopper'),
@@ -213,7 +281,6 @@ export default function App() {
       campaign.rivals.find((r) => r.id === territory.ownerId) ||
       campaign.rivals[Math.floor(Math.random() * campaign.rivals.length)];
 
-    // Fallback if a 4-player Hot-Seat campaign has 0 AI rivals: face next human player in Hot-Seat!
     if (!rival) {
       const fallbackHuman = players.find((p) => p.id !== activePlayer.id);
       if (!fallbackHuman) return;
@@ -222,7 +289,7 @@ export default function App() {
         playMode: 'hotseat',
         playerGangId: activePlayer.id,
         enemyGangId: fallbackHuman.id,
-        playerRoster: activePlayer.roster,
+        playerRoster: deployedPlayerRoster,
         enemyRoster: fallbackHuman.roster,
         playerHouseId: activePlayer.houseId,
         enemyHouseId: fallbackHuman.houseId,
@@ -232,7 +299,22 @@ export default function App() {
         territoryName: territory.name,
         playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
         enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, fallbackHuman.id),
-        pitchBlack: territory.missionId === 'sneak_attack' || territory.id === 'sump_crossing',
+        pitchBlack:
+          briefing.badzoneCondition === 'pitch_black' ||
+          territory.missionId === 'sneak_attack' ||
+          territory.id === 'sump_crossing',
+        badzoneCondition: briefing.badzoneCondition,
+        badzoneEventsEnabled: briefing.badzoneEventsEnabled,
+        playerSubPlotId: briefing.subPlotId,
+        playerGuildAlliance: activeGuildId,
+        playerChaosPatron: activePlayer.chaosPatron ?? null,
+        playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
+        playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
+        playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
+        enemyOutcastArchetype: fallbackHuman.outcastArchetype ?? null,
+        campaignMode: campaign.campaignMode || 'dominion',
+        playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
+        enemyDomeRunner: fallbackHuman.hangersOn?.includes('dome_runner'),
         playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
         enemyAmmoJack: fallbackHuman.hangersOn?.includes('ammo_jack'),
         playerSlopper: activePlayer.hangersOn?.includes('slopper'),
@@ -254,7 +336,7 @@ export default function App() {
       aiDifficulty: options?.aiDifficulty || loadAiDifficultyPref(),
       playerGangId: activePlayer.id,
       enemyGangId: rival.id,
-      playerRoster: activePlayer.roster,
+      playerRoster: deployedPlayerRoster,
       enemyRoster: rival.fighters,
       playerHouseId: activePlayer.houseId,
       enemyHouseId: rival.houseId,
@@ -264,7 +346,24 @@ export default function App() {
       territoryName: territory.name,
       playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
       enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, rival.id),
-      pitchBlack: territory.missionId === 'sneak_attack' || territory.id === 'sump_crossing',
+      pitchBlack:
+        briefing.badzoneCondition === 'pitch_black' ||
+        territory.missionId === 'sneak_attack' ||
+        territory.id === 'sump_crossing',
+      badzoneCondition: briefing.badzoneCondition,
+      badzoneEventsEnabled: briefing.badzoneEventsEnabled,
+      playerSubPlotId: briefing.subPlotId,
+      playerGuildAlliance: activeGuildId,
+      playerChaosPatron: activePlayer.chaosPatron ?? null,
+      playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
+      playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
+      playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
+      enemyOutcastArchetype:
+        rival.houseId === 'outcasts'
+          ? rival.fighters.find((f) => f.role === 'Leader')?.outcastArchetype || 'survivor'
+          : null,
+      campaignMode: campaign.campaignMode || 'dominion',
+      playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
       playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
       playerSlopper: activePlayer.hangersOn?.includes('slopper'),
       playerAncestry: activePlayer.squatAncestry,
@@ -281,7 +380,7 @@ export default function App() {
     const activePlayer = getActiveCampaignPlayer(campaign);
     const players = getCampaignPlayers(campaign);
     const arena = generateProceduralArena({
-      missionId: 'sneak_attack',
+      missionId: 'rescue_mission',
       boardStyle: 'zone_mortalis',
       sectorName: `Rescue Raid: ${record.fighter.name}`,
     });
@@ -295,13 +394,21 @@ export default function App() {
       ? captorRival.fighters
       : createStarterRoster(record.capturedByHouseId);
 
+    const deployedPlayerRoster = activePlayer.hiredDramatis
+      ? [...activePlayer.roster, createDramatisFighter(activePlayer.hiredDramatis)]
+      : activePlayer.roster;
+    const activeGuildId =
+      activePlayer.guildAlliance && !activePlayer.guildAlliance.brokePact
+        ? activePlayer.guildAlliance.guildId
+        : null;
+
     const skirmish = createSkirmishState({
       arena,
       playMode: captorHuman ? 'hotseat' : 'solo',
       aiDifficulty: loadAiDifficultyPref(),
       playerGangId: activePlayer.id,
       enemyGangId: record.capturedById,
-      playerRoster: activePlayer.roster,
+      playerRoster: deployedPlayerRoster,
       enemyRoster,
       playerHouseId: activePlayer.houseId,
       enemyHouseId: record.capturedByHouseId,
@@ -311,7 +418,19 @@ export default function App() {
       playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
       enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, record.capturedById),
       rescueFighterId: record.fighter.id,
+      rescueFighter: record.fighter,
       pitchBlack: true,
+      badzoneCondition: 'pitch_black',
+      badzoneEventsEnabled: true,
+      playerGuildAlliance: activeGuildId,
+      playerChaosPatron: activePlayer.chaosPatron ?? null,
+      playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
+      playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
+      playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
+      enemyOutcastArchetype: captorHuman?.outcastArchetype ?? null,
+      campaignMode: campaign.campaignMode || 'dominion',
+      playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
+      enemyDomeRunner: captorHuman?.hangersOn?.includes('dome_runner'),
       playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
       enemyAmmoJack: captorHuman?.hangersOn?.includes('ammo_jack'),
       playerSlopper: activePlayer.hangersOn?.includes('slopper'),
@@ -421,7 +540,7 @@ export default function App() {
               </span>
             </div>
             <span className="text-[11px] font-mono-tabular text-[#94a3b8] whitespace-nowrap hidden sm:inline">
-              12 Factions · Solo & Hot-Seat
+              {HOUSE_LIST.length} Factions · Solo & Hot-Seat
             </span>
           </header>
 
@@ -433,7 +552,7 @@ export default function App() {
                   Necromunda in 3D, built for your thumb.
                 </h1>
                 <p className="text-xs sm:text-sm text-[#cbd5e1] max-w-lg leading-snug">
-                  All 12 Houses & Hive Factions across procedural Zone Mortalis and Sector Mechanicus boards — with custom gangs and Hot-Seat campaigns.
+                  All {HOUSE_LIST.length} Houses, Hive & Outlaw Factions across procedural Zone Mortalis and Sector Mechanicus boards — with Guild Alliances, Dramatis Personae, Badzone hazards, and Hot-Seat campaigns.
                 </p>
 
                 {/* Auto-Saved Mid-Battle Resume Bar */}
@@ -607,6 +726,44 @@ export default function App() {
           onGangsChanged={(list) => setSavedGangCount(list.length)}
         />
       )}
+
+      {pendingBriefing && campaign && (() => {
+        const activePlayer = getActiveCampaignPlayer(campaign);
+        const players = getCampaignPlayers(campaign);
+        const terr = pendingBriefing.territory;
+        const defenderHuman = pendingBriefing.options?.defenderPlayerId
+          ? players.find((p) => p.id === pendingBriefing.options?.defenderPlayerId && p.id !== activePlayer.id)
+          : players.find((p) => p.id === terr.ownerId && p.id !== activePlayer.id);
+        const rival =
+          campaign.rivals.find((r) => r.id === terr.ownerId) || campaign.rivals[0];
+        const enemyHouseId = defenderHuman?.houseId || rival?.houseId || 'orlock';
+        const enemyGangName = defenderHuman?.name || rival?.name || 'Underhive Rivals';
+        const missionDef = BOOK_MISSIONS[terr.missionId || 'stand_off'];
+        return (
+          <PreBattleBriefingModal
+            territoryName={terr.name}
+            missionName={missionDef.name}
+            missionSummary={missionDef.summary}
+            playerHouseId={activePlayer.houseId}
+            playerGangName={activePlayer.name}
+            enemyHouseId={enemyHouseId}
+            enemyGangName={enemyGangName}
+            defaultBadzone={terr.badzoneCondition || 'standard'}
+            guildAlliance={
+              activePlayer.guildAlliance && !activePlayer.guildAlliance.brokePact
+                ? activePlayer.guildAlliance.guildId
+                : null
+            }
+            hiredDramatis={activePlayer.hiredDramatis ?? null}
+            chaosPatron={activePlayer.chaosPatron ?? null}
+            darkRitualActive={Boolean(activePlayer.darkRitualActive)}
+            venatorLegacy={activePlayer.venatorLegacy ?? null}
+            outcastArchetype={activePlayer.outcastArchetype ?? null}
+            onCancel={() => setPendingBriefing(null)}
+            onLaunch={handleConfirmBriefingLaunch}
+          />
+        );
+      })()}
 
       {postBattleReport && (
         <PostBattleModal

@@ -841,6 +841,107 @@ class UnderhiveAudio {
     }
   }
 
+  /** Deep bullet-time sub-bass impact drop + low heartbeat pulse on Out-Of-Action kills */
+  public playSlowMoKill() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.getOutputNode(ctx);
+
+    // 1. Deep cinematic bass drop (120Hz -> 24Hz)
+    const drop = ctx.createOscillator();
+    const dGain = ctx.createGain();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(120, now);
+    drop.frequency.exponentialRampToValueAtTime(24, now + 0.68);
+    dGain.gain.setValueAtTime(0.3, now);
+    dGain.gain.exponentialRampToValueAtTime(0.001, now + 0.74);
+    drop.connect(dGain).connect(out);
+    drop.start(now);
+    drop.stop(now + 0.76);
+
+    // 2. Metallic anvil impact overtone
+    const clang = ctx.createOscillator();
+    const cFilter = ctx.createBiquadFilter();
+    const cGain = ctx.createGain();
+    clang.type = 'triangle';
+    clang.frequency.setValueAtTime(520, now);
+    clang.frequency.exponentialRampToValueAtTime(140, now + 0.24);
+    cFilter.type = 'bandpass';
+    cFilter.frequency.value = 680;
+    cFilter.Q.value = 3.2;
+    cGain.gain.setValueAtTime(0.14, now);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    clang.connect(cFilter).connect(cGain).connect(out);
+    clang.start(now);
+    clang.stop(now + 0.3);
+
+    // 3. Muffled slow-mo second thump at +0.34s
+    const beat = ctx.createOscillator();
+    const bGain = ctx.createGain();
+    beat.type = 'sine';
+    beat.frequency.setValueAtTime(64, now + 0.34);
+    beat.frequency.exponentialRampToValueAtTime(30, now + 0.62);
+    bGain.gain.setValueAtTime(0.001, now);
+    bGain.gain.setValueAtTime(0.16, now + 0.34);
+    bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.66);
+    beat.connect(bGain).connect(out);
+    beat.start(now + 0.33);
+    beat.stop(now + 0.68);
+    this.vibrate([24, 34, 52]);
+  }
+
+  /** Crisp high-impact metallic sting for Critical hits and heavy blasts */
+  public playCritSting() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.getOutputNode(ctx);
+
+    [440, 659.25].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx === 0 ? 'sawtooth' : 'triangle';
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1600;
+      osc.frequency.setValueAtTime(freq, now + idx * 0.035);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.72, now + 0.22);
+      gain.gain.setValueAtTime(0.085, now + idx * 0.035);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(lp).connect(gain).connect(out);
+      osc.start(now + idx * 0.035);
+      osc.stop(now + 0.26);
+    });
+    this.vibrate([12, 16, 22]);
+  }
+
+  /** Industrial hive warhorn fanfare for Round Start & Priority roll winners */
+  public playPriorityFanfare(playerWon: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const out = this.getOutputNode(ctx);
+    const freqs = playerWon ? [130.81, 196.0, 261.63] : [116.54, 155.56, 174.61];
+    freqs.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(520, now);
+      lp.frequency.linearRampToValueAtTime(980, now + 0.16);
+      lp.frequency.exponentialRampToValueAtTime(340, now + 0.56);
+      osc.frequency.setValueAtTime(f, now + idx * 0.04);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.04);
+      gain.gain.linearRampToValueAtTime(0.065, now + idx * 0.04 + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+      osc.connect(lp).connect(gain).connect(out);
+      osc.start(now + idx * 0.04);
+      osc.stop(now + 0.6);
+    });
+  }
+
   public playVictory() {
     const ctx = this.ensureContext();
     if (!ctx) return;

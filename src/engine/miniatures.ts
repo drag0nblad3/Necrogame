@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { HOUSES } from '../data/houses';
 import { inferFighterSpyrerRig, SpyrerRigId } from '../data/equipmentLists';
-import { HouseId, SkirmishFighter, Weapon } from '../types/game';
+import { getDefaultBruteForHouse } from '../data/expansionContent';
+import { BruteVariantId, HouseId, SkirmishFighter, Weapon } from '../types/game';
 import {
   BodyArchetype,
   CraniumArchetype,
@@ -15,6 +16,21 @@ import {
 import { getPortraitFaceTexture } from './faceTextures';
 import { getSurfaceTextureBank } from './textures';
 import { buildAssaultShieldMesh, buildWeaponMesh } from './weaponMeshes';
+import {
+  animateCustomRig,
+  applyDramatisLegendVisuals,
+  applyExpandedArmorAndWargear,
+  applyExpandedBruteChassis,
+  applyFighterVariantVisuals,
+  buildExpandedExoticBeastMesh,
+  buildNonHumanoidBruteBody,
+  createEmptyCustomRig,
+  CustomAttachContext,
+  CustomMiniMaterialSet,
+  CustomRigAnimData,
+  hasCustomRigContent,
+  isTrueNonHumanoidBrute,
+} from './customMiniatures';
 
 export { buildWeaponMesh };
 
@@ -38,7 +54,7 @@ export function disposeMiniatureHandle(handle: MiniatureHandle): void {
       }
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
-        if (m && !disposedMats.has(m)) {
+        if (m && !m.userData?.shared && !disposedMats.has(m)) {
           disposedMats.add(m);
           m.dispose();
         }
@@ -246,13 +262,14 @@ type ArmorVisualKind =
 function resolveArmorKind(armorId: string, isSpyrer: boolean, isBruteRole: boolean): ArmorVisualKind {
   if (isSpyrer || armorId.endsWith('_rig')) return 'spyrer';
   if (armorId === 'none') return isBruteRole ? 'furnace' : 'none';
-  if (armorId === 'flak') return 'flak';
-  if (armorId === 'mesh') return 'mesh';
+  if (armorId === 'flak' || armorId === 'ablative_overlay' || armorId === 'ash_cloak') return 'flak';
+  if (armorId === 'mesh' || armorId === 'bounty_coat') return 'mesh';
   if (armorId === 'furnace') return 'furnace';
   if (armorId === 'bodiglove') return 'bodiglove';
-  if (armorId === 'carapace') return 'carapace';
+  if (armorId === 'carapace' || armorId === 'light_carapace' || armorId === 'heavy_carapace') return 'carapace';
   if (armorId === 'squat_carapace') return 'squat_carapace';
   if (armorId === 'hazard_suit') return 'hazard_suit';
+  if (armorId === 'cult_robes') return 'none';
   return isBruteRole ? 'carapace' : 'flak';
 }
 
@@ -400,6 +417,16 @@ export interface MiniaturePoseRig {
   };
 }
 
+export interface MiniatureConditionVisuals {
+  pinnedGroup: THREE.Group;
+  pinnedChevrons: THREE.Group;
+  pinnedRing: THREE.Mesh;
+  injuredGroup: THREE.Group;
+  injuredBeacon: THREE.Group;
+  injuredRing: THREE.Mesh;
+  stunGroup: THREE.Group;
+}
+
 export interface MiniatureHandle {
   group: THREE.Group;
   bodyPivot: THREE.Group;
@@ -412,6 +439,7 @@ export interface MiniatureHandle {
   selectRing: THREE.Mesh;
   aimRing: THREE.Mesh;
   fireGroup: THREE.Group;
+  conditionVisuals: MiniatureConditionVisuals;
   hitProxy: THREE.Mesh;
   woundPips: THREE.Mesh[];
   statusPlate: THREE.Sprite;
@@ -426,6 +454,10 @@ export interface MiniatureHandle {
   flinchTimer: number;
   targetTilt: number;
   targetPivotY: number;
+  targetPivotZ: number;
+  targetRoll: number;
+  currentPivotZ: number;
+  currentRoll: number;
   stepDustAccum: number;
   detailTier: ModelDetailTier;
   lodLevel: 0 | 1 | 2;
@@ -437,6 +469,7 @@ export interface MiniatureHandle {
   ooaCollapseTimer: number;
   lastCondition: SkirmishFighter['condition'];
   poseRig?: MiniaturePoseRig;
+  customRig?: CustomRigAnimData;
 }
 
 const DEFAULT_ACTION_DURATIONS: Record<CombatActionKind, number> = {
@@ -851,6 +884,75 @@ const HOUSE_PROFILES: Record<HouseId, HouseVisualProfile> = {
     skinPalette: [0xb9a1c4, 0xa88eb8, 0xc7b2d1, 0x967ea8],
     hairPalette: [0x27272a],
   },
+  chaos_helot: {
+    archetype: 'zealot_hunched',
+    avgHeight: 1.01,
+    avgWidth: 1.0,
+    legRatio: 1.02,
+    torsoRatio: 1.01,
+    shoulderScale: 1.04,
+    waistScale: 0.9,
+    limbThickness: 1.0,
+    headScale: 0.9,
+    baseHunch: 0.11,
+    armorHex: 0x3f1018,
+    trimHex: 0xb45309,
+    clothHex: 0x5c111d,
+    leatherHex: 0x261214,
+    accentHex: 0xf43f5e,
+    metalHex: 0x71717a,
+    armorRoughness: 0.62,
+    armorMetalness: 0.54,
+    bareArmsDefault: false,
+    skinPalette: [0xc7b2a6, 0xb0998d, 0x9a8379, 0xd4c1b6],
+    hairPalette: [0x1c1917, 0x450a0a, 0x57534e],
+  },
+  venators: {
+    archetype: 'biker_veteran',
+    avgHeight: 1.05,
+    avgWidth: 1.04,
+    legRatio: 1.05,
+    torsoRatio: 1.02,
+    shoulderScale: 1.1,
+    waistScale: 0.94,
+    limbThickness: 1.08,
+    headScale: 0.91,
+    baseHunch: 0.03,
+    armorHex: 0x334155,
+    trimHex: 0xd97706,
+    clothHex: 0x5c3a1e,
+    leatherHex: 0x2e1f14,
+    accentHex: 0xf59e0b,
+    metalHex: 0x94a3b8,
+    armorRoughness: 0.44,
+    armorMetalness: 0.66,
+    bareArmsDefault: false,
+    skinPalette: [0xd6a483, 0xc28e6c, 0xa87150, 0x85553b, 0xe0b599],
+    hairPalette: [0x292524, 0x78350f, 0x57534e, 0xd97706, 0x1c1917],
+  },
+  outcasts: {
+    archetype: 'zealot_hunched',
+    avgHeight: 0.99,
+    avgWidth: 0.98,
+    legRatio: 1.0,
+    torsoRatio: 0.98,
+    shoulderScale: 1.02,
+    waistScale: 0.92,
+    limbThickness: 0.98,
+    headScale: 0.94,
+    baseHunch: 0.08,
+    armorHex: 0x44403c,
+    trimHex: 0xd97706,
+    clothHex: 0x57534e,
+    leatherHex: 0x3b2618,
+    accentHex: 0xf59e0b,
+    metalHex: 0x78716c,
+    armorRoughness: 0.62,
+    armorMetalness: 0.48,
+    bareArmsDefault: false,
+    skinPalette: [0xd6a483, 0xc28e6c, 0xa87150, 0x8f6246, 0xddb79d],
+    hairPalette: [0x1c1917, 0x44403c, 0x78350f, 0x57534e, 0x92400e],
+  },
 };
 
 const SPYRER_RIG_OVERRIDES: Record<
@@ -1070,8 +1172,11 @@ function getHouseStanceArchetype(
       return 'stalker';
     case 'orlock':
     case 'squats':
+    case 'venators':
+    case 'outcasts':
       return 'swagger';
     case 'cawdor':
+    case 'chaos_helot':
       return 'zealot';
   }
 }
@@ -1741,7 +1846,11 @@ function applyDynamicPose(
   // --- 1B. OFF-FLAT TABLETOP FOOTING OVERRIDES (KNEELING, TOE-OFF SPRINT, TACTICAL BASE-STEP, HEEL-LIFT LUNGE) ---
   // Breaks flat-boot predictability with authentic sculpted miniature silhouettes driven by House, Role, Weapon & seed.
   type FootingMode = 'planted' | 'kneeling' | 'sprint' | 'tactical_step' | 'lunge';
-  const hasFullLongcoat = houseId === 'delaque' || houseId === 'nomads';
+  const hasFullLongcoat =
+    houseId === 'delaque' ||
+    houseId === 'nomads' ||
+    houseId === 'venators' ||
+    houseId === 'chaos_helot';
   const footingHash = (poseSeed * 7 + (isLeader ? 3 : isElite ? 5 : isJuve ? 1 : 0)) % 12;
 
   let footing: FootingMode = 'planted';
@@ -2716,11 +2825,8 @@ export function animateMiniatureRig(
 ) {
   const rig = handle.poseRig;
   const base = rig?.baseJoints;
-  if (!rig || !base) return;
 
-  const blend = 1 - Math.exp(-11 * delta);
-
-  // Advance active combat choreography state machine
+  // Advance active combat choreography state machine (shared by humanoid & non-humanoid rigs)
   const act = handle.combatAction;
   let actKind: CombatActionKind = act.kind;
   let actU = 0;
@@ -2736,6 +2842,25 @@ export function animateMiniatureRig(
       actU = 0;
     }
   }
+
+  if (!rig || !base) {
+    if (handle.customRig) {
+      animateCustomRig(
+        handle.customRig,
+        elapsed,
+        delta,
+        isMoving,
+        isStanding,
+        handle.bobPhase,
+        actKind,
+        actU,
+        handle.lastCondition
+      );
+    }
+    return;
+  }
+
+  const blend = 1 - Math.exp(-11 * delta);
 
   // Smoothly damp sights-up combat Aim / Overwatch blend weight
   const wantAim =
@@ -3215,25 +3340,91 @@ export function animateMiniatureRig(
   const actionBlend = actKind !== 'none' ? 1 - Math.exp(-22 * delta) : blend;
 
   if (!isStanding && actKind !== 'ooa_collapse') {
-    // Grounded prone / pinned / seriously injured posture with optional flinch/knockdown reactions
     if (rig.tacticalStepGroup) rig.tacticalStepGroup.visible = false;
-    rig.hipsGroup.position.y += (base.hipsY + hipsYOff - rig.hipsGroup.position.y) * actionBlend;
-    rig.hipsGroup.rotation.y += (base.hipYaw + hipYawOff - rig.hipsGroup.rotation.y) * actionBlend;
-    rig.leftHipPivot.rotation.x += (base.lHipX - rig.leftHipPivot.rotation.x) * blend;
-    rig.leftKneePivot.rotation.x += (base.lKneeX - rig.leftKneePivot.rotation.x) * blend;
-    rig.leftAnklePivot.rotation.x += (base.lAnkleX - rig.leftAnklePivot.rotation.x) * blend;
-    rig.leftAnklePivot.rotation.z += (base.lAnkleZ - rig.leftAnklePivot.rotation.z) * blend;
-    rig.rightHipPivot.rotation.x += (base.rHipX - rig.rightHipPivot.rotation.x) * blend;
-    rig.rightKneePivot.rotation.x += (base.rKneeX - rig.rightKneePivot.rotation.x) * blend;
-    rig.rightAnklePivot.rotation.x += (base.rAnkleX - rig.rightAnklePivot.rotation.x) * blend;
-    rig.rightAnklePivot.rotation.z += (base.rAnkleZ - rig.rightAnklePivot.rotation.z) * blend;
-    rig.spineGroup.rotation.x += (base.spinePitch + spinePitchOff - rig.spineGroup.rotation.x) * actionBlend;
-    rig.spineGroup.rotation.y += (base.spineYaw + spineYawOff - rig.spineGroup.rotation.y) * actionBlend;
-    rig.spineGroup.rotation.z += (base.spineRoll + spineRollOff - rig.spineGroup.rotation.z) * actionBlend;
-    rig.headPivot.rotation.y += (base.headYaw + headYawOff - rig.headPivot.rotation.y) * actionBlend;
-    rig.headPivot.rotation.x += (base.headPitch + headPitchOff - rig.headPivot.rotation.x) * actionBlend;
-    rig.rightShoulderPivot.rotation.x += (base.rShoulderX + rShX - rig.rightShoulderPivot.rotation.x) * actionBlend;
-    rig.leftShoulderPivot.rotation.x += (base.lShoulderX + lShX - rig.leftShoulderPivot.rotation.x) * actionBlend;
+    const isDownedUnconscious = handle.lastCondition === 'seriously_injured';
+
+    if (isDownedUnconscious) {
+      // Unconscious / Seriously Injured: limp supine sprawl on deck (or slow desperate crawl if moving)
+      const crawlPhase = elapsed * 5.2 + handle.bobPhase;
+      const crawl = isMoving ? Math.sin(crawlPhase) : 0;
+      const heave = Math.sin(elapsed * 1.15 + handle.bobPhase) * 0.035;
+
+      rig.hipsGroup.position.y += (base.hipsY - rig.legH * 0.08 + hipsYOff - rig.hipsGroup.position.y) * actionBlend;
+      rig.hipsGroup.rotation.y += (0.14 + crawl * 0.14 + hipYawOff - rig.hipsGroup.rotation.y) * actionBlend;
+      rig.leftHipPivot.rotation.x += (-0.22 + crawl * 0.24 - rig.leftHipPivot.rotation.x) * blend;
+      rig.leftKneePivot.rotation.x += (0.58 + Math.max(0, -crawl) * 0.35 - rig.leftKneePivot.rotation.x) * blend;
+      rig.leftAnklePivot.rotation.x += (0.35 - rig.leftAnklePivot.rotation.x) * blend;
+      rig.leftAnklePivot.rotation.z += (0.18 - rig.leftAnklePivot.rotation.z) * blend;
+      rig.rightHipPivot.rotation.x += (-0.12 - crawl * 0.24 - rig.rightHipPivot.rotation.x) * blend;
+      rig.rightKneePivot.rotation.x += (0.34 + Math.max(0, crawl) * 0.35 - rig.rightKneePivot.rotation.x) * blend;
+      rig.rightAnklePivot.rotation.x += (0.42 - rig.rightAnklePivot.rotation.x) * blend;
+      rig.rightAnklePivot.rotation.z += (-0.22 - rig.rightAnklePivot.rotation.z) * blend;
+
+      rig.spineGroup.rotation.x += (-0.08 + heave + spinePitchOff - rig.spineGroup.rotation.x) * actionBlend;
+      rig.spineGroup.rotation.y += (0.12 - crawl * 0.16 + spineYawOff - rig.spineGroup.rotation.y) * actionBlend;
+      rig.spineGroup.rotation.z += (0.14 + spineRollOff - rig.spineGroup.rotation.z) * actionBlend;
+      // Head lolled weakly to one side
+      rig.headPivot.rotation.y += (0.48 + Math.sin(elapsed * 0.8 + handle.bobPhase) * 0.06 + headYawOff - rig.headPivot.rotation.y) * actionBlend;
+      rig.headPivot.rotation.x += (0.28 + heave * 0.6 + headPitchOff - rig.headPivot.rotation.x) * actionBlend;
+
+      // Arms splayed limp out from torso (or dragging forward during a wounded crawl)
+      rig.leftShoulderPivot.rotation.x += ((isMoving ? -0.75 + crawl * 0.35 : 0.26) + lShX - rig.leftShoulderPivot.rotation.x) * actionBlend;
+      rig.leftShoulderPivot.rotation.y += (0.18 - rig.leftShoulderPivot.rotation.y) * actionBlend;
+      rig.leftShoulderPivot.rotation.z += ((isMoving ? 0.38 : 0.72) - rig.leftShoulderPivot.rotation.z) * actionBlend;
+      rig.leftElbowPivot.rotation.x += ((isMoving ? -0.88 : -0.24) - rig.leftElbowPivot.rotation.x) * actionBlend;
+
+      rig.rightShoulderPivot.rotation.x += ((isMoving ? -0.75 - crawl * 0.35 : 0.16) + rShX - rig.rightShoulderPivot.rotation.x) * actionBlend;
+      rig.rightShoulderPivot.rotation.y += (-0.18 - rig.rightShoulderPivot.rotation.y) * actionBlend;
+      rig.rightShoulderPivot.rotation.z += ((isMoving ? -0.38 : -0.68) - rig.rightShoulderPivot.rotation.z) * actionBlend;
+      rig.rightElbowPivot.rotation.x += ((isMoving ? -0.88 : -0.32) - rig.rightElbowPivot.rotation.x) * actionBlend;
+    } else {
+      // Pinned / Suppressed: braced low face-down tactical cover stance, knees flexed, elbows tucked guarding weapon & head
+      const tenseBreath = Math.sin(elapsed * 3.4 + handle.bobPhase) * 0.025;
+      const peekYaw = Math.sin(elapsed * 2.0 + handle.bobPhase * 1.4) * 0.28;
+
+      rig.hipsGroup.position.y += (base.hipsY - rig.legH * 0.14 + hipsYOff - rig.hipsGroup.position.y) * actionBlend;
+      rig.hipsGroup.rotation.y += (base.hipYaw * 0.4 + hipYawOff - rig.hipsGroup.rotation.y) * actionBlend;
+      rig.leftHipPivot.rotation.x += (-0.56 - rig.leftHipPivot.rotation.x) * blend;
+      rig.leftKneePivot.rotation.x += (1.22 - rig.leftKneePivot.rotation.x) * blend;
+      rig.leftAnklePivot.rotation.x += (-0.42 - rig.leftAnklePivot.rotation.x) * blend;
+      rig.leftAnklePivot.rotation.z += (0.08 - rig.leftAnklePivot.rotation.z) * blend;
+      rig.rightHipPivot.rotation.x += (-0.28 - rig.rightHipPivot.rotation.x) * blend;
+      rig.rightKneePivot.rotation.x += (0.94 - rig.rightKneePivot.rotation.x) * blend;
+      rig.rightAnklePivot.rotation.x += (-0.36 - rig.rightAnklePivot.rotation.x) * blend;
+      rig.rightAnklePivot.rotation.z += (-0.08 - rig.rightAnklePivot.rotation.z) * blend;
+
+      // Arched slightly back relative to pitched-forward body so fighter watches downrange from cover
+      rig.spineGroup.rotation.x += (-0.28 + tenseBreath + spinePitchOff - rig.spineGroup.rotation.x) * actionBlend;
+      rig.spineGroup.rotation.y += (base.spineYaw * 0.45 + spineYawOff - rig.spineGroup.rotation.y) * actionBlend;
+      rig.spineGroup.rotation.z += (spineRollOff - rig.spineGroup.rotation.z) * actionBlend;
+      rig.headPivot.rotation.y += (peekYaw + headYawOff - rig.headPivot.rotation.y) * actionBlend;
+      rig.headPivot.rotation.x += (-0.34 + headPitchOff - rig.headPivot.rotation.x) * actionBlend;
+
+      // Elbows tucked tightly in front bracing weapon / shielding head
+      rig.leftShoulderPivot.rotation.x += (-0.88 + lShX - rig.leftShoulderPivot.rotation.x) * actionBlend;
+      rig.leftShoulderPivot.rotation.y += (0.28 - rig.leftShoulderPivot.rotation.y) * actionBlend;
+      rig.leftShoulderPivot.rotation.z += (-0.18 - rig.leftShoulderPivot.rotation.z) * actionBlend;
+      rig.leftElbowPivot.rotation.x += (-1.08 - rig.leftElbowPivot.rotation.x) * actionBlend;
+
+      rig.rightShoulderPivot.rotation.x += (-0.82 + rShX - rig.rightShoulderPivot.rotation.x) * actionBlend;
+      rig.rightShoulderPivot.rotation.y += (-0.28 - rig.rightShoulderPivot.rotation.y) * actionBlend;
+      rig.rightShoulderPivot.rotation.z += (0.18 - rig.rightShoulderPivot.rotation.z) * actionBlend;
+      rig.rightElbowPivot.rotation.x += (-0.98 - rig.rightElbowPivot.rotation.x) * actionBlend;
+    }
+
+    if (handle.customRig) {
+      animateCustomRig(
+        handle.customRig,
+        elapsed,
+        delta,
+        isMoving,
+        isStanding,
+        handle.bobPhase,
+        actKind,
+        actU,
+        handle.lastCondition
+      );
+    }
     return;
   }
 
@@ -3358,6 +3549,226 @@ export function animateMiniatureRig(
     handle.weaponMountRight.rotation.z += (base.wMountRZ + wRZ - handle.weaponMountRight.rotation.z) * actionBlend;
     handle.weaponMountLeft.rotation.x += (base.wMountLX + wLX - handle.weaponMountLeft.rotation.x) * actionBlend;
   }
+
+  // Layer custom animated elements on humanoid rigs (hoverboard rings, thruster flames, servo-arms, warp tentacles, halos)
+  if (handle.customRig) {
+    animateCustomRig(
+      handle.customRig,
+      elapsed,
+      delta,
+      isMoving,
+      isStanding,
+      handle.bobPhase,
+      actKind,
+      actU,
+      handle.lastCondition
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3D CONDITION VISUAL RIGS (PINNED SUPPRESSION, SERIOUSLY INJURED / UNCONSCIOUS, STUNNED)
+// ---------------------------------------------------------------------------
+function createConditionVisualRig(
+  baseRadius: number,
+  topY: number,
+  isBruteRole: boolean
+): MiniatureConditionVisuals {
+  // 1. PINNED: Amber suppression ground ring + 4 deck corner chevrons + 3 floating downward suppression chevrons
+  const pinnedGroup = new THREE.Group();
+  const amberRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.9,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const pinnedRing = new THREE.Mesh(
+    new THREE.RingGeometry(baseRadius + 0.02, baseRadius + 0.1, 32),
+    amberRingMat
+  );
+  pinnedRing.rotation.x = -Math.PI / 2;
+  pinnedRing.position.y = 0.036;
+  pinnedGroup.add(pinnedRing);
+
+  const amberGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfde047,
+    emissive: 0xd97706,
+    emissiveIntensity: 1.5,
+    roughness: 0.22,
+    metalness: 0.3,
+  });
+  const deckTickGeo = new THREE.BoxGeometry(0.11, 0.018, 0.04);
+  for (let i = 0; i < 4; i++) {
+    const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const tick = new THREE.Mesh(deckTickGeo, amberGlowMat);
+    tick.position.set(
+      Math.cos(ang) * (baseRadius + 0.07),
+      0.045,
+      Math.sin(ang) * (baseRadius + 0.07)
+    );
+    tick.rotation.y = -ang;
+    pinnedGroup.add(tick);
+  }
+
+  const pinnedChevrons = new THREE.Group();
+  pinnedChevrons.position.y = isBruteRole ? 1.05 : 0.84;
+  const armGeo = new THREE.BoxGeometry(0.145, 0.034, 0.032);
+  const chevOrbit = baseRadius + 0.16;
+  for (let i = 0; i < 3; i++) {
+    const ang = (i / 3) * Math.PI * 2;
+    const chev = new THREE.Group();
+    const leftArm = new THREE.Mesh(armGeo, amberGlowMat);
+    leftArm.position.set(-0.046, 0.042, 0);
+    leftArm.rotation.z = -0.68;
+    const rightArm = new THREE.Mesh(armGeo, amberGlowMat);
+    rightArm.position.set(0.046, 0.042, 0);
+    rightArm.rotation.z = 0.68;
+    chev.add(leftArm, rightArm);
+    chev.position.set(Math.cos(ang) * chevOrbit, 0, Math.sin(ang) * chevOrbit);
+    chev.rotation.y = -ang + Math.PI / 2;
+    pinnedChevrons.add(chev);
+  }
+  pinnedGroup.add(pinnedChevrons);
+  pinnedGroup.visible = false;
+
+  // 2. SERIOUSLY INJURED (UNCONSCIOUS / BLEEDING OUT): Glossy crimson trauma pool + hazard ring + floating 3D unconscious/trauma cross beacon
+  const injuredGroup = new THREE.Group();
+  const poolMat = new THREE.MeshStandardMaterial({
+    color: 0x7f1d1d,
+    emissive: 0x3b0707,
+    emissiveIntensity: 0.45,
+    roughness: 0.12,
+    metalness: 0.18,
+    transparent: true,
+    opacity: 0.9,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const poolMain = new THREE.Mesh(new THREE.CircleGeometry(baseRadius * 0.72, 24), poolMat);
+  poolMain.rotation.x = -Math.PI / 2;
+  poolMain.scale.set(1.18, 0.86, 1);
+  poolMain.position.set(0.04, 0.092, 0.05);
+  injuredGroup.add(poolMain);
+
+  const poolLobes: [number, number, number][] = [
+    [-0.18, 0.16, baseRadius * 0.34],
+    [0.2, -0.14, baseRadius * 0.28],
+    [0.06, 0.24, baseRadius * 0.22],
+  ];
+  poolLobes.forEach(([px, pz, rad]) => {
+    const lobe = new THREE.Mesh(new THREE.CircleGeometry(rad, 16), poolMat);
+    lobe.rotation.x = -Math.PI / 2;
+    lobe.position.set(px, 0.093, pz);
+    injuredGroup.add(lobe);
+  });
+
+  const crimsonRingMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.92,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const injuredRing = new THREE.Mesh(
+    new THREE.RingGeometry(baseRadius + 0.03, baseRadius + 0.13, 36),
+    crimsonRingMat
+  );
+  injuredRing.rotation.x = -Math.PI / 2;
+  injuredRing.position.y = 0.038;
+  injuredGroup.add(injuredRing);
+
+  const injuredBeacon = new THREE.Group();
+  injuredBeacon.position.y = isBruteRole ? 0.92 : 0.72;
+  const beaconRedMat = new THREE.MeshStandardMaterial({
+    color: 0xf87171,
+    emissive: 0xdc2626,
+    emissiveIntensity: 2.0,
+    roughness: 0.18,
+    metalness: 0.2,
+  });
+  const beaconPaleMat = new THREE.MeshStandardMaterial({
+    color: 0xfecaca,
+    emissive: 0xef4444,
+    emissiveIntensity: 1.5,
+    roughness: 0.2,
+    metalness: 0.15,
+  });
+  // Crisp 3D Trauma / Medicae Cross at center of unconscious halo
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.24, 0.036), beaconRedMat);
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.036), beaconRedMat);
+  // Two tilted orbiting unconscious/dizzy rings around the trauma cross
+  const haloA = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.015, 10, 28), beaconRedMat);
+  haloA.rotation.x = Math.PI * 0.42;
+  haloA.rotation.y = 0.32;
+  const haloB = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.012, 8, 24), beaconPaleMat);
+  haloB.rotation.x = -Math.PI * 0.36;
+  haloB.rotation.z = 0.45;
+  injuredBeacon.add(crossV, crossH, haloA, haloB);
+  injuredGroup.add(injuredBeacon);
+  injuredGroup.visible = false;
+
+  // 3. CONCUSSED / STUNNED: Orbiting violet stun sparks above head
+  const stunGroup = new THREE.Group();
+  stunGroup.position.y = Math.max(1.25, topY + 0.14);
+  const stunMat = new THREE.MeshStandardMaterial({
+    color: 0xc4b5fd,
+    emissive: 0x7c3aed,
+    emissiveIntensity: 1.9,
+    roughness: 0.2,
+    metalness: 0.2,
+  });
+  const stunRing = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.01, 8, 24), stunMat);
+  stunRing.rotation.x = Math.PI / 2;
+  stunGroup.add(stunRing);
+  const sparkGeo = new THREE.OctahedronGeometry(0.038, 0);
+  for (let i = 0; i < 3; i++) {
+    const ang = (i / 3) * Math.PI * 2;
+    const spark = new THREE.Mesh(sparkGeo, stunMat);
+    spark.position.set(Math.cos(ang) * 0.22, 0.02, Math.sin(ang) * 0.22);
+    stunGroup.add(spark);
+  }
+  stunGroup.visible = false;
+
+  return {
+    pinnedGroup,
+    pinnedChevrons,
+    pinnedRing,
+    injuredGroup,
+    injuredBeacon,
+    injuredRing,
+    stunGroup,
+  };
+}
+
+export function animateConditionVisuals(handle: MiniatureHandle, elapsed: number): void {
+  const cv = handle.conditionVisuals;
+  if (cv.pinnedGroup.visible) {
+    // Downward pulsing suppression chevrons + crisp tactical spin
+    const dropBob = -Math.abs(Math.sin(elapsed * 3.8 + handle.bobPhase)) * 0.1;
+    cv.pinnedChevrons.position.y =
+      (handle.hitProxy.position.y > 1.0 ? 1.06 : 0.84) + dropBob;
+    cv.pinnedChevrons.rotation.y = elapsed * 1.15;
+    const ringPulse = 1 + Math.sin(elapsed * 4.5 + handle.bobPhase) * 0.04;
+    cv.pinnedRing.scale.set(ringPulse, ringPulse, 1);
+  }
+  if (cv.injuredGroup.visible) {
+    // Slow heartbeat pulse on crimson trauma ring + rotating unconscious beacon
+    const beat = 1 + Math.pow(Math.max(0, Math.sin(elapsed * 3.2 + handle.bobPhase)), 4) * 0.09;
+    cv.injuredRing.scale.set(beat, beat, 1);
+    cv.injuredBeacon.rotation.y = elapsed * 1.45;
+    cv.injuredBeacon.position.y =
+      (handle.hitProxy.position.y > 1.0 ? 0.94 : 0.72) +
+      Math.sin(elapsed * 2.4 + handle.bobPhase) * 0.055;
+  }
+  if (cv.stunGroup.visible) {
+    cv.stunGroup.rotation.y = elapsed * 3.2;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3388,6 +3799,8 @@ function buildStatusPlateTexture(
       ? '#818cf8'
       : fighter.condition === 'seriously_injured'
       ? '#ef4444'
+      : fighter.condition === 'pinned'
+      ? '#facc15'
       : fighter.activated
       ? '#475569'
       : isPlayer
@@ -4323,7 +4736,325 @@ export function createFighterMiniature(
   detailTier: ModelDetailTier = resolveStaticDetailTier(loadModelDetailPref(), 'standard')
 ): MiniatureHandle {
   const house = HOUSES[fighter.houseId];
-  const profile = HOUSE_PROFILES[fighter.houseId];
+  const baseProfile = HOUSE_PROFILES[fighter.houseId];
+  const abhuman = fighter.abhumanLineage;
+  const bruteVariant: BruteVariantId | null =
+    fighter.role === 'Brute' && !fighter.chaosSpawn
+      ? fighter.bruteVariantId || getDefaultBruteForHouse(fighter.houseId)
+      : null;
+
+  const bruteProfileOverride: Partial<typeof baseProfile> | null = bruteVariant
+    ? bruteVariant === 'ambot'
+      ? {
+          archetype: 'stocky_squat',
+          avgHeight: 1.12,
+          avgWidth: 1.48,
+          legRatio: 0.78,
+          torsoRatio: 1.18,
+          shoulderScale: 1.44,
+          waistScale: 1.24,
+          limbThickness: 1.42,
+          headScale: 0.88,
+          baseHunch: 0.14,
+          armorHex: 0x92400e,
+          trimHex: 0xf59e0b,
+          accentHex: 0x38bdf8,
+          armorRoughness: 0.38,
+          armorMetalness: 0.78,
+          bareArmsDefault: false,
+        }
+      : bruteVariant === 'servitor_ogryn'
+      ? {
+          archetype: 'gene_titan',
+          avgHeight: 1.28,
+          avgWidth: 1.38,
+          legRatio: 0.94,
+          torsoRatio: 1.14,
+          shoulderScale: 1.38,
+          waistScale: 1.18,
+          limbThickness: 1.44,
+          headScale: 0.92,
+          baseHunch: 0.12,
+          bareArmsDefault: true,
+        }
+      : bruteVariant === 'khimerix'
+      ? {
+          archetype: 'butcher_hulk',
+          avgHeight: 1.1,
+          avgWidth: 1.24,
+          legRatio: 1.04,
+          torsoRatio: 1.1,
+          shoulderScale: 1.3,
+          waistScale: 0.8,
+          limbThickness: 1.18,
+          headScale: 0.98,
+          baseHunch: 0.32,
+          bareArmsDefault: true,
+          accentHex: 0x4ade80,
+          skinPalette: [0x3f4e3c, 0x364434, 0x4c5e47],
+        }
+      : bruteVariant === 'zerker'
+      ? {
+          archetype: 'gene_titan',
+          avgHeight: 1.34,
+          avgWidth: 1.44,
+          legRatio: 0.94,
+          torsoRatio: 1.18,
+          shoulderScale: 1.48,
+          waistScale: 1.16,
+          limbThickness: 1.48,
+          headScale: 0.9,
+          baseHunch: 0.18,
+          bareArmsDefault: true,
+        }
+      : bruteVariant === 'arachni_rig'
+      ? {
+          archetype: 'sleek_tech',
+          avgHeight: 1.24,
+          avgWidth: 1.26,
+          legRatio: 1.06,
+          torsoRatio: 1.08,
+          shoulderScale: 1.34,
+          waistScale: 1.02,
+          limbThickness: 1.24,
+          headScale: 0.9,
+          baseHunch: 0.06,
+          armorRoughness: 0.24,
+          armorMetalness: 0.82,
+          bareArmsDefault: false,
+        }
+      : bruteVariant === 'stig_shambler'
+      ? {
+          archetype: 'butcher_hulk',
+          avgHeight: 1.24,
+          avgWidth: 1.36,
+          legRatio: 0.92,
+          torsoRatio: 1.16,
+          shoulderScale: 1.36,
+          waistScale: 1.18,
+          limbThickness: 1.36,
+          headScale: 0.92,
+          baseHunch: 0.24,
+          bareArmsDefault: false,
+        }
+      : bruteVariant === 'piscean_spektor'
+      ? {
+          archetype: 'tall_gaunt',
+          avgHeight: 1.18,
+          avgWidth: 1.14,
+          legRatio: 0.96,
+          torsoRatio: 1.08,
+          shoulderScale: 1.12,
+          waistScale: 0.94,
+          limbThickness: 1.02,
+          headScale: 1.06,
+          baseHunch: 0.06,
+          armorHex: 0x1e293b,
+          trimHex: 0x64748b,
+          accentHex: 0x22d3ee,
+          armorRoughness: 0.26,
+          armorMetalness: 0.86,
+          bareArmsDefault: false,
+        }
+      : bruteVariant === 'sanctioner'
+      ? {
+          archetype: 'riot_armored',
+          avgHeight: 1.24,
+          avgWidth: 1.38,
+          legRatio: 0.92,
+          torsoRatio: 1.18,
+          shoulderScale: 1.4,
+          waistScale: 1.18,
+          limbThickness: 1.38,
+          headScale: 0.9,
+          baseHunch: 0.04,
+          armorRoughness: 0.28,
+          armorMetalness: 0.78,
+          bareArmsDefault: false,
+        }
+      : bruteVariant === 'orlock_lugger'
+      ? {
+          archetype: 'stocky_squat',
+          avgHeight: 1.18,
+          avgWidth: 1.46,
+          legRatio: 0.84,
+          torsoRatio: 1.2,
+          shoulderScale: 1.42,
+          waistScale: 1.22,
+          limbThickness: 1.38,
+          headScale: 0.9,
+          baseHunch: 0.1,
+          armorHex: 0x3f3f46,
+          trimHex: 0xf59e0b,
+          armorRoughness: 0.42,
+          armorMetalness: 0.74,
+          bareArmsDefault: false,
+        }
+      : bruteVariant === 'corpse_harvester'
+      ? {
+          archetype: 'butcher_hulk',
+          avgHeight: 1.32,
+          avgWidth: 1.42,
+          legRatio: 0.96,
+          torsoRatio: 1.18,
+          shoulderScale: 1.46,
+          waistScale: 1.12,
+          limbThickness: 1.44,
+          headScale: 0.94,
+          baseHunch: 0.22,
+          armorHex: 0x7f1d1d,
+          trimHex: 0xd97706,
+          bareArmsDefault: true,
+        }
+      : bruteVariant === 'arthromite_duneskuttler'
+      ? {
+          archetype: 'butcher_hulk',
+          avgHeight: 1.14,
+          avgWidth: 1.36,
+          legRatio: 0.9,
+          torsoRatio: 1.16,
+          shoulderScale: 1.38,
+          waistScale: 0.88,
+          limbThickness: 1.24,
+          headScale: 0.96,
+          baseHunch: 0.34,
+          armorHex: 0x78350f,
+          trimHex: 0xd97706,
+          accentHex: 0x84cc16,
+          armorRoughness: 0.3,
+          armorMetalness: 0.56,
+          bareArmsDefault: false,
+        }
+      : bruteVariant === 'genestealer_aberrant'
+      ? {
+          archetype: 'gene_titan',
+          avgHeight: 1.26,
+          avgWidth: 1.38,
+          legRatio: 0.94,
+          torsoRatio: 1.16,
+          shoulderScale: 1.42,
+          waistScale: 1.08,
+          limbThickness: 1.4,
+          headScale: 0.96,
+          baseHunch: 0.26,
+          skinPalette: [0x6d5d7a, 0x5d4c6b, 0x7c6a8a],
+          bareArmsDefault: true,
+        }
+      : bruteVariant === 'chaos_spawn_brute'
+      ? {
+          archetype: 'butcher_hulk',
+          avgHeight: 1.28,
+          avgWidth: 1.4,
+          legRatio: 0.92,
+          torsoRatio: 1.18,
+          shoulderScale: 1.44,
+          waistScale: 1.0,
+          limbThickness: 1.34,
+          headScale: 1.04,
+          baseHunch: 0.3,
+          skinPalette: [0x6b2c3e, 0x542233, 0x7f364b],
+          accentHex: 0xc084fc,
+          bareArmsDefault: true,
+        }
+      : bruteVariant === 'outcast_mutated_ogryn'
+      ? {
+          archetype: 'gene_titan',
+          avgHeight: 1.3,
+          avgWidth: 1.4,
+          legRatio: 0.94,
+          torsoRatio: 1.16,
+          shoulderScale: 1.4,
+          waistScale: 1.18,
+          limbThickness: 1.44,
+          headScale: 0.92,
+          baseHunch: 0.14,
+          bareArmsDefault: true,
+        }
+      : {
+          archetype: 'stocky_squat',
+          avgHeight: 1.14,
+          avgWidth: 1.46,
+          legRatio: 0.82,
+          torsoRatio: 1.2,
+          shoulderScale: 1.44,
+          waistScale: 1.24,
+          limbThickness: 1.44,
+          headScale: 0.94,
+          baseHunch: 0.06,
+          armorRoughness: 0.34,
+          armorMetalness: 0.82,
+          bareArmsDefault: false,
+        }
+    : null;
+
+  const profile: typeof baseProfile = bruteProfileOverride
+    ? { ...baseProfile, ...bruteProfileOverride }
+    : abhuman === 'beastman'
+      ? {
+          ...baseProfile,
+          archetype: 'butcher_hulk',
+          avgHeight: 1.09,
+          avgWidth: 1.12,
+          legRatio: 1.03,
+          torsoRatio: 1.04,
+          shoulderScale: 1.18,
+          waistScale: 0.94,
+          limbThickness: 1.16,
+          headScale: 0.96,
+          baseHunch: 0.14,
+          bareArmsDefault: true,
+          skinPalette: [0x7a573e, 0x694833, 0x8a6449, 0x5c3e2b],
+          hairPalette: [0x291c14, 0x1c1917, 0x452715],
+        }
+      : abhuman === 'ogryn'
+      ? {
+          ...baseProfile,
+          archetype: 'gene_titan',
+          avgHeight: 1.32,
+          avgWidth: 1.38,
+          legRatio: 0.94,
+          torsoRatio: 1.14,
+          shoulderScale: 1.36,
+          waistScale: 1.18,
+          limbThickness: 1.42,
+          headScale: 0.92,
+          baseHunch: 0.1,
+          bareArmsDefault: true,
+          skinPalette: [0xc6987b, 0xb8896d, 0xd4a88c, 0xa87a60],
+          hairPalette: [0x292524, 0x44403c, 0x57534e],
+        }
+      : abhuman === 'squat'
+      ? {
+          ...baseProfile,
+          archetype: 'stocky_squat',
+          avgHeight: 0.85,
+          avgWidth: 1.06,
+          legRatio: 0.78,
+          torsoRatio: 1.05,
+          shoulderScale: 1.24,
+          waistScale: 1.14,
+          limbThickness: 1.26,
+          headScale: 1.04,
+          baseHunch: 0.03,
+          bareArmsDefault: false,
+          hairPalette: [0xb45309, 0x92400e, 0x64748b, 0xd97706, 0x3f3f46, 0xe2e8f0],
+        }
+      : abhuman === 'ratling'
+      ? {
+          ...baseProfile,
+          archetype: 'desert_stalker',
+          avgHeight: 0.72,
+          avgWidth: 0.82,
+          legRatio: 0.72,
+          torsoRatio: 0.92,
+          shoulderScale: 0.88,
+          waistScale: 0.92,
+          limbThickness: 0.86,
+          headScale: 1.12,
+          baseHunch: 0.08,
+          bareArmsDefault: false,
+        }
+      : baseProfile;
   const geos = getSculptGeo(detailTier);
   const isLowDetail = detailTier === 'low';
   const traits = makeFighterTraits(fighter, profile);
@@ -4373,33 +5104,46 @@ export function createFighterMiniature(
   const hasSuspensors = wargear.includes('suspensors');
   const hasUndersuit = wargear.includes('armored_undersuit');
 
-  const roleHeight = isBruteRole
-    ? 1.3
-    : isLeader
-    ? 1.1
-    : isChampion
-    ? 1.06
-    : isSpecialist
-    ? 1.02
-    : isProspect
-    ? 0.99
-    : isJuve
-    ? 0.91
-    : 1.0;
-  const roleWidth = isBruteRole ? 1.24 : isLeader ? 1.06 : isJuve ? 0.92 : 1.0;
+  const roleHeight =
+    bruteVariant || (isBruteRole && abhuman === 'ogryn')
+      ? 1.04
+      : isBruteRole
+      ? 1.3
+      : isLeader
+      ? 1.1
+      : isChampion
+      ? 1.06
+      : isSpecialist
+      ? 1.02
+      : isProspect
+      ? 0.99
+      : isJuve
+      ? 0.91
+      : 1.0;
+  const roleWidth =
+    bruteVariant || (isBruteRole && abhuman === 'ogryn')
+      ? 1.04
+      : isBruteRole
+      ? 1.24
+      : isLeader
+      ? 1.06
+      : isJuve
+      ? 0.92
+      : 1.0;
 
   const heightScale =
     profile.avgHeight * (rigStyle?.heightMult ?? 1.0) * roleHeight * traits.heightMult;
   const widthScale =
     profile.avgWidth * (rigStyle?.widthMult ?? 1.0) * roleWidth * traits.widthMult;
 
-  const baseRadius = isBruteRole
-    ? 0.58
-    : isLeader
-    ? 0.46
-    : profile.avgWidth > 1.2
-    ? 0.44
-    : 0.4;
+  const baseRadius =
+    isBruteRole || abhuman === 'ogryn'
+      ? 0.56
+      : isLeader
+      ? 0.46
+      : profile.avgWidth > 1.2
+      ? 0.44
+      : 0.4;
 
   // --- SHARED PER-FIGHTER CLOTH FLOW SHADER UNIFORMS (ZERO ALLOCATION IN FRAME LOOP) ---
   const clothUniforms: ClothUniformSet = {
@@ -5099,6 +5843,176 @@ varying vec3 vMiniViewPos;`
   bodyPivot.scale.set(widthScale, heightScale, widthScale);
   group.add(bodyPivot);
 
+  const customMiniMats: CustomMiniMaterialSet = {
+    armorMat,
+    clothMat,
+    flowingClothMat,
+    skinMat,
+    steelMat,
+    darkSteelMat,
+    trimMat,
+    leatherMat,
+    boneMat,
+    accentMat,
+    cawdorFlameMat,
+    hoodGeo: geos.sculptedHood,
+    tatteredStripGeo: geos.tatteredClothStrip,
+    respiratorGeo: geos.sculptedRespirator,
+  };
+
+  // --- BESPOKE NON-HUMANOID BRUTE BRANCH (Piscean Spektor, Khimerix, Arthromite Duneskuttler) ---
+  const nonHumanoidBrute = isTrueNonHumanoidBrute(bruteVariant) ? bruteVariant : null;
+  if (nonHumanoidBrute) {
+    const built = buildNonHumanoidBruteBody({
+      bruteVariant: nonHumanoidBrute,
+      bodyPivot,
+      mats: customMiniMats,
+    });
+
+    if (fighter.exoticBeast) {
+      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex);
+      petMesh.position.set(0.64, 0.08, -0.24);
+      group.add(petMesh);
+    }
+
+    const woundPips: THREE.Mesh[] = [];
+    const totalW = Math.max(1, fighter.stats.w);
+    const pipY = (built.topHeight + 0.42) * heightScale;
+    for (let i = 0; i < totalW; i++) {
+      const pip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.11, 0.05, 0.04),
+        new THREE.MeshBasicMaterial({ color: fighter.team === 'player' ? 0x38bdf8 : 0xf87171 })
+      );
+      const offset = (i - (totalW - 1) / 2) * 0.15;
+      pip.position.set(offset, pipY, 0);
+      group.add(pip);
+      woundPips.push(pip);
+    }
+
+    const aimRing = new THREE.Mesh(
+      new THREE.RingGeometry(baseRadius + 0.27, baseRadius + 0.34, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.88,
+      })
+    );
+    aimRing.rotation.x = -Math.PI / 2;
+    aimRing.position.y = 0.05;
+    aimRing.visible = false;
+    group.add(aimRing);
+
+    const fireGroup = new THREE.Group();
+    const flameOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const flameCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.92,
+    });
+    for (let i = 0; i < 4; i++) {
+      const angle = (i / 4) * Math.PI * 2;
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.14 + (i % 2) * 0.04, 0.58 + (i % 2) * 0.18, 14),
+        i === 0 ? flameCoreMat : flameOuterMat
+      );
+      cone.position.set(Math.cos(angle) * 0.16, 0.85 + (i % 2) * 0.14, Math.sin(angle) * 0.16);
+      fireGroup.add(cone);
+    }
+    fireGroup.visible = false;
+    group.add(fireGroup);
+
+    const conditionVisuals = createConditionVisualRig(baseRadius, built.topHeight * heightScale, true);
+    group.add(
+      conditionVisuals.pinnedGroup,
+      conditionVisuals.injuredGroup,
+      conditionVisuals.stunGroup
+    );
+
+    const initPlateTex = buildStatusPlateTexture(fighter, false);
+    const plateMat = new THREE.SpriteMaterial({
+      map: initPlateTex,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const statusPlate = new THREE.Sprite(plateMat);
+    statusPlate.position.set(0, pipY + 0.44, 0);
+    statusPlate.scale.set(1.55, 1.55 * (84 / 256), 1);
+    statusPlate.renderOrder = 30;
+    group.add(statusPlate);
+
+    const hitProxy = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.72, 0.72, Math.max(1.7, built.topHeight * heightScale + 0.35), 16),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitProxy.position.y = Math.max(0.85, (built.topHeight * heightScale) * 0.55);
+    hitProxy.userData.fighterId = fighter.id;
+    hitProxy.userData.kind = 'fighter';
+    group.add(hitProxy);
+
+    const primaryWeapon =
+      fighter.weapons.find((w) => w.id === fighter.selectedWeaponId) || fighter.weapons[0];
+
+    return {
+      group,
+      bodyPivot,
+      weaponMountRight: built.weaponMountRight,
+      weaponMountLeft: built.weaponMountLeft,
+      equippedWeaponId: primaryWeapon?.id || '',
+      accentHex: baseAccentHex,
+      statusRing,
+      statusRingMat,
+      selectRing,
+      aimRing,
+      fireGroup,
+      conditionVisuals,
+      hitProxy,
+      woundPips,
+      statusPlate,
+      statusPlateKey: '',
+      targetPos: new THREE.Vector3(),
+      targetFacing: fighter.facing,
+      bobPhase: rng() * Math.PI * 2,
+      recoilTimer: 0,
+      lungeDir: new THREE.Vector3(),
+      lungeTimer: 0,
+      flinchDir: new THREE.Vector3(),
+      flinchTimer: 0,
+      targetTilt: 0,
+      targetPivotY: 0.11,
+      targetPivotZ: 0,
+      targetRoll: 0,
+      currentPivotZ: 0,
+      currentRoll: 0,
+      stepDustAccum: 0,
+      detailTier,
+      lodLevel: isLowDetail ? 2 : 0,
+      lodHysteresisTimer: 0,
+      detailPropsNodes,
+      animFrameCounter: traits.poseSeed & 3,
+      combatAction: {
+        kind: 'none',
+        elapsed: 0,
+        duration: 0,
+        burstCount: 1,
+        intensity: 1,
+        localHitX: 0,
+        localHitZ: -1,
+        dualWield: false,
+      },
+      aimWeight: 0,
+      ooaCollapseTimer: 0,
+      lastCondition: fighter.condition,
+      customRig: built.customRig,
+    };
+  }
+
   // Sculpted Underhive tactical base-step prop (nominal height = 0.18 from y=0 to y=0.18; toggled & seated under raised boot!)
   const tacticalStepGroup = new THREE.Group();
   tacticalStepGroup.visible = false;
@@ -5548,6 +6462,32 @@ varying vec3 vMiniViewPos;`
   });
   rightLegRig.hipPivot.position.set(hipSpan, -0.02, 0);
   hipsGroup.add(rightLegRig.hipPivot);
+
+  // Beastman cloven hooves & shaggy fetlock tufts over ankle pivots
+  if (abhuman === 'beastman') {
+    const hoofMat = new THREE.MeshStandardMaterial({
+      color: 0x1c1714,
+      roughness: 0.34,
+      metalness: 0.14,
+    });
+    const furMat = new THREE.MeshStandardMaterial({
+      color: 0x3b271c,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    [leftLegRig.anklePivot, rightLegRig.anklePivot].forEach((ankle) => {
+      const fetlock = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.082, 0.09, 12), furMat);
+      fetlock.position.set(0, 0.04, -0.008);
+      const cleftL = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.062, 0.14), hoofMat);
+      cleftL.position.set(-0.026, -0.04, 0.048);
+      const cleftR = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.062, 0.14), hoofMat);
+      cleftR.position.set(0.026, -0.04, 0.048);
+      const dewClaw = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.048, 6), boneMat);
+      dewClaw.rotation.x = -0.8;
+      dewClaw.position.set(0, 0.008, -0.062);
+      ankle.add(fetlock, cleftL, cleftR, dewClaw);
+    });
+  }
 
   // --- SPINE & ARMOR-AWARE ANATOMICAL TORSO ---
   const spineGroup = new THREE.Group();
@@ -7380,6 +8320,452 @@ varying vec3 vMiniViewPos;`
         }
       }
     });
+  } else if (fighter.houseId === 'chaos_helot') {
+    // Spiked Chaos Cult pauldrons + Warp Witch crackling orb + grotesque Chaos Spawn tendrils
+    [
+      { side: -1, rig: leftArmRig },
+      { side: 1, rig: rightArmRig },
+    ].forEach(({ side, rig }) => {
+      for (let s = 0; s < 3; s++) {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.11, 6), darkSteelMat);
+        spike.position.set(side * (0.07 + s * 0.014), 0.075 - s * 0.035, (s - 1) * 0.032);
+        spike.rotation.z = side * -(0.65 + s * 0.22);
+        rig.shoulderPivot.add(spike);
+      }
+      if (fighter.chaosSpawn) {
+        // Oversized mutated warp-claws & writhing dorsal tendrils
+        for (let c = 0; c < 3; c++) {
+          const claw = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.24, 6), boneMat);
+          claw.rotation.x = Math.PI;
+          claw.position.set((c - 1) * 0.032, -0.24, 0.03);
+          rig.elbowPivot.add(claw);
+        }
+      }
+    });
+    if (isSpecialist && !fighter.chaosSpawn) {
+      // Cult Witch hovering warp-flame sigil orb above left wrist
+      const warpOrb = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.055, 1),
+        new THREE.MeshStandardMaterial({
+          color: 0xe879f9,
+          emissive: 0xc026d3,
+          emissiveIntensity: 2.2,
+          roughness: 0.2,
+        })
+      );
+      warpOrb.position.set(0, -0.2, 0.055);
+      leftArmRig.elbowPivot.add(warpOrb);
+    }
+  } else if (fighter.houseId === 'venators') {
+    if (abhuman === 'beastman') {
+      // Beastman shaggy dark fur shoulder pelt mantle + crossed spiked strap + iron wrist shackles
+      const furMantleMat = new THREE.MeshStandardMaterial({
+        color: 0x3a2519,
+        roughness: 0.94,
+        metalness: 0.02,
+      });
+      const peltMantle = new THREE.Mesh(
+        new THREE.CylinderGeometry(shoulderSpan * 0.96, shoulderSpan * 1.12, 0.14, 14),
+        furMantleMat
+      );
+      peltMantle.scale.set(1.06, 1.0, 0.72);
+      peltMantle.position.set(0, torsoH * 0.84, -0.015);
+      const peltTail = new THREE.Mesh(new THREE.BoxGeometry(shoulderSpan * 1.15, 0.24, 0.055), furMantleMat);
+      peltTail.position.set(0, torsoH * 0.62, -(torsoDepth * 0.52 + 0.032));
+      peltTail.rotation.x = 0.12;
+      spineGroup.add(peltMantle, peltTail);
+      [-1, 1].forEach((side) => {
+        const hornStud = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.07, 7), boneMat);
+        hornStud.position.set(side * (shoulderSpan * 0.94), torsoH * 0.92, 0.01);
+        hornStud.rotation.z = side * -0.65;
+        spineGroup.add(hornStud);
+      });
+      [leftArmRig.elbowPivot, rightArmRig.elbowPivot].forEach((elbow) => {
+        const shackle = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.052, 12), darkSteelMat);
+        shackle.position.set(0, -0.175, 0);
+        elbow.add(shackle);
+      });
+    } else if (abhuman === 'ogryn') {
+      // Ogryn colossal bolted scrap-iron slab pauldron + heavy chest ammo harness + iron wrist bracers
+      const slabMain = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.2), darkSteelMat);
+      slabMain.position.set(-0.08, 0.04, 0);
+      slabMain.rotation.z = 0.24;
+      const slabTrim = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.03, 0.21), trimMat);
+      slabTrim.position.set(-0.085, 0.11, 0);
+      slabTrim.rotation.z = 0.24;
+      leftArmRig.shoulderPivot.add(slabMain, slabTrim);
+
+      // Heavy diagonal munitions bandolier with oversized brass shells across Ogryn chest
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.068, torsoH * 1.15, torsoDepth * 1.16), leatherMat);
+      strap.position.set(0, torsoH * 0.48, 0.004);
+      strap.rotation.z = 0.56;
+      spineGroup.add(strap);
+      for (let b = -1; b <= 1; b++) {
+        const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.075, 10), trimMat);
+        shell.position.set(b * 0.06, torsoH * 0.5 + b * 0.055, torsoDepth * 0.58 + 0.015);
+        shell.rotation.z = 0.56;
+        spineGroup.add(shell);
+      }
+      [leftArmRig.elbowPivot, rightArmRig.elbowPivot].forEach((elbow) => {
+        const bracer = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.056, 0.11, 12), steelMat);
+        bracer.position.set(0, -0.155, 0);
+        elbow.add(bracer);
+      });
+    } else if (abhuman === 'squat') {
+      // Squat Venator riveted prospector pauldrons & expedition bedroll pack
+      [-1, 1].forEach((side) => {
+        const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.098, 0.11, 12), armorMat);
+        pad.position.set(side * -0.02, 0.03, 0);
+        pad.rotation.z = side * 0.35;
+        const padRim = new THREE.Mesh(new THREE.TorusGeometry(0.086, 0.012, 8, 16), trimMat);
+        padRim.rotation.x = Math.PI / 2;
+        padRim.position.set(side * -0.02, -0.018, 0);
+        (side === -1 ? leftArmRig : rightArmRig).shoulderPivot.add(pad, padRim);
+      });
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.24, 0.13), leatherMat);
+      pack.position.set(0, torsoH * 0.55, -(torsoDepth * 0.52 + 0.06));
+      const bedroll = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.3, 14), clothMat);
+      bedroll.rotation.z = Math.PI / 2;
+      bedroll.position.set(0, torsoH * 0.78, -(torsoDepth * 0.52 + 0.06));
+      spineGroup.add(pack, bedroll);
+    } else if (abhuman === 'ratling') {
+      // Ratling camo-sniper shoulder poncho + oversized expedition pack & brass ration canteen
+      const ponchoMat = new THREE.MeshStandardMaterial({
+        color: 0x4b5336,
+        roughness: 0.9,
+        metalness: 0.04,
+      });
+      const poncho = new THREE.Mesh(
+        new THREE.CylinderGeometry(shoulderSpan * 0.9, shoulderSpan * 1.38, 0.24, 16),
+        ponchoMat
+      );
+      poncho.scale.set(1.06, 1.0, 0.76);
+      poncho.position.set(0, torsoH * 0.76, -0.01);
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 0.15), leatherMat);
+      pack.position.set(0, torsoH * 0.5, -(torsoDepth * 0.52 + 0.075));
+      const canteen = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.044, 14), trimMat);
+      canteen.rotation.x = Math.PI / 2;
+      canteen.position.set(0.075, torsoH * 0.42, -(torsoDepth * 0.52 + 0.155));
+      const bedroll = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.28, 12), ponchoMat);
+      bedroll.rotation.z = Math.PI / 2;
+      bedroll.position.set(0, torsoH * 0.73, -(torsoDepth * 0.52 + 0.08));
+      spineGroup.add(poncho, pack, canteen, bedroll);
+    } else {
+      // Asymmetric bounty hunter reinforced pauldron & tactical forearm vambrace
+      const trophyPad = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 0.12), trimMat);
+      trophyPad.position.set(-0.06, 0.03, 0);
+      leftArmRig.shoulderPivot.add(trophyPad);
+      const gauntletRig = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.042, 0.11, 10), darkSteelMat);
+      gauntletRig.position.set(0, -0.15, 0);
+      rightArmRig.elbowPivot.add(gauntletRig);
+    }
+  } else if (fighter.houseId === 'outcasts') {
+    // Underhive Outcasts: scavenged mismatched shoulder plate, diagonal rope coil & scrap pouches
+    const scrapPauldron = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.11, 0.14), darkSteelMat);
+    scrapPauldron.position.set(-0.058, 0.032, 0);
+    scrapPauldron.rotation.z = 0.28;
+    const scrapTrim = new THREE.Mesh(new THREE.BoxGeometry(0.136, 0.02, 0.146), trimMat);
+    scrapTrim.position.set(-0.06, 0.082, 0);
+    scrapTrim.rotation.z = 0.28;
+    leftArmRig.shoulderPivot.add(scrapPauldron, scrapTrim);
+
+    // Diagonal scavenged rope & satchel strap
+    const ropeCoil = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.016, 8, 16), leatherMat);
+    ropeCoil.position.set(shoulderSpan * 0.56, torsoH * 0.24, -(torsoDepth * 0.5 + 0.03));
+    ropeCoil.rotation.y = 0.35;
+    spineGroup.add(ropeCoil);
+
+    // Elevated Leader Archetype signature torso/back kits
+    if (isLeader) {
+      const arch = fighter.outcastArchetype || 'survivor';
+      if (arch === 'survivor') {
+        // Trophy beast-pelt mantle & twin skull studs across shoulders
+        const peltMat = new THREE.MeshStandardMaterial({ color: 0x4b382a, roughness: 0.92, metalness: 0.03 });
+        const pelt = new THREE.Mesh(
+          new THREE.CylinderGeometry(shoulderSpan * 0.95, shoulderSpan * 1.1, 0.12, 14),
+          peltMat
+        );
+        pelt.scale.set(1.05, 1, 0.72);
+        pelt.position.set(0, torsoH * 0.86, -0.015);
+        spineGroup.add(pelt);
+        [-1, 1].forEach((side) => {
+          const skull = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), boneMat);
+          skull.position.set(side * (shoulderSpan * 0.86), torsoH * 0.92, 0.02);
+          spineGroup.add(skull);
+        });
+      } else if (arch === 'gunslinger') {
+        // Upturned outlaw duster collar & twin leather hip holsters
+        const collar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.135, 0.118, 0.09, 16, 1, true, Math.PI * 0.25, Math.PI * 1.5),
+          leatherMat
+        );
+        collar.position.set(0, torsoH * 0.96, -0.01);
+        spineGroup.add(collar);
+        [-1, 1].forEach((side) => {
+          const holster = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.14, 0.068), leatherMat);
+          holster.position.set(side * (hipSpan * 1.45), -0.06, 0.02);
+          holster.rotation.z = side * -0.18;
+          hipsGroup.add(holster);
+        });
+      } else if (arch === 'mastermind') {
+        // Brass vox-caster backpack with twin comms antennae & glowing telemetry dial
+        const voxPack = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.24, 0.11), darkSteelMat);
+        voxPack.position.set(0, torsoH * 0.56, -(torsoDepth * 0.5 + 0.06));
+        const voxGrill = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.02), trimMat);
+        voxGrill.position.set(0, torsoH * 0.58, -(torsoDepth * 0.5 + 0.115));
+        const ant1 = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.009, 0.34, 8), steelMat);
+        ant1.position.set(0.065, torsoH * 0.86, -(torsoDepth * 0.5 + 0.06));
+        const ant2 = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.007, 0.24, 8), trimMat);
+        ant2.position.set(-0.065, torsoH * 0.8, -(torsoDepth * 0.5 + 0.06));
+        spineGroup.add(voxPack, voxGrill, ant1, ant2);
+      } else if (arch === 'wyrd') {
+        // Orbiting glowing warp-conduit arcane ring behind shoulders + glowing rune orb
+        const warpMat = new THREE.MeshStandardMaterial({
+          color: 0xc084fc,
+          emissive: 0x9333ea,
+          emissiveIntensity: 2.3,
+          roughness: 0.18,
+        });
+        const halo = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.012, 10, 28), warpMat);
+        halo.position.set(0, torsoH * 0.94, -(torsoDepth * 0.48 + 0.05));
+        const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.048, 1), warpMat);
+        orb.position.set(0, -0.2, 0.06);
+        leftArmRig.elbowPivot.add(orb);
+        spineGroup.add(halo);
+      }
+    }
+  }
+
+  // --- BESPOKE 3D COMPOSITE SCULPTURES FOR ALL 9 ICONIC NECROMUNDA BRUTES ---
+  if (bruteVariant) {
+    const glowCyanMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 2.1,
+      roughness: 0.15,
+    });
+    const glowAmberMat = new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xd97706,
+      emissiveIntensity: 2.0,
+      roughness: 0.18,
+    });
+    const glowToxicMat = new THREE.MeshStandardMaterial({
+      color: 0x4ade80,
+      emissive: 0x16a34a,
+      emissiveIntensity: 2.2,
+      roughness: 0.18,
+    });
+
+    if (bruteVariant === 'ambot') {
+      // Luther Pattern Ambot: domed industrial carapace shell, dorsal exhaust pipes, hydraulic pistons & twin tunneling pincer claws
+      const carapaceDome = new THREE.Mesh(
+        new THREE.SphereGeometry(shoulderSpan * 0.92, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        armorMat
+      );
+      carapaceDome.scale.set(1.06, 0.85, 0.92);
+      carapaceDome.position.set(0, torsoH * 0.62, -0.02);
+      const hazardBand = new THREE.Mesh(
+        new THREE.BoxGeometry(shoulderSpan * 1.4, 0.05, torsoDepth * 1.08),
+        trimMat
+      );
+      hazardBand.position.set(0, torsoH * 0.52, 0.01);
+      spineGroup.add(carapaceDome, hazardBand);
+
+      [-1, 1].forEach((side) => {
+        // Dorsal exhaust stacks
+        const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.04, 0.34, 12), darkSteelMat);
+        stack.position.set(side * 0.13, torsoH * 0.92, -(torsoDepth * 0.45 + 0.07));
+        stack.rotation.x = -0.18;
+        const cap = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.009, 8, 14), trimMat);
+        cap.rotation.x = Math.PI / 2;
+        cap.position.set(side * 0.13, torsoH * 1.08, -(torsoDepth * 0.45 + 0.1));
+        // Shoulder hydraulic pistons
+        const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.22, 10), steelMat);
+        piston.position.set(side * (shoulderSpan * 0.82), torsoH * 0.78, 0.05);
+        piston.rotation.z = side * -0.35;
+        spineGroup.add(stack, cap, piston);
+
+        // Oversized twin tunneling pincer claws on both forearms
+        const elbow = side === -1 ? leftArmRig.elbowPivot : rightArmRig.elbowPivot;
+        const housing = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.15), armorMat);
+        housing.position.set(0, -0.21, 0.01);
+        const upperJaw = new THREE.Mesh(new THREE.ConeGeometry(0.046, 0.2, 6), steelMat);
+        upperJaw.rotation.x = Math.PI;
+        upperJaw.rotation.z = 0.26;
+        upperJaw.position.set(-0.04, -0.34, 0.03);
+        const lowerJaw = new THREE.Mesh(new THREE.ConeGeometry(0.046, 0.2, 6), steelMat);
+        lowerJaw.rotation.x = Math.PI;
+        lowerJaw.rotation.z = -0.26;
+        lowerJaw.position.set(0.04, -0.34, 0.03);
+        elbow.add(housing, upperJaw, lowerJaw);
+      });
+    } else if (bruteVariant === 'servitor_ogryn') {
+      // Jotunn Servitor Ogryn: heavy bolted furnace chest, dorsal generator power-pack with hoses & massive augmetic crushing fist
+      const chestSlab = new THREE.Mesh(new THREE.BoxGeometry(shoulderSpan * 1.35, torsoH * 0.62, 0.08), darkSteelMat);
+      chestSlab.position.set(0, torsoH * 0.56, torsoDepth * 0.5 + 0.02);
+      const genPack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.32, 0.18), darkSteelMat);
+      genPack.position.set(0, torsoH * 0.56, -(torsoDepth * 0.5 + 0.09));
+      const genCore = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.26, 14), glowAmberMat);
+      genCore.position.set(0, torsoH * 0.58, -(torsoDepth * 0.5 + 0.18));
+      spineGroup.add(chestSlab, genPack, genCore);
+      // Giant industrial augmetic crushing gauntlet on left forearm
+      const fistCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.088, 0.22, 12), armorMat);
+      fistCuff.position.set(0, -0.2, 0);
+      const fistBlock = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.17, 0.16), steelMat);
+      fistBlock.position.set(0, -0.34, 0.02);
+      const fistStud = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.04), trimMat);
+      fistStud.position.set(0, -0.4, 0.09);
+      leftArmRig.elbowPivot.add(fistCuff, fistBlock, fistStud);
+    } else if (bruteVariant === 'khimerix') {
+      // Escher Khimerix: arched spine bone ridges, glowing green toxin vials, elongated serrated predator claws
+      for (let i = 0; i < 4; i++) {
+        const ridge = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.18 - i * 0.02, 7), boneMat);
+        ridge.position.set(0, torsoH * (0.86 - i * 0.18), -(torsoDepth * 0.48 + 0.05));
+        ridge.rotation.x = -0.85;
+        spineGroup.add(ridge);
+      }
+      [-0.1, 0.1].forEach((vx) => {
+        const vial = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.15, 10), glowToxicMat);
+        vial.position.set(vx, torsoH * 0.72, -(torsoDepth * 0.48 + 0.06));
+        vial.rotation.x = -0.25;
+        spineGroup.add(vial);
+      });
+      [leftArmRig.elbowPivot, rightArmRig.elbowPivot].forEach((elbow) => {
+        for (let c = -1; c <= 1; c++) {
+          const talon = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.24, 6), boneMat);
+          talon.rotation.x = Math.PI + 0.15;
+          talon.position.set(c * 0.032, -0.32, 0.04);
+          elbow.add(talon);
+        }
+      });
+    } else if (bruteVariant === 'zerker') {
+      // Goliath 'Zerker: erupting pale bone spurs, cracked glowing dorsal stimm-tanks & giant asymmetric battering fist
+      [-1, 1].forEach((side) => {
+        for (let s = 0; s < 3; s++) {
+          const spur = new THREE.Mesh(new THREE.ConeGeometry(0.032 - s * 0.005, 0.24 - s * 0.04, 7), boneMat);
+          spur.position.set(side * (shoulderSpan * 0.85), torsoH * (0.9 - s * 0.16), -0.02 + s * 0.02);
+          spur.rotation.z = side * -(0.55 + s * 0.28);
+          spineGroup.add(spur);
+        }
+        const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.24, 12), glowAmberMat);
+        tank.position.set(side * 0.095, torsoH * 0.62, -(torsoDepth * 0.48 + 0.06));
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.04, 12), darkSteelMat);
+        cap.position.set(side * 0.095, torsoH * 0.74, -(torsoDepth * 0.48 + 0.06));
+        spineGroup.add(tank, cap);
+      });
+      // Asymmetric giant gene-mutated battering fist on left arm
+      const megaFist = new THREE.Mesh(new THREE.DodecahedronGeometry(0.115, 1), skinMat);
+      megaFist.position.set(0, -0.32, 0.02);
+      const knuckleSpike = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.12, 6), boneMat);
+      knuckleSpike.rotation.x = Math.PI / 2;
+      knuckleSpike.position.set(0, -0.32, 0.13);
+      leftArmRig.elbowPivot.add(megaFist, knuckleSpike);
+    } else if (bruteVariant === 'arachni_rig') {
+      // Van Saar Arachni-Rig: dorsal thruster carapace & 4 articulated upper servo-arms arching overhead with plasma claws
+      const exoPack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.3, 0.16), armorMat);
+      exoPack.position.set(0, torsoH * 0.62, -(torsoDepth * 0.5 + 0.07));
+      const thrusters = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.16, 12), glowCyanMat);
+      thrusters.position.set(0, torsoH * 0.46, -(torsoDepth * 0.5 + 0.12));
+      spineGroup.add(exoPack, thrusters);
+      [-1, 1].forEach((side) => {
+        [0, 1].forEach((tier) => {
+          const upperSeg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.34, 10), darkSteelMat);
+          upperSeg.position.set(side * (0.16 + tier * 0.08), torsoH * (0.94 + tier * 0.14), -0.06);
+          upperSeg.rotation.z = side * -(0.45 + tier * 0.26);
+          const foreSeg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.32, 10), steelMat);
+          foreSeg.position.set(side * (0.31 + tier * 0.09), torsoH * (1.06 + tier * 0.08), 0.08);
+          foreSeg.rotation.x = 0.78;
+          foreSeg.rotation.z = side * 0.25;
+          const clawTip = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.12, 8), glowCyanMat);
+          clawTip.position.set(side * (0.32 + tier * 0.09), torsoH * (0.98 + tier * 0.08), 0.22);
+          clawTip.rotation.x = Math.PI / 2;
+          spineGroup.add(upperSeg, foreSeg, clawTip);
+        });
+      });
+    } else if (bruteVariant === 'stig_shambler') {
+      // Cawdor Stig-Shambler: riveted scrap plates & perched twin-barrel scavenged shoulder gun-turret on right shoulder
+      const scrapChest = new THREE.Mesh(new THREE.BoxGeometry(shoulderSpan * 1.25, torsoH * 0.58, 0.09), darkSteelMat);
+      scrapChest.position.set(0.01, torsoH * 0.52, torsoDepth * 0.5 + 0.02);
+      scrapChest.rotation.z = -0.08;
+      // Perched shoulder gun-turret rig (representing the perched scavenger gunner)
+      const turretBase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.14, 10), darkSteelMat);
+      turretBase.position.set(shoulderSpan * 0.64, torsoH * 0.98, -0.02);
+      const turretBox = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.11, 0.2), steelMat);
+      turretBox.position.set(shoulderSpan * 0.64, torsoH * 1.1, 0.03);
+      const barrelL = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.34, 10), darkSteelMat);
+      barrelL.rotation.x = Math.PI / 2;
+      barrelL.position.set(shoulderSpan * 0.58, torsoH * 1.1, 0.24);
+      const barrelR = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.34, 10), darkSteelMat);
+      barrelR.rotation.x = Math.PI / 2;
+      barrelR.position.set(shoulderSpan * 0.7, torsoH * 1.1, 0.24);
+      const turretHood = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.13, 10), clothMat);
+      turretHood.position.set(shoulderSpan * 0.64, torsoH * 1.21, -0.04);
+      spineGroup.add(scrapChest, turretBase, turretBox, barrelL, barrelR, turretHood);
+    } else if (bruteVariant === 'piscean_spektor') {
+      // Delaque Piscean Spektor: metallic cephalopod mantle carapace, 6 sweeping mech-tentacles & hover ring
+      const mantle = new THREE.Mesh(
+        new THREE.SphereGeometry(shoulderSpan * 0.96, 20, 16),
+        armorMat
+      );
+      mantle.scale.set(1.05, 1.15, 0.98);
+      mantle.position.set(0, torsoH * 0.78, -0.02);
+      const hoverRing = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.018, 10, 28), glowCyanMat);
+      hoverRing.rotation.x = Math.PI / 2;
+      hoverRing.position.set(0, -0.14, 0);
+      hipsGroup.add(hoverRing);
+      spineGroup.add(mantle);
+      for (let t = 0; t < 6; t++) {
+        const ang = (t / 6) * Math.PI * 2;
+        const tentUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.014, 0.42, 10), steelMat);
+        tentUpper.position.set(Math.cos(ang) * 0.16, -0.04, Math.sin(ang) * 0.15);
+        tentUpper.rotation.z = Math.cos(ang) * 0.42;
+        tentUpper.rotation.x = Math.sin(ang) * -0.35;
+        const tentTip = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.2, 8), glowCyanMat);
+        tentTip.position.set(Math.cos(ang) * 0.24, -0.26, Math.sin(ang) * 0.22);
+        tentTip.rotation.x = Math.PI;
+        hipsGroup.add(tentUpper, tentTip);
+      }
+    } else if (bruteVariant === 'sanctioner') {
+      // Enforcer Sanctioner Automata: heavy Precinct chest shield-plate, twin shoulder riot barrels & hydraulic concussion ram
+      const chestShield = new THREE.Mesh(new THREE.BoxGeometry(shoulderSpan * 1.42, torsoH * 0.72, 0.12), armorMat);
+      chestShield.position.set(0, torsoH * 0.56, torsoDepth * 0.5 + 0.03);
+      const precinctBar = new THREE.Mesh(new THREE.BoxGeometry(shoulderSpan * 1.18, 0.045, 0.14), trimMat);
+      precinctBar.position.set(0, torsoH * 0.68, torsoDepth * 0.5 + 0.04);
+      spineGroup.add(chestShield, precinctBar);
+      [-1, 1].forEach((side) => {
+        const riotPod = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.044, 0.24, 12), darkSteelMat);
+        riotPod.rotation.x = Math.PI / 2;
+        riotPod.position.set(side * (shoulderSpan * 0.78), torsoH * 0.96, 0.06);
+        spineGroup.add(riotPod);
+      });
+      // Concussion Ram Gauntlet on left arm
+      const ramHead = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 0.16), darkSteelMat);
+      ramHead.position.set(0, -0.3, 0.04);
+      const ramPlate = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.06, 0.17), trimMat);
+      ramPlate.position.set(0, -0.38, 0.05);
+      leftArmRig.elbowPivot.add(ramHead, ramPlate);
+    } else if (bruteVariant === 'exo_driller') {
+      // Squat Vartijan Exo-Driller: riveted mining roll-cage, dorsal promethium canister & oversized rotary seismic drill arm
+      const rollBarL = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.022, 10, 20, Math.PI), trimMat);
+      rollBarL.position.set(0, torsoH * 0.96, 0);
+      const fuelTank = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.34, 14), armorMat);
+      fuelTank.position.set(0, torsoH * 0.58, -(torsoDepth * 0.5 + 0.1));
+      const fuelBand = new THREE.Mesh(new THREE.CylinderGeometry(0.116, 0.116, 0.055, 14), trimMat);
+      fuelBand.position.set(0, torsoH * 0.62, -(torsoDepth * 0.5 + 0.1));
+      spineGroup.add(rollBarL, fuelTank, fuelBand);
+
+      // Oversized Rotary Seismic Drill on left forearm
+      const drillHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.098, 0.2, 12), armorMat);
+      drillHousing.position.set(0, -0.22, 0.02);
+      const drillBit = new THREE.Mesh(new THREE.ConeGeometry(0.082, 0.32, 10), steelMat);
+      drillBit.rotation.x = Math.PI;
+      drillBit.position.set(0, -0.46, 0.02);
+      const drillRing = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.016, 8, 16), glowAmberMat);
+      drillRing.rotation.x = Math.PI / 2;
+      drillRing.position.set(0, -0.32, 0.02);
+      leftArmRig.elbowPivot.add(drillHousing, drillBit, drillRing);
+    }
   }
 
   if (fighter.thirdArm || (fighter.houseId === 'genestealer' && (isLeader || isChampion))) {
@@ -7463,6 +8849,7 @@ varying vec3 vMiniViewPos;`
     !isFullyMasked &&
     fighter.houseId !== 'squats' &&
     fighter.houseId !== 'genestealer' &&
+    (!abhuman || abhuman === 'human') &&
     (armorKind === 'carapace' ||
       armorKind === 'squat_carapace' ||
       armorKind === 'bodiglove' ||
@@ -8653,6 +10040,411 @@ varying vec3 vMiniViewPos;`
     gog.scale.set(0.95, 0.78, 0.96);
     gog.position.set(0, 0.022, 0.004);
     headMount.add(gog);
+  } else if (fighter.houseId === 'chaos_helot') {
+    // Hooded Helot Cultist with eight-pointed bronze Chaos icon & glowing warp eyes (or grotesque Spawn crown)
+    const cultHood = new THREE.Mesh(geos.sculptedHood, clothMat);
+    cultHood.scale.set(1.06, 1.08, 1.08);
+    cultHood.position.set(0, 0.012, -0.008);
+    headMount.add(cultHood);
+
+    // Eight-pointed Chaos star crest above brow (Leaders/Champions/Witches)
+    if (isLeader || isChampion || isSpecialist || fighter.chaosSpawn) {
+      const starRing = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.009, 8, 16), trimMat);
+      starRing.position.set(0, 0.165, 0.04);
+      headMount.add(starRing);
+      for (let r = 0; r < 8; r++) {
+        const ang = (r / 8) * Math.PI * 2;
+        const ray = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.065, 5), trimMat);
+        ray.position.set(Math.cos(ang) * 0.085, 0.165 + Math.sin(ang) * 0.085, 0.04);
+        ray.rotation.z = ang - Math.PI / 2;
+        headMount.add(ray);
+      }
+    }
+    // Glowing crimson/magenta cultist eyes inside hood
+    [-0.036, 0.036].forEach((ex) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 10), accentMat);
+      eye.position.set(ex, 0.022, 0.112);
+      headMount.add(eye);
+    });
+    if (fighter.chaosSpawn) {
+      // Curved warp-horns erupting from cranium
+      [-1, 1].forEach((side) => {
+        const horn = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.22, 8), boneMat);
+        horn.position.set(side * 0.095, 0.14, 0.02);
+        horn.rotation.z = side * -0.52;
+        horn.rotation.x = 0.25;
+        headMount.add(horn);
+      });
+    }
+  } else if (fighter.houseId === 'venators') {
+    if (abhuman === 'beastman') {
+      // Sculpted Beastman bovine/caprine muzzle snout, swept two-stage curved horns with rings, pointed ears & feral mane
+      const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.118, 0.095, 0.135), skinMat);
+      muzzle.position.set(0, -0.046, 0.118);
+      muzzle.rotation.x = 0.14;
+      const nosePad = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.036, 0.035), darkSteelMat);
+      nosePad.position.set(0, -0.025, 0.184);
+      const jawLower = new THREE.Mesh(new THREE.BoxGeometry(0.096, 0.042, 0.115), skinMat);
+      jawLower.position.set(0, -0.092, 0.102);
+      const maneMat = new THREE.MeshStandardMaterial({ color: 0x2c1b12, roughness: 0.94, metalness: 0.02 });
+      const mane = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.22, 0.11), maneMat);
+      mane.position.set(0, 0.02, -0.098);
+      headMount.add(muzzle, nosePad, jawLower, mane);
+
+      // Swept curved twin horns with brass horn-rings + flared animal ears
+      [-1, 1].forEach((side) => {
+        const hornBase = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.034, 0.13, 10), boneMat);
+        hornBase.position.set(side * 0.095, 0.12, 0.015);
+        hornBase.rotation.z = side * -0.78;
+        hornBase.rotation.x = -0.18;
+        const hornTip = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.17, 10), boneMat);
+        hornTip.position.set(side * 0.175, 0.195, 0.045);
+        hornTip.rotation.z = side * -0.25;
+        hornTip.rotation.x = 0.34;
+        const hornRing = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.007, 6, 14), trimMat);
+        hornRing.position.set(side * 0.112, 0.132, 0.018);
+        hornRing.rotation.y = Math.PI / 2;
+        hornRing.rotation.x = side * 0.55;
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.095, 8), skinMat);
+        ear.position.set(side * 0.145, 0.02, -0.01);
+        ear.rotation.z = side * -1.25;
+        const eye = new THREE.Mesh(
+          new THREE.SphereGeometry(0.015, 10, 10),
+          new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 1.6 })
+        );
+        eye.position.set(side * 0.046, 0.026, 0.118);
+        headMount.add(hornBase, hornTip, hornRing, ear, eye);
+      });
+    } else if (abhuman === 'ogryn') {
+      // Heavy Ogryn protruding brow ridge, square jawbone, bolted BONE-head cranial plate & optional jaw grill
+      const browRidge = new THREE.Mesh(new THREE.BoxGeometry(0.195, 0.056, 0.115), skinMat);
+      browRidge.position.set(0, 0.058, 0.072);
+      const squareJaw = new THREE.Mesh(new THREE.BoxGeometry(0.176, 0.096, 0.135), skinMat);
+      squareJaw.position.set(0, -0.072, 0.052);
+      // Bolted BONE-head neural augment skull plate on cranium
+      const bonePlate = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.088, 0.11), steelMat);
+      bonePlate.position.set(0.048, 0.098, 0.018);
+      bonePlate.rotation.z = -0.28;
+      const boneDiode = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 10), accentMat);
+      boneDiode.position.set(0.096, 0.106, 0.048);
+      headMount.add(browRidge, squareJaw, bonePlate, boneDiode);
+      if (hv % 2 === 1) {
+        const jawGrill = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.072, 0.068), darkSteelMat);
+        jawGrill.position.set(0, -0.068, 0.108);
+        headMount.add(jawGrill);
+      }
+    } else if (abhuman === 'squat') {
+      // Squat Venator open-face Ironhead mining helm + lamp + multi-strand braided beard with brass clasps!
+      const helm = new THREE.Mesh(
+        new THREE.SphereGeometry(0.13, 32, 22, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        armorMat
+      );
+      helm.position.y = 0.036;
+      const helmRim = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.013, 10, 28), trimMat);
+      helmRim.rotation.x = Math.PI / 2;
+      helmRim.position.y = 0.044;
+      const lampHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.034, 0.046, 18), darkSteelMat);
+      lampHousing.rotation.x = Math.PI / 2;
+      lampHousing.position.set(0, 0.102, 0.114);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.024, 14, 12), accentMat);
+      lamp.scale.set(1, 1, 0.55);
+      lamp.position.set(0, 0.102, 0.136);
+      headMount.add(helm, helmRim, lampHousing, lamp);
+      [-0.046, 0.046].forEach((bx) => {
+        addCurvedHairLock(
+          [
+            new THREE.Vector3(bx, -0.045, 0.082),
+            new THREE.Vector3(bx * 1.12, -0.135, 0.096),
+            new THREE.Vector3(bx * 0.9, -0.235, 0.082),
+          ],
+          0.036,
+          hairMat,
+          16,
+          12
+        );
+        const clasp = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.024, 16), trimMat);
+        clasp.position.set(bx * 1.05, -0.145, 0.092);
+        headMount.add(clasp);
+      });
+      const stache = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.14, 12), hairMat);
+      stache.rotation.z = Math.PI / 2;
+      stache.position.set(0, -0.042, 0.106);
+      headMount.add(stache);
+    } else if (abhuman === 'ratling') {
+      // Ratling deep weathered camo sniper cowl, oversized pointed ears & big dual brass optical rangefinder goggles
+      const cowlMat = new THREE.MeshStandardMaterial({ color: 0x4b5336, roughness: 0.9, metalness: 0.04 });
+      const cowl = new THREE.Mesh(geos.sculptedHood, cowlMat);
+      cowl.scale.set(1.12, 1.14, 1.16);
+      cowl.position.set(0, 0.015, -0.012);
+      headMount.add(cowl);
+      [-1, 1].forEach((side) => {
+        const pointedEar = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.105, 8), skinMat);
+        pointedEar.position.set(side * 0.148, 0.006, 0.012);
+        pointedEar.rotation.z = side * -1.32;
+        pointedEar.rotation.y = side * -0.25;
+        const gogHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.048, 16), trimMat);
+        gogHousing.rotation.x = Math.PI / 2;
+        gogHousing.position.set(side * 0.046, 0.034, 0.118);
+        const gogLens = new THREE.Mesh(
+          new THREE.SphereGeometry(0.026, 14, 12),
+          new THREE.MeshStandardMaterial({
+            color: 0x38bdf8,
+            emissive: 0x0284c7,
+            emissiveIntensity: 1.7,
+            roughness: 0.15,
+          })
+        );
+        gogLens.scale.set(1, 1, 0.55);
+        gogLens.position.set(side * 0.046, 0.034, 0.138);
+        headMount.add(pointedEar, gogHousing, gogLens);
+      });
+    } else {
+      // Underhive Bounty Hunter wide-brim hat OR tactical visor + bandana mask
+      if (hv % 2 === 0 || isLeader) {
+        const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.195, 0.018, 24), leatherMat);
+        hatBrim.position.set(0, 0.095, 0);
+        const hatCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.12, 0.095, 20), leatherMat);
+        hatCrown.position.set(0, 0.145, 0);
+        const hatBand = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.012, 8, 22), trimMat);
+        hatBand.rotation.x = Math.PI / 2;
+        hatBand.position.set(0, 0.106, 0);
+        headMount.add(hatBrim, hatCrown, hatBand);
+      } else {
+        const visor = new THREE.Mesh(geos.sculptedVisor, accentMat);
+        visor.scale.set(0.98, 0.72, 0.96);
+        visor.position.set(0, 0.024, 0.01);
+        headMount.add(visor);
+      }
+      const bandana = new THREE.Mesh(new THREE.CylinderGeometry(0.112, 0.104, 0.064, 20), clothMat);
+      bandana.position.set(0, -0.052, 0.014);
+      headMount.add(bandana);
+    }
+  } else if (fighter.houseId === 'outcasts') {
+    const arch = isLeader ? fighter.outcastArchetype || 'survivor' : null;
+    if (arch === 'gunslinger') {
+      // Wide-brim Underhive outlaw hat with crimson band
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.205, 0.018, 24), leatherMat);
+      brim.position.set(0, 0.095, 0);
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.118, 0.09, 20), leatherMat);
+      crown.position.set(0, 0.145, 0);
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.012, 8, 22), accentMat);
+      band.rotation.x = Math.PI / 2;
+      band.position.set(0, 0.104, 0);
+      headMount.add(brim, crown, band);
+    } else if (arch === 'mastermind') {
+      // Tactical command monocular + sleek swept hair/cap
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.125, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.52),
+        darkSteelMat
+      );
+      cap.position.set(0, 0.036, 0);
+      const monoLens = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.026, 0.026, 0.04, 14),
+        new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.9 })
+      );
+      monoLens.rotation.x = Math.PI / 2;
+      monoLens.position.set(0.044, 0.025, 0.125);
+      headMount.add(cap, monoLens);
+    } else if (arch === 'wyrd') {
+      // Deep hooded psyker cowl with glowing violet warp eyes
+      const cowl = new THREE.Mesh(geos.sculptedHood, clothMat);
+      cowl.scale.set(1.12, 1.14, 1.14);
+      cowl.position.set(0, 0.02, -0.01);
+      const eyeMat = new THREE.MeshStandardMaterial({
+        color: 0xe879f9,
+        emissive: 0xa855f7,
+        emissiveIntensity: 2.2,
+      });
+      [-0.038, 0.038].forEach((ex) => {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 10), eyeMat);
+        eye.position.set(ex, 0.024, 0.114);
+        headMount.add(eye);
+      });
+      headMount.add(cowl);
+    } else {
+      // Gritty Outcast bandana face-wrap + scavenger hood or battered goggles
+      const bandana = new THREE.Mesh(new THREE.CylinderGeometry(0.112, 0.104, 0.068, 18), clothMat);
+      bandana.position.set(0, -0.052, 0.016);
+      headMount.add(bandana);
+      if (hv % 2 === 0 || arch === 'survivor') {
+        const hood = new THREE.Mesh(geos.sculptedHood, leatherMat);
+        hood.scale.set(1.06, 1.06, 1.08);
+        hood.position.set(0, 0.014, -0.01);
+        headMount.add(hood);
+      } else {
+        [-0.042, 0.042].forEach((gx) => {
+          const gog = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.03, 12), trimMat);
+          gog.rotation.x = Math.PI / 2;
+          gog.position.set(gx, 0.088, 0.095);
+          headMount.add(gog);
+        });
+      }
+    }
+  }
+
+  // --- BESPOKE HEAD / VISOR / HELMET SCULPTS FOR THE 9 ICONIC BRUTES ---
+  if (bruteVariant) {
+    const cyanLensMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+    });
+    const amberLensMat = new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xd97706,
+      emissiveIntensity: 2.1,
+      roughness: 0.15,
+    });
+    const redLensMat = new THREE.MeshStandardMaterial({
+      color: 0xf87171,
+      emissive: 0xdc2626,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+    });
+    const blueBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0x60a5fa,
+      emissive: 0x2563eb,
+      emissiveIntensity: 2.5,
+      roughness: 0.12,
+    });
+
+    if (bruteVariant === 'ambot') {
+      const visorDome = new THREE.Mesh(new THREE.SphereGeometry(0.145, 22, 16), armorMat);
+      visorDome.scale.set(1.08, 0.92, 1.04);
+      const slit = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.042, 0.05), cyanLensMat);
+      slit.position.set(0, 0.02, 0.13);
+      headMount.add(visorDome, slit);
+    } else if (bruteVariant === 'servitor_ogryn') {
+      const loboHalo = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.016, 8, 22), steelMat);
+      loboHalo.rotation.x = Math.PI / 2;
+      loboHalo.position.set(0, 0.085, 0);
+      const eyeLens = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.05, 12), redLensMat);
+      eyeLens.rotation.x = Math.PI / 2;
+      eyeLens.position.set(0.046, 0.026, 0.124);
+      const jawGrill = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.072, 0.06), darkSteelMat);
+      jawGrill.position.set(0, -0.06, 0.105);
+      headMount.add(loboHalo, eyeLens, jawGrill);
+    } else if (bruteVariant === 'khimerix') {
+      const snout = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.22, 8), skinMat);
+      snout.rotation.x = Math.PI / 2 + 0.12;
+      snout.position.set(0, -0.03, 0.13);
+      const toxicEyeMat = new THREE.MeshStandardMaterial({
+        color: 0x4ade80,
+        emissive: 0x16a34a,
+        emissiveIntensity: 2.3,
+      });
+      [-0.046, 0.046].forEach((ex) => {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 10), toxicEyeMat);
+        eye.position.set(ex, 0.034, 0.115);
+        headMount.add(eye);
+      });
+      headMount.add(snout);
+    } else if (bruteVariant === 'zerker') {
+      const skullCrest = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.17, 7), boneMat);
+      skullCrest.position.set(0, 0.145, 0.02);
+      const jawBone = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.095, 0.14), skinMat);
+      jawBone.position.set(0, -0.068, 0.05);
+      headMount.add(skullCrest, jawBone);
+    } else if (bruteVariant === 'arachni_rig') {
+      const spiderHelm = new THREE.Mesh(new THREE.SphereGeometry(0.138, 22, 16), armorMat);
+      headMount.add(spiderHelm);
+      const lensCoords: [number, number, number][] = [
+        [-0.05, 0.042, 0.128],
+        [0.05, 0.042, 0.128],
+        [-0.026, 0.012, 0.138],
+        [0.026, 0.012, 0.138],
+        [-0.064, 0.008, 0.114],
+        [0.064, 0.008, 0.114],
+      ];
+      lensCoords.forEach(([lx, ly, lz]) => {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 10), cyanLensMat);
+        eye.position.set(lx, ly, lz);
+        headMount.add(eye);
+      });
+    } else if (bruteVariant === 'stig_shambler') {
+      const sackHood = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.28, 12), clothMat);
+      sackHood.position.set(0, 0.06, 0);
+      const stitchBand = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.012, 8, 18), leatherMat);
+      stitchBand.rotation.x = Math.PI / 2;
+      stitchBand.position.set(0, -0.03, 0);
+      headMount.add(sackHood, stitchBand);
+    } else if (bruteVariant === 'piscean_spektor') {
+      const cephDome = new THREE.Mesh(new THREE.SphereGeometry(0.165, 22, 18), armorMat);
+      cephDome.scale.set(1.04, 1.18, 1.06);
+      cephDome.position.set(0, 0.04, 0);
+      const irisRing = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 10, 20), trimMat);
+      irisRing.position.set(0, 0.01, 0.158);
+      const monoOptic = new THREE.Mesh(new THREE.SphereGeometry(0.046, 14, 14), cyanLensMat);
+      monoOptic.scale.set(1, 1, 0.55);
+      monoOptic.position.set(0, 0.01, 0.16);
+      headMount.add(cephDome, irisRing, monoOptic);
+    } else if (bruteVariant === 'sanctioner') {
+      const precinctDome = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.145, 0.2, 20), armorMat);
+      precinctDome.position.set(0, 0.03, 0);
+      const visorBar = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.034, 0.04), cyanLensMat);
+      visorBar.position.set(0, 0.03, 0.132);
+      const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.065, 14), blueBeaconMat);
+      beacon.position.set(0, 0.16, 0);
+      headMount.add(precinctDome, visorBar, beacon);
+    } else if (bruteVariant === 'exo_driller') {
+      const exoHelm = new THREE.Mesh(new THREE.SphereGeometry(0.145, 20, 16), armorMat);
+      const cageVisor = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.064, 0.06), amberLensMat);
+      cageVisor.position.set(0, 0.022, 0.126);
+      const cageBar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.014, 0.072), darkSteelMat);
+      cageBar.position.set(0, 0.022, 0.132);
+      headMount.add(exoHelm, cageVisor, cageBar);
+    }
+  }
+
+  // --- BESPOKE DRAMATIS PERSONAE LEGENDARY VISUALS ---
+  if (fighter.dramatisId === 'kal_jerico') {
+    // Kal Jerico's iconic wide-brim Spire bounty hat with gold feather plume!
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.22, 0.018, 24), leatherMat);
+    brim.position.set(0, 0.1, 0);
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.122, 0.1, 20), leatherMat);
+    crown.position.set(0, 0.15, 0);
+    const plume = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.24, 8), accentMat);
+    plume.position.set(0.09, 0.22, -0.04);
+    plume.rotation.z = -0.48;
+    plume.rotation.x = -0.35;
+    headMount.add(brim, crown, plume);
+  } else if (fighter.dramatisId === 'mad_donna') {
+    // Mad Donna Ulanti's towering twin-fin crimson noble punk crest!
+    const crest = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.26, 0.24), accentMat);
+    crest.position.set(0, 0.19, -0.02);
+    headMount.add(crest);
+  } else if (fighter.dramatisId === 'krotos_hark') {
+    // Krotos Hark's iron bounty-enforcer vox-halo & targeter mast
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.014, 8, 24), trimMat);
+    halo.position.set(0, 0.16, -0.04);
+    headMount.add(halo);
+  } else if (fighter.dramatisId === 'yar_umbra') {
+    // Yar Umbra's deep stealth sniper cowl with glowing cyan lens array
+    const cowl = new THREE.Mesh(geos.sculptedHood, darkSteelMat);
+    cowl.scale.set(1.1, 1.12, 1.12);
+    cowl.position.set(0, 0.015, -0.01);
+    const sniperLens = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 12), accentMat);
+    sniperLens.position.set(0.038, 0.026, 0.128);
+    headMount.add(cowl, sniperLens);
+  } else if (fighter.dramatisId === 'gor_half_horn') {
+    // Gor Half-Horn's unmistakable Abhuman Beastman horns (one full, one broken half-horn!)
+    const fullHorn = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.24, 10), boneMat);
+    fullHorn.position.set(-0.09, 0.15, 0.03);
+    fullHorn.rotation.z = 0.45;
+    fullHorn.rotation.x = 0.22;
+    const halfHorn = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, 0.11, 10), boneMat);
+    halfHorn.position.set(0.085, 0.115, 0.025);
+    halfHorn.rotation.z = -0.42;
+    halfHorn.rotation.x = 0.2;
+    headMount.add(fullHorn, halfHorn);
+  } else if (fighter.dramatisId === 'eyros_slagmyst') {
+    // Eyros Slagmyst's glowing toxic emerald sump-chem breather tanks on shoulders
+    [-0.18, 0.18].forEach((tx) => {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.22, 12), accentMat);
+      tank.position.set(tx, 0.26, -0.14);
+      spineGroup.add(tank);
+    });
   }
 
   if (hasRespirator && !isHeadEnclosed) {
@@ -9071,7 +10863,7 @@ varying vec3 vMiniViewPos;`
       lens.position.set(0.18, torsoH * 1.48, -(torsoDepth * 0.82 - 0.045));
       spineGroup.add(mast, housing, lens);
     }
-  } else if (isProspect) {
+  } else if (isProspect && !fighter.fighterVariantId) {
     if (fighter.houseId === 'vansaar') {
       // Upgraded Van Saar Neotek Grav-Cutter: sculpted swept airfoil board deck, twin forward fins, glowing under-thrusters & boot clamps!
       const deck = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.042, 0.52), armorMat);
@@ -9176,7 +10968,15 @@ varying vec3 vMiniViewPos;`
       psyHalo.position.set(0, torsoH * 1.48, -0.05);
       spineGroup.add(psyHalo);
     }
-  } else if (isBruteRole) {
+  } else if (
+    isBruteRole &&
+    bruteVariant !== 'corpse_harvester' &&
+    bruteVariant !== 'genestealer_aberrant' &&
+    bruteVariant !== 'chaos_spawn_brute' &&
+    bruteVariant !== 'outcast_mutated_ogryn' &&
+    bruteVariant !== 'orlock_lugger' &&
+    bruteVariant !== 'sanctioner'
+  ) {
     const cowl = new THREE.Mesh(new THREE.BoxGeometry(shoulderSpan * 1.85, 0.18, 0.34), armorMat);
     cowl.position.set(0, torsoH * 1.18, -0.05);
     spineGroup.add(cowl);
@@ -9191,6 +10991,43 @@ varying vec3 vMiniViewPos;`
       spineGroup.add(stack, cap, vent);
     });
   }
+
+  // --- BESPOKE BRUTE CHASSIS, 21 FIGHTER VARIANTS, 12 DRAMATIS PERSONAE LEGENDS & EXPANDED GEAR ---
+  const customRig = createEmptyCustomRig('warp_aura', false);
+  const customAnimatedPivots: THREE.Object3D[] = [];
+  const customAttachCtx: CustomAttachContext = {
+    fighter,
+    bodyPivot,
+    hipsGroup,
+    spineGroup,
+    headMount,
+    leftElbowPivot: leftArmRig.elbowPivot,
+    rightElbowPivot: rightArmRig.elbowPivot,
+    leftShoulderPivot: leftArmRig.shoulderPivot,
+    rightShoulderPivot: rightArmRig.shoulderPivot,
+    shoulderSpan,
+    hipSpan,
+    torsoH,
+    torsoDepth,
+    legH,
+    waistScale: profile.waistScale,
+    shoulderScale: profile.shoulderScale,
+    limbThickness: profile.limbThickness,
+    isHeadEnclosed,
+    mats: customMiniMats,
+    animatedPivots: customAnimatedPivots,
+    customRig,
+  };
+  if (bruteVariant) {
+    applyExpandedBruteChassis(bruteVariant, customAttachCtx);
+  }
+  if (fighter.fighterVariantId) {
+    applyFighterVariantVisuals(fighter.fighterVariantId, customAttachCtx);
+  }
+  if (fighter.dramatisId) {
+    applyDramatisLegendVisuals(fighter.dramatisId, customAttachCtx);
+  }
+  applyExpandedArmorAndWargear(customAttachCtx);
 
   // --- WEAPON MOUNTS ATTACHED DIRECTLY TO ARTICULATED WRISTS ---
   const weaponMountRight = new THREE.Group();
@@ -9224,6 +11061,7 @@ varying vec3 vMiniViewPos;`
     microPropsHips,
     tacticalStepGroup,
     ...clothPivots,
+    ...customAnimatedPivots,
   ]);
   const bonesToMerge: THREE.Group[] = [
     baseDecorGroup,
@@ -9388,6 +11226,17 @@ varying vec3 vMiniViewPos;`
   hitProxy.userData.kind = 'fighter';
   group.add(hitProxy);
 
+  const conditionVisuals = createConditionVisualRig(
+    baseRadius,
+    (legH + torsoH + 0.34) * heightScale,
+    isBruteRole
+  );
+  group.add(
+    conditionVisuals.pinnedGroup,
+    conditionVisuals.injuredGroup,
+    conditionVisuals.stunGroup
+  );
+
   return {
     group,
     bodyPivot,
@@ -9400,6 +11249,7 @@ varying vec3 vMiniViewPos;`
     selectRing,
     aimRing,
     fireGroup,
+    conditionVisuals,
     hitProxy,
     woundPips,
     statusPlate,
@@ -9414,6 +11264,10 @@ varying vec3 vMiniViewPos;`
     flinchTimer: 0,
     targetTilt: 0,
     targetPivotY: 0.11,
+    targetPivotZ: 0,
+    targetRoll: 0,
+    currentPivotZ: 0,
+    currentRoll: 0,
     stepDustAccum: 0,
     detailTier,
     lodLevel: isLowDetail ? 2 : 0,
@@ -9434,6 +11288,7 @@ varying vec3 vMiniViewPos;`
     ooaCollapseTimer: 0,
     lastCondition: fighter.condition,
     poseRig,
+    customRig: hasCustomRigContent(customRig) ? customRig : undefined,
   };
 }
 
@@ -9441,6 +11296,10 @@ export function refreshMiniatureEquipment(handle: MiniatureHandle, fighter: Skir
   if (handle.equippedWeaponId === fighter.selectedWeaponId) return;
   const primary =
     fighter.weapons.find((w) => w.id === fighter.selectedWeaponId) || fighter.weapons[0];
+  if (!handle.poseRig) {
+    handle.equippedWeaponId = primary?.id || '';
+    return;
+  }
   mountFighterWeaponsAndPose(handle, fighter);
   handle.equippedWeaponId = primary?.id || '';
 }
@@ -9449,6 +11308,8 @@ export function refreshMiniatureEquipment(handle: MiniatureHandle, fighter: Skir
 // HIGH-POLY EXOTIC BEAST COMPANION MINIATURES
 // ---------------------------------------------------------------------------
 function buildExoticBeastMesh(petId: string, accentHex: number): THREE.Group {
+  const expanded = buildExpandedExoticBeastMesh(petId, accentHex);
+  if (expanded) return expanded;
   const g = new THREE.Group();
   const darkSteel = new THREE.MeshStandardMaterial({
     color: 0x334155,

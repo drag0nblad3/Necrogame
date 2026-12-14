@@ -97,6 +97,11 @@ export function FighterTurntable3D({ fighter, houseId }: FighterTurntable3DProps
         attachments: fighter.attachments || [],
         exoticBeast: fighter.exoticBeast || '',
         thirdArm: Boolean(fighter.thirdArm),
+        abhumanLineage: fighter.abhumanLineage || '',
+        bruteVariantId: fighter.bruteVariantId || '',
+        fighterVariantId: fighter.fighterVariantId || '',
+        dramatisId: fighter.dramatisId || '',
+        outcastArchetype: fighter.outcastArchetype || '',
       }),
     [fighter, houseId]
   );

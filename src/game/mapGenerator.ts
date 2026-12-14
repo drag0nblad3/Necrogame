@@ -804,11 +804,11 @@ function generateZoneMortalis(
     }
   };
 
-  if (missionId === 'sabotage' || missionId === 'looters') {
+  if (missionId === 'sabotage' || missionId === 'looters' || missionId === 'rescue_mission') {
     const vw = Math.max(4, Math.round(w * 0.34));
     const vd = Math.max(4, Math.round(d * 0.34));
     const vx0 = Math.floor((w - vw) / 2);
-    const vz0 = Math.floor((d - vd) / 2);
+    const vz0 = missionId === 'rescue_mission' ? Math.max(2, Math.floor(d * 0.18)) : Math.floor((d - vd) / 2);
     const vx1 = vx0 + vw - 1;
     const vz1 = vz0 + vd - 1;
 
@@ -824,7 +824,7 @@ function generateZoneMortalis(
     splitRegion({ x: 0, z: vz1 + 1, w, d: Math.max(1, d - 2 - vz1) }, 1);
     splitRegion({ x: 0, z: vz0, w: Math.max(1, vx0), d: vd }, 2);
     splitRegion({ x: vx1 + 1, z: vz0, w: Math.max(1, w - 1 - vx1), d: vd }, 2);
-  } else if (missionId === 'ambush') {
+  } else if (missionId === 'ambush' || missionId === 'caravan_heist') {
     const laneHalf = w >= 18 ? 2 : 1;
     const midX = Math.floor(w / 2);
     const leftWallX = midX - laneHalf - 1;
@@ -1097,15 +1097,15 @@ function generateSectorMechanicus(
   };
 
   // 1. Mission-flavored Elevated Multi-Level Gantry Networks + Skybridges
-  if (missionId === 'looters' || missionId === 'sabotage') {
-    const cw = Math.max(4, Math.round(w * 0.32));
-    const cd = Math.max(4, Math.round(d * 0.32));
+  if (missionId === 'looters' || missionId === 'sabotage' || missionId === 'king_of_the_spire') {
+    const cw = Math.max(4, Math.round(w * 0.34));
+    const cd = Math.max(4, Math.round(d * 0.34));
     const cx0 = Math.floor((w - cw) / 2);
     const cz0 = Math.floor((d - cd) / 2);
     placePlatform(cx0, cz0, cw, cd, 1);
 
-    const tw = Math.max(2, Math.floor(cw * 0.5));
-    const td = Math.max(2, Math.floor(cd * 0.5));
+    const tw = Math.max(2, Math.floor(cw * 0.52));
+    const td = Math.max(2, Math.floor(cd * 0.52));
     placePlatform(Math.floor((w - tw) / 2), Math.floor((d - td) / 2), tw, td, 2);
 
     if (w >= 16) {
@@ -1123,7 +1123,7 @@ function generateSectorMechanicus(
       placePlatform(Math.floor(w * 0.18), 2, 3, 2, 1);
       placePlatform(Math.floor(w * 0.65), d - 4, 3, 2, 1);
     }
-  } else if (missionId === 'ambush') {
+  } else if (missionId === 'ambush' || missionId === 'caravan_heist') {
     const flankW = w >= 22 ? 3 : 2;
     const zStart = Math.max(2, Math.floor(d * 0.2));
     const zSpan = Math.max(6, Math.round(d * 0.58));
@@ -1395,17 +1395,46 @@ function placeMissionObjectives(
     if (missionId === 'looters' || missionId === 'sabotage') {
       return t.x >= xMin && t.x <= xMax && t.z >= zMin && t.z <= zMax;
     }
+    if (missionId === 'king_of_the_spire') {
+      return t.elevation >= 1 && t.x >= xMin && t.x <= xMax && t.z >= zMin && t.z <= zMax;
+    }
+    if (missionId === 'rescue_mission') {
+      return t.elevation === 0 && t.x >= xMin && t.x <= xMax && t.z >= 2 && t.z <= Math.floor(d * 0.42);
+    }
+    if (missionId === 'caravan_heist') {
+      const midX = Math.floor(w / 2);
+      return t.elevation === 0 && Math.abs(t.x - midX) <= Math.max(2, Math.floor(w * 0.18)) && t.z >= 2 && t.z <= d - 3;
+    }
+    if (missionId === 'border_dispute') {
+      const midZ = Math.floor(d / 2);
+      return Math.abs(t.z - midZ) <= 2 && t.x >= 1 && t.x <= w - 2;
+    }
     if (missionId === 'sneak_attack') {
       return t.z >= 1 && t.z <= Math.floor(d * 0.45);
     }
     return t.z >= zMin && t.z <= zMax;
   });
 
-  const shuffled = [...candidates].sort(() => rng() - 0.5);
+  // For King of the Spire, prefer highest elevation tile closest to board center
+  const ordered =
+    missionId === 'king_of_the_spire'
+      ? [...candidates].sort((a, b) => {
+          if (b.elevation !== a.elevation) return b.elevation - a.elevation;
+          const da = Math.abs(a.x - w / 2) + Math.abs(a.z - d / 2);
+          const db = Math.abs(b.x - w / 2) + Math.abs(b.z - d / 2);
+          return da - db;
+        })
+      : [...candidates].sort(() => rng() - 0.5);
+
+  const fallbackPool =
+    ordered.length > 0
+      ? ordered
+      : tiles.filter((t) => isWalkable(t) && !t.hasStairs && !t.hasLadder && t.propType !== 'doorway');
+
   const placed: ArenaTile[] = [];
   const minSpacing = w >= 18 ? 4 : 3;
 
-  for (const cand of shuffled) {
+  for (const cand of fallbackPool) {
     if (placed.length >= mission.objectiveCount) break;
     const tooClose = placed.some(
       (o) => Math.abs(o.x - cand.x) + Math.abs(o.z - cand.z) < minSpacing

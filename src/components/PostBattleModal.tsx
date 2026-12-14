@@ -68,6 +68,21 @@ function GangSummarySection({ summary }: { summary: PostBattleGangSummary }) {
           <span className="font-semibold text-white">Rescued!</span> {summary.rescuedFighterName} returned safely to your active roster.
         </div>
       )}
+      {summary.subPlotSummary && (
+        <div className="px-3 py-2 rounded-lg bg-[#161c24] border border-[#2f3c4c] text-xs text-[#fde68a]">
+          {summary.subPlotSummary}
+        </div>
+      )}
+      {summary.guildTestSummary && (
+        <div className="px-3 py-2 rounded-lg bg-[#121e2b] border border-[#1e3a5f] text-xs text-[#bae6fd]">
+          {summary.guildTestSummary}
+        </div>
+      )}
+      {summary.factionNote && (
+        <div className="px-3 py-2 rounded-lg bg-[#1b1724] border border-[#3b2e52] text-xs text-[#ddd6fe]">
+          {summary.factionNote}
+        </div>
+      )}
 
       <div className="divide-y divide-[#232c36] rounded-xl bg-[#161c24] border border-[#252f3b]">
         {summary.fighterReports.map((fr) => (
@@ -289,6 +304,21 @@ export function PostBattleModal({ report, onContinue }: PostBattleModalProps) {
                 <div className="px-3.5 py-2.5 rounded-xl bg-[#10261b] border border-[#166534] text-xs text-[#86efac]">
                   <span className="font-semibold text-white">Prisoner Freed: </span>
                   {report.attackerSummary.rescuedFighterName} has rejoined your active gang roster!
+                </div>
+              )}
+              {report.subPlotSummary && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-[#1a1813] border border-[#6b4f1d] text-xs text-[#fde68a]">
+                  {report.subPlotSummary}
+                </div>
+              )}
+              {report.guildTestSummary && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-[#121e2b] border border-[#1e3a5f] text-xs text-[#bae6fd]">
+                  {report.guildTestSummary}
+                </div>
+              )}
+              {report.factionNote && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-[#1b1724] border border-[#3b2e52] text-xs text-[#ddd6fe]">
+                  {report.factionNote}
                 </div>
               )}
               <h3 className="text-xs font-semibold text-[#94a3b8]">

@@ -5,11 +5,15 @@ import {
   Award,
   BookmarkPlus,
   BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Dices,
   FlaskConical,
   HeartPulse,
   Lock,
   Map as MapIcon,
+  Pencil,
   Play,
   Shield,
   ShieldAlert,
@@ -29,10 +33,39 @@ import {
   inferFighterSpyrerRig,
   SPYRER_RIG_LIST,
 } from '../data/equipmentLists';
+import {
+  ABHUMAN_LINEAGES,
+  ABHUMAN_LINEAGE_LIST,
+  ALLIANCE_CATEGORY_META,
+  applyAbhumanLineageStats,
+  BADZONE_CONDITIONS,
+  BRUTE_VARIANTS,
+  CAMPAIGN_MODES,
+  CHAOS_PATRON_LIST,
+  CHAOS_PATRONS,
+  DRAMATIS_LIST,
+  DRAMATIS_PERSONAE,
+  FIGHTER_VARIANTS,
+  getAbhumanLineageCostDelta,
+  getAlliancesByCategory,
+  getAvailableBrutesForHouse,
+  getDefaultBruteForHouse,
+  getFighterVariantsForHouse,
+  GUILD_ALLIANCES,
+  HOUSE_SIGNATURE_CARD,
+  HouseFavourResult,
+  OUTCAST_ARCHETYPE_LIST,
+  VENATOR_LEGACIES,
+} from '../data/expansionContent';
 import { HOUSE_LIST, HOUSES } from '../data/houses';
 import { BOARD_SIZE_LIST, BOOK_MISSIONS } from '../data/missions';
 import { canRoleEquipWeapon, ROLE_RESTRICTIONS } from '../data/rules';
-import { SKILL_CATALOG, SKILL_LIST } from '../data/skills';
+import {
+  getAvailableSkillsForHouse,
+  SKILL_CATALOG,
+  SKILL_TREE_ORDER,
+  UNDERDOG_TACTICS_CARDS,
+} from '../data/skills';
 import {
   BIONICS_CATALOG,
   BIONICS_LIST,
@@ -65,9 +98,11 @@ import {
   claimDowntimeMilestone,
   claimSpyrerRigEvolution,
   computeGangRating,
+  dissolveGuildAlliance,
   equipSpyrerRigSetInCampaign,
   equipWeaponFromStash,
   exportActiveCampaignGangToSaved,
+  forgeGuildAlliance,
   getActiveCampaignPlayer,
   getCampaignPlayers,
   getEffectiveItemCost,
@@ -76,17 +111,26 @@ import {
   getStarterWeaponForRole,
   getTradingPostDiscount,
   grantGenestealerThirdArm,
+  healAllInjuredFighters,
   healFighterAtDoc,
+  hireDramatisPersonae,
   hireHangerOnOrMerc,
   installBionicForFighter,
   isHotSeatCampaign,
   payRansomForCapturedFighter,
+  performDarkRitual,
+  petitionHouseFavours,
   promoteJuveToSpecialist,
   recruitNewFighter,
+  redeemDataCrystals,
+  renameFighter,
   rollRareTradeAction,
   sellWeaponFromStash,
   setActiveCampaignPlayer,
+  setChaosPatron,
+  setOutcastArchetype,
   setSquatAncestry,
+  setVenatorLegacy,
   spendXpAdvancement,
   toggleGangAlignment,
   triggerCorpseGrinderFeast,
@@ -98,14 +142,18 @@ import {
   SavedSkirmishSession,
 } from '../game/skirmishPersistence';
 import {
+  AbhumanLineageId,
   AiDifficulty,
+  AllianceCategory,
   BoardSize,
   BoardStyle,
+  BruteVariantId,
   CampaignState,
   CapturedFighterRecord,
   EquipmentSource,
   FighterRole,
   SkillId,
+  SkillTreeId,
   Territory,
 } from '../types/game';
 import { AppNavMenuButton } from './AppNavMenu';
@@ -190,6 +238,18 @@ export function CampaignHub({
   const [weaponFilter, setWeaponFilter] = useState<
     'All' | 'Ranged' | 'Heavy' | 'Pistol' | 'Melee' | 'Grenade'
   >('All');
+  const [weaponSearch, setWeaponSearch] = useState('');
+  const [skillTreeTab, setSkillTreeTab] = useState<'All' | SkillTreeId>('All');
+  const [recruitLineage, setRecruitLineage] = useState<AbhumanLineageId>('human');
+  const [allianceCategoryTab, setAllianceCategoryTab] = useState<AllianceCategory>('merchant_guild');
+  const [recruitBruteVariant, setRecruitBruteVariant] = useState<BruteVariantId>(() =>
+    getDefaultBruteForHouse(campaign.houseId)
+  );
+  const [favourResult, setFavourResult] = useState<HouseFavourResult | null>(null);
+  const [mapFilter, setMapFilter] = useState<'all' | 'owned' | 'rival' | 'contested'>('all');
+  const [rosterSort, setRosterSort] = useState<'role' | 'rating' | 'xp' | 'injured'>('role');
+  const [editingFighterName, setEditingFighterName] = useState(false);
+  const [draftFighterName, setDraftFighterName] = useState('');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
 
@@ -201,6 +261,25 @@ export function CampaignHub({
     () => players.filter((p) => p.id !== activePlayer.id),
     [players, activePlayer.id]
   );
+
+  const modeDef = CAMPAIGN_MODES[campaign.campaignMode || 'dominion'];
+  const availableBrutes = useMemo(
+    () => getAvailableBrutesForHouse(activePlayer.houseId),
+    [activePlayer.houseId]
+  );
+  const availableFighterVariants = useMemo(
+    () => getFighterVariantsForHouse(activePlayer.houseId),
+    [activePlayer.houseId]
+  );
+  const houseAvailableSkills = useMemo(
+    () => getAvailableSkillsForHouse(activePlayer.houseId),
+    [activePlayer.houseId]
+  );
+  const effectiveBruteVariant: BruteVariantId = availableBrutes.some(
+    (b) => b.id === recruitBruteVariant
+  )
+    ? recruitBruteVariant
+    : getDefaultBruteForHouse(activePlayer.houseId);
 
   const playerHouse = HOUSES[activePlayer.houseId];
   const gangRating = useMemo(() => computeGangRating(activePlayer.roster), [activePlayer.roster]);
@@ -235,6 +314,71 @@ export function CampaignHub({
   const stashWeapons = activePlayer.stashWeapons || [];
   const rareTradeScore = activePlayer.rareTradeRoll ?? 9;
   const campHangersOn = activePlayer.hangersOn || [];
+
+  const ROLE_SORT_RANK: Record<FighterRole, number> = {
+    Leader: 0,
+    Champion: 1,
+    Brute: 2,
+    Specialist: 3,
+    Ganger: 4,
+    Prospect: 5,
+    Juve: 6,
+  };
+
+  const sortedRoster = useMemo(() => {
+    const list = [...activePlayer.roster];
+    if (rosterSort === 'rating') {
+      return list.sort((a, b) => b.cost - a.cost);
+    }
+    if (rosterSort === 'xp') {
+      return list.sort((a, b) => b.xp - a.xp || b.kills - a.kills);
+    }
+    if (rosterSort === 'injured') {
+      return list.sort(
+        (a, b) =>
+          (b.inRecovery ? 2 : 0) +
+          (b.injuries.length > 0 ? 1 : 0) -
+          ((a.inRecovery ? 2 : 0) + (a.injuries.length > 0 ? 1 : 0))
+      );
+    }
+    return list.sort((a, b) => (ROLE_SORT_RANK[a.role] ?? 9) - (ROLE_SORT_RANK[b.role] ?? 9));
+  }, [activePlayer.roster, rosterSort]);
+
+  const xpReadyFighters = useMemo(
+    () => activePlayer.roster.filter((f) => f.xp >= 6),
+    [activePlayer.roster]
+  );
+  const injuredFighters = useMemo(
+    () => activePlayer.roster.filter((f) => f.inRecovery),
+    [activePlayer.roster]
+  );
+  const favoursAvailable = (activePlayer.houseFavoursUsedCycle ?? 0) !== campaign.cycle;
+  const crystalsAvailable =
+    campaign.campaignMode === 'underhells' ? activePlayer.dataCrystals ?? 0 : 0;
+  const hasReadinessItems =
+    xpReadyFighters.length > 0 ||
+    injuredFighters.length > 0 ||
+    favoursAvailable ||
+    crystalsAvailable > 0;
+
+  const isTerritoryMatchingFilter = (t: Territory) => {
+    if (mapFilter === 'all') return true;
+    if (mapFilter === 'owned') return t.ownerId === activePlayer.id;
+    if (mapFilter === 'rival') return t.ownerId !== null && t.ownerId !== activePlayer.id;
+    return t.ownerId === null;
+  };
+  const matchingTerritoriesCount = campaign.territories.filter(isTerritoryMatchingFilter).length;
+
+  useEffect(() => {
+    setEditingFighterName(false);
+  }, [selectedFighter?.id]);
+
+  const stepSelectedFighter = (dir: -1 | 1) => {
+    if (sortedRoster.length <= 1 || !selectedFighter) return;
+    const idx = sortedRoster.findIndex((f) => f.id === selectedFighter.id);
+    const nextIdx = (idx + dir + sortedRoster.length) % sortedRoster.length;
+    setSelectedFighterId(sortedRoster[nextIdx].id);
+  };
 
   const getOwnerInfo = (ownerId: string | null) => {
     const human = players.find((p) => p.id === ownerId);
@@ -284,11 +428,17 @@ export function CampaignHub({
   }, [selectedFighter, marketSource]);
 
   const filteredWeapons = useMemo(() => {
+    const q = weaponSearch.trim().toLowerCase();
     return TRADING_POST_WEAPONS.filter((w) => {
       if (weaponFilter !== 'All' && w.category !== weaponFilter) return false;
-      return getItemMarketSource(activePlayer.houseId, 'weapon', w.id) === marketSource;
+      if (getItemMarketSource(activePlayer.houseId, 'weapon', w.id) !== marketSource) return false;
+      if (q) {
+        const hay = `${w.name} ${w.traits.join(' ')} ${w.category}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
-  }, [weaponFilter, activePlayer.houseId, marketSource]);
+  }, [weaponFilter, weaponSearch, activePlayer.houseId, marketSource]);
 
   const availableArmor = useMemo(() => {
     return Object.values(ARMOR_CATALOG).filter((a) => {
@@ -601,24 +751,130 @@ export function CampaignHub({
           </section>
         )}
 
+        {/* Between-Battle Actionable Readiness Strip (Auto-Hides When Gang Is Battle-Ready) */}
+        {hasReadinessItems && (
+          <section className="px-3 py-2 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#94a3b8] whitespace-nowrap">
+              Between-Battle Actions
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {xpReadyFighters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('gang');
+                    setSelectedFighterId(xpReadyFighters[0].id);
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] border border-[#2f3e50] text-[#fbbf24] text-[11px] font-semibold transition-colors whitespace-nowrap"
+                >
+                  Level Up ({xpReadyFighters.length})
+                </button>
+              )}
+              {injuredFighters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('gang');
+                    setSelectedFighterId(injuredFighters[0].id);
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-[#241618] hover:bg-[#3a1f22] border border-[#7f1d1d] text-[#fca5a5] text-[11px] font-semibold transition-colors whitespace-nowrap"
+                >
+                  Recovery ({injuredFighters.length}) · {rogueDocCost}Cr/ea
+                </button>
+              )}
+              {favoursAvailable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = petitionHouseFavours(campaign);
+                    if (res) {
+                      setFavourResult(res.result);
+                      onUpdateCampaign(res.campaign);
+                      setActiveTab('gang');
+                    }
+                  }}
+                  className="h-8 px-2.5 rounded-lg bg-[#1b2230] hover:bg-[#2a3444] border border-[#2f3d4f] text-[#e2e8f0] text-[11px] font-semibold transition-colors whitespace-nowrap"
+                >
+                  Petition House Favours (2D6)
+                </button>
+              )}
+              {crystalsAvailable > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateCampaign(redeemDataCrystals(campaign, crystalsAvailable))}
+                  className="h-8 px-2.5 rounded-lg bg-[#123344] hover:bg-[#0891b2] border border-[#1d546b] text-[#67e8f9] hover:text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+                >
+                  Redeem {crystalsAvailable} Crystal{crystalsAvailable > 1 ? 's' : ''} (+{crystalsAvailable * 35} Cr)
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* TAB 1: DOMINION SECTOR MAP */}
         {activeTab === 'map' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* Interactive Hive Primus Territory Network SVG */}
             <div className="lg:col-span-7 rounded-2xl bg-[#131820] border border-[#252f3b] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-sm sm:text-base font-bold text-white">
-                    Hive Primus Sector Map
+                    {modeDef.name} — {modeDef.mapEntityPlural} Map
                   </h2>
                   <p className="text-[11px] text-[#8c9baa]">
-                    Tap a territory node to inspect boons and launch a 3D skirmish
+                    Tap a {modeDef.mapEntityLabel.toLowerCase()} node to inspect boons · {matchingTerritoriesCount}/{campaign.territories.length} shown
                   </p>
                 </div>
-                <div className="text-xs font-mono-tabular text-[#e89b2d] shrink-0">
-                  +{cycleIncome} Cr/cycle
+                <div className="flex items-center gap-2.5">
+                  <div className="inline-flex rounded-lg bg-[#0e1114] border border-[#252f3b] p-0.5 gap-0.5">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'owned', label: 'Owned' },
+                        { id: 'rival', label: 'Rival' },
+                        { id: 'contested', label: 'Open' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setMapFilter(opt.id)}
+                        className={`h-7 px-2 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                          mapFilter === opt.id
+                            ? 'bg-[#e89b2d] text-[#0e1114]'
+                            : 'text-[#94a3b8] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-xs font-mono-tabular text-[#e89b2d] shrink-0">
+                    +{cycleIncome} Cr/cycle
+                  </div>
                 </div>
               </div>
+
+              {campaign.campaignMode === 'underhells' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#0e1922] border border-[#1d3b4d]">
+                  <div className="flex items-center gap-3 text-[11px] font-mono-tabular">
+                    <span className="text-[#22d3ee] font-semibold">
+                      Abyss Threat Lv {campaign.underhellsThreat ?? 1}/6
+                    </span>
+                    <span className="text-[#cbd5e1]">
+                      Data-Crystals: <strong className="text-white">{activePlayer.dataCrystals ?? 0}</strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={(activePlayer.dataCrystals ?? 0) <= 0}
+                    onClick={() => onUpdateCampaign(redeemDataCrystals(campaign, 1))}
+                    className="h-7 px-2.5 rounded-lg bg-[#164e63] hover:bg-[#0891b2] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+                  >
+                    Redeem 1 Crystal (+35 Cr)
+                  </button>
+                </div>
+              )}
 
               <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] lg:max-h-[410px] rounded-xl bg-[#0c1015] border border-[#1f2833] overflow-hidden">
                 <svg
@@ -659,6 +915,7 @@ export function CampaignHub({
                   {campaign.territories.map((t) => {
                     const owner = getOwnerInfo(t.ownerId);
                     const isSelected = t.id === selectedTerritory.id;
+                    const matchesFilter = isTerritoryMatchingFilter(t);
                     return (
                       <g
                         key={t.id}
@@ -668,6 +925,7 @@ export function CampaignHub({
                           setBoardSizeOverride(null);
                         }}
                         className="cursor-pointer"
+                        opacity={matchesFilter || isSelected ? 1 : 0.24}
                       >
                         {isSelected && (
                           <circle
@@ -767,6 +1025,24 @@ export function CampaignHub({
                       <span className="font-semibold text-white">Boon ({selectedTerritory.boonTitle}): </span>
                       {selectedTerritory.boonDesc}
                     </div>
+
+                    {(() => {
+                      const bz = BADZONE_CONDITIONS[selectedTerritory.badzoneCondition || 'standard'];
+                      return (
+                        <div className="text-[11px] text-[#94a3b8] leading-snug flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
+                          <span className="truncate">
+                            <span className="font-semibold text-[#cbd5e1]">Badzone: </span>
+                            {bz.name}
+                          </span>
+                          <span
+                            className="font-mono-tabular text-[10px] font-semibold shrink-0"
+                            style={{ color: bz.accentColor }}
+                          >
+                            {bz.shortTag}
+                          </span>
+                        </div>
+                      );
+                    })()}
 
                     {/* Board Mode Toggle */}
                     <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
@@ -932,7 +1208,20 @@ export function CampaignHub({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {injuredFighters.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={activePlayer.credits < rogueDocCost}
+                    onClick={() => onUpdateCampaign(healAllInjuredFighters(campaign))}
+                    className="min-h-[34px] px-3 rounded-lg bg-[#241618] hover:bg-[#3a1f22] disabled:opacity-40 border border-[#7f1d1d] text-xs font-semibold text-[#fca5a5] flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <HeartPulse className="w-3.5 h-3.5 text-[#ef4444]" />
+                    <span>
+                      Heal All ({injuredFighters.length} · {injuredFighters.length * rogueDocCost} Cr)
+                    </span>
+                  </button>
+                )}
                 {exportNotice && (
                   <span className="text-xs font-medium text-[#4ade80]">{exportNotice}</span>
                 )}
@@ -947,56 +1236,200 @@ export function CampaignHub({
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              {/* Fighter List */}
-              <div className="lg:col-span-5 divide-y divide-[#232c36] rounded-2xl bg-[#131820] border border-[#252f3b] overflow-hidden max-h-[520px] overflow-y-auto">
-                {activePlayer.roster.map((f) => {
-                  const active = f.id === selectedFighter?.id;
-                  return (
-                    <button
-                      key={f.id}
-                      onClick={() => setSelectedFighterId(f.id)}
-                      className={`w-full text-left px-3.5 py-2 flex items-center justify-between gap-2.5 transition-colors min-h-[48px] ${
-                        active ? 'bg-[#1c2430]' : 'hover:bg-[#171e27]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-display font-bold text-xs sm:text-sm text-white truncate">
-                            {f.name}
-                          </span>
-                          {f.inRecovery && (
-                            <span className="text-[10px] font-medium text-[#f87171]">Recovery</span>
-                          )}
+              {/* Fighter List with Quick Sort Bar */}
+              <div className="lg:col-span-5 rounded-2xl bg-[#131820] border border-[#252f3b] overflow-hidden">
+                <div className="px-3 py-2 border-b border-[#232c36] flex items-center justify-between gap-2 bg-[#10151c]">
+                  <span className="text-[11px] font-semibold text-[#94a3b8]">Sort Crew</span>
+                  <div className="inline-flex rounded-lg bg-[#0b0f14] border border-[#232c36] p-0.5 gap-0.5">
+                    {(
+                      [
+                        { id: 'role', label: 'Role' },
+                        { id: 'rating', label: 'Rating' },
+                        { id: 'xp', label: 'XP' },
+                        { id: 'injured', label: 'Injured' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setRosterSort(opt.id)}
+                        className={`h-7 px-2 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                          rosterSort === opt.id
+                            ? 'bg-[#e89b2d] text-[#0e1114]'
+                            : 'text-[#94a3b8] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="divide-y divide-[#232c36] max-h-[480px] overflow-y-auto">
+                  {sortedRoster.map((f) => {
+                    const active = f.id === selectedFighter?.id;
+                    const readyXp = f.xp >= 6;
+                    return (
+                      <button
+                        key={f.id}
+                        onClick={() => setSelectedFighterId(f.id)}
+                        className={`w-full text-left px-3.5 py-2 flex items-center justify-between gap-2.5 transition-colors min-h-[48px] ${
+                          active ? 'bg-[#1c2430]' : 'hover:bg-[#171e27]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-display font-bold text-xs sm:text-sm text-white truncate">
+                              {f.name}
+                            </span>
+                            {f.inRecovery && (
+                              <span className="text-[10px] font-medium text-[#f87171] whitespace-nowrap">
+                                Recovery
+                              </span>
+                            )}
+                            {readyXp && (
+                              <span className="text-[10px] font-mono-tabular font-semibold text-[#4ade80] whitespace-nowrap">
+                                +XP
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#8c9baa] truncate">
+                            {f.role === 'Brute' && f.bruteVariantId && BRUTE_VARIANTS[f.bruteVariantId]
+                              ? `${BRUTE_VARIANTS[f.bruteVariantId].shortName} · `
+                              : f.fighterVariantId && FIGHTER_VARIANTS[f.fighterVariantId]
+                              ? `${FIGHTER_VARIANTS[f.fighterVariantId].shortName} · `
+                              : f.abhumanLineage && f.abhumanLineage !== 'human'
+                              ? `${ABHUMAN_LINEAGES[f.abhumanLineage].shortLabel} · `
+                              : `${playerHouse.roleTitles[f.role]} · `}
+                            {f.weapons.map((w) => WEAPON_CATALOG[w]?.name).filter(Boolean).join(', ')}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-[#8c9baa] truncate">
-                          {playerHouse.roleTitles[f.role]} ·{' '}
-                          {f.weapons.map((w) => WEAPON_CATALOG[w]?.name).filter(Boolean).join(', ')}
+                        <div className="text-right font-mono-tabular shrink-0">
+                          <div className="text-[11px] font-semibold text-[#e89b2d]">{f.xp} XP</div>
+                          <div className="text-[10px] text-[#7c8c9e]">{f.cost} Cr</div>
                         </div>
-                      </div>
-                      <div className="text-right font-mono-tabular shrink-0">
-                        <div className="text-[11px] font-semibold text-[#e89b2d]">{f.xp} XP</div>
-                        <div className="text-[10px] text-[#7c8c9e]">{f.cost} Cr</div>
-                      </div>
-                    </button>
-                  );
-                })}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Selected Fighter Profile Card */}
               {selectedFighter && (
                 <div className="lg:col-span-7 rounded-2xl bg-[#131820] border border-[#252f3b] p-4 space-y-3.5">
                   <div className="flex items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0 flex-1">
                       <div className="text-[11px] text-[#94a3b8]">
-                        {playerHouse.roleTitles[selectedFighter.role]} · {selectedFighter.kills} Takedowns · {selectedFighter.advances} Advances
+                        {selectedFighter.role === 'Brute' &&
+                        selectedFighter.bruteVariantId &&
+                        BRUTE_VARIANTS[selectedFighter.bruteVariantId]
+                          ? BRUTE_VARIANTS[selectedFighter.bruteVariantId].name
+                          : selectedFighter.fighterVariantId &&
+                            FIGHTER_VARIANTS[selectedFighter.fighterVariantId]
+                          ? FIGHTER_VARIANTS[selectedFighter.fighterVariantId].name
+                          : (
+                            <>
+                              {selectedFighter.abhumanLineage && selectedFighter.abhumanLineage !== 'human'
+                                ? `${ABHUMAN_LINEAGES[selectedFighter.abhumanLineage].shortLabel} · `
+                                : ''}
+                              {playerHouse.roleTitles[selectedFighter.role]}
+                            </>
+                          )}{' '}
+                        · {selectedFighter.kills} Takedowns · {selectedFighter.advances} Advances
                       </div>
-                      <h2 className="font-display text-xl font-bold text-white leading-tight">
-                        {selectedFighter.name}
-                      </h2>
+                      {editingFighterName ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            onUpdateCampaign(
+                              renameFighter(campaign, selectedFighter.id, draftFighterName)
+                            );
+                            setEditingFighterName(false);
+                          }}
+                          className="flex items-center gap-1.5 mt-1"
+                        >
+                          <input
+                            type="text"
+                            maxLength={28}
+                            value={draftFighterName}
+                            onChange={(e) => setDraftFighterName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setEditingFighterName(false);
+                            }}
+                            autoFocus
+                            aria-label="Fighter name"
+                            className="h-8 px-2.5 rounded-lg bg-[#0b0f14] border border-[#e89b2d] text-sm font-display font-bold text-white w-full max-w-[240px]"
+                          />
+                          <button
+                            type="submit"
+                            aria-label="Save fighter name"
+                            className="h-8 w-8 rounded-lg bg-[#e89b2d] text-[#0e1114] flex items-center justify-center shrink-0"
+                          >
+                            <Check className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingFighterName(false)}
+                            aria-label="Cancel rename"
+                            className="h-8 w-8 rounded-lg bg-[#1a222c] text-[#94a3b8] hover:text-white flex items-center justify-center shrink-0"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <h2 className="font-display text-xl font-bold text-white leading-tight truncate">
+                            {selectedFighter.name}
+                          </h2>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftFighterName(selectedFighter.name);
+                              setEditingFighterName(true);
+                            }}
+                            title="Rename fighter"
+                            aria-label={`Rename ${selectedFighter.name}`}
+                            className="w-7 h-7 rounded-lg bg-[#18202a] hover:bg-[#232f3d] text-[#94a3b8] hover:text-white flex items-center justify-center shrink-0 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {selectedFighter.abhumanLineage && selectedFighter.abhumanLineage !== 'human' && (
+                        <div className="text-[11px] text-[#e89b2d] mt-0.5">
+                          {ABHUMAN_LINEAGES[selectedFighter.abhumanLineage].traitName} ·{' '}
+                          <span className="text-[#94a3b8]">
+                            {ABHUMAN_LINEAGES[selectedFighter.abhumanLineage].traitSummary}
+                          </span>
+                        </div>
+                      )}
                     </div>
-                    <div className="text-right font-mono-tabular">
-                      <div className="text-base font-bold text-[#e89b2d]">{selectedFighter.xp} XP</div>
-                      <div className="text-[11px] text-[#8c9baa]">{selectedFighter.cost} Cr</div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {sortedRoster.length > 1 && (
+                        <div className="inline-flex items-center rounded-lg bg-[#0e1114] border border-[#252f3b]">
+                          <button
+                            type="button"
+                            onClick={() => stepSelectedFighter(-1)}
+                            aria-label="Previous fighter"
+                            title="Previous fighter"
+                            className="w-8 h-8 flex items-center justify-center text-[#94a3b8] hover:text-white transition-colors"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => stepSelectedFighter(1)}
+                            aria-label="Next fighter"
+                            title="Next fighter"
+                            className="w-8 h-8 flex items-center justify-center text-[#94a3b8] hover:text-white border-l border-[#252f3b] transition-colors"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                      <div className="text-right font-mono-tabular">
+                        <div className="text-base font-bold text-[#e89b2d]">{selectedFighter.xp} XP</div>
+                        <div className="text-[11px] text-[#8c9baa]">{selectedFighter.cost} Cr</div>
+                      </div>
                     </div>
                   </div>
 
@@ -1248,42 +1681,60 @@ export function CampaignHub({
                   )}
 
                   {/* Faction-Specific Campaign Upgrades (Escher Chem-Alchemy, Goliath Gene-Smithing, Spyrer Rig Evolution) */}
-                  {activePlayer.houseId === 'escher' && (
-                    <div className="pt-2 border-t border-[#232c36] space-y-1.5">
-                      <div className="text-[11px] font-semibold text-[#e9d5ff] flex items-center gap-1.5">
-                        <FlaskConical className="w-3.5 h-3.5 text-[#c084fc]" />
-                        <span>House Escher Chem-Alchemy (25 Cr)</span>
+                  {activePlayer.houseId === 'escher' && (() => {
+                    const hasChymist = campHangersOn.includes('chymist');
+                    return (
+                      <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[#e9d5ff] flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5">
+                            <FlaskConical className="w-3.5 h-3.5 text-[#c084fc]" />
+                            <span>House Escher Chem-Alchemy ({ESCHER_CHEMS.length} Elixirs)</span>
+                          </span>
+                          {hasChymist && (
+                            <span className="text-[10px] text-[#4ade80] font-mono-tabular">
+                              Clan Chymist -50%
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                          {ESCHER_CHEMS.map((chem) => {
+                            const equipped = selectedFighter.chemElixir === chem.id;
+                            const effectiveCost = hasChymist
+                              ? Math.max(10, Math.round(chem.cost * 0.5))
+                              : chem.cost;
+                            return (
+                              <LongPressRule key={chem.id} as="div" reminder={getChemReminder(chem.id)}>
+                                <button
+                                  disabled={equipped || activePlayer.credits < effectiveCost}
+                                  onClick={() =>
+                                    onUpdateCampaign(
+                                      applyEscherChem(campaign, selectedFighter.id, chem.id)
+                                    )
+                                  }
+                                  className={`w-full p-2 rounded-lg border text-left transition-colors disabled:pointer-events-none ${
+                                    equipped
+                                      ? 'bg-[#2a1835] border-[#c084fc] text-white'
+                                      : 'bg-[#0f141a] hover:bg-[#1b2230] disabled:opacity-40 border-[#252f3b] text-[#cbd5e1]'
+                                  }`}
+                                >
+                                  <div className="flex items-baseline justify-between gap-1">
+                                    <span className="text-[11px] font-semibold truncate">
+                                      {equipped ? '✓ ' : ''}
+                                      {chem.name}
+                                    </span>
+                                    <span className="text-[10px] font-mono-tabular text-[#e89b2d] shrink-0">
+                                      {effectiveCost}Cr
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-[#94a3b8] line-clamp-1">{chem.effect}</div>
+                                </button>
+                              </LongPressRule>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                        {ESCHER_CHEMS.map((chem) => {
-                          const equipped = selectedFighter.chemElixir === chem.id;
-                          return (
-                            <LongPressRule key={chem.id} as="div" reminder={getChemReminder(chem.id)}>
-                              <button
-                                disabled={equipped || activePlayer.credits < chem.cost}
-                                onClick={() =>
-                                  onUpdateCampaign(
-                                    applyEscherChem(campaign, selectedFighter.id, chem.id)
-                                  )
-                                }
-                                className={`w-full p-2 rounded-lg border text-left transition-colors disabled:pointer-events-none ${
-                                  equipped
-                                    ? 'bg-[#2a1835] border-[#c084fc] text-white'
-                                    : 'bg-[#0f141a] hover:bg-[#1b2230] disabled:opacity-40 border-[#252f3b] text-[#cbd5e1]'
-                                }`}
-                              >
-                                <div className="text-[11px] font-semibold truncate">
-                                  {equipped ? '✓ ' : ''}
-                                  {chem.name}
-                                </div>
-                                <div className="text-[10px] text-[#94a3b8] line-clamp-1">{chem.effect}</div>
-                              </button>
-                            </LongPressRule>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {activePlayer.houseId === 'goliath' && (
                     <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
@@ -1436,6 +1887,164 @@ export function CampaignHub({
                       </div>
                     </div>
                   )}
+
+                  {activePlayer.houseId === 'chaos_helot' && (() => {
+                    const activePatron = CHAOS_PATRONS[activePlayer.chaosPatron || 'khorne'];
+                    return (
+                      <div className="pt-2 border-t border-[#232c36] space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[11px] text-[#fca5a5]">
+                            <span className="font-semibold text-white">Dark Altar ({activePatron.name}): </span>
+                            {activePlayer.darkRitualActive
+                              ? `${activePatron.boonTitle} ACTIVE for next battle!`
+                              : activePatron.boonDesc}
+                          </div>
+                          <button
+                            disabled={Boolean(activePlayer.darkRitualActive)}
+                            onClick={() => onUpdateCampaign(performDarkRitual(campaign))}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#7f1d1d] hover:bg-[#b91c1c] disabled:opacity-40 border border-[#ef4444] text-white text-[11px] font-bold whitespace-nowrap"
+                          >
+                            {activePlayer.darkRitualActive ? 'Dark Ritual Ready' : 'Perform Dark Ritual (2D6)'}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          {CHAOS_PATRON_LIST.map((p) => {
+                            const isSelected = (activePlayer.chaosPatron || 'khorne') === p.id;
+                            return (
+                              <button
+                                key={p.id}
+                                onClick={() => onUpdateCampaign(setChaosPatron(campaign, p.id))}
+                                className={`p-2 rounded-lg border text-left transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#2a1419] border-[#ef4444] text-white'
+                                    : 'bg-[#0f141a] hover:bg-[#1b2230] border-[#252f3b] text-[#cbd5e1]'
+                                }`}
+                              >
+                                <div className="text-[11px] font-semibold truncate">
+                                  {isSelected ? '✓ ' : ''}
+                                  {p.name}
+                                </div>
+                                <div className="text-[10px] text-[#94a3b8] truncate">{p.boonTitle}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {activePlayer.houseId === 'venators' && (
+                    <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[#fde68a]">
+                        Venator House Legacy (Active Gang Heritage · +35 Cr Officer Bounties)
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {VENATOR_LEGACIES.map((leg) => {
+                          const active = (activePlayer.venatorLegacy || 'orlock') === leg.houseId;
+                          return (
+                            <button
+                              key={leg.houseId}
+                              onClick={() => onUpdateCampaign(setVenatorLegacy(campaign, leg.houseId))}
+                              className={`p-2 rounded-lg border text-left transition-colors ${
+                                active
+                                  ? 'bg-[#2a1f12] border-[#e89b2d] text-white'
+                                  : 'bg-[#0f141a] hover:bg-[#1b2230] border-[#252f3b] text-[#cbd5e1]'
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold truncate">
+                                {active ? '✓ ' : ''}
+                                {leg.shortTag} Legacy
+                              </div>
+                              <div className="text-[10px] text-[#94a3b8] line-clamp-1">{leg.bonusDesc}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {activePlayer.houseId === 'outcasts' && (
+                    <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[#fbbf24]">
+                        Outcast Elevated Leader Archetype (Book of the Outcast)
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {OUTCAST_ARCHETYPE_LIST.map((arch) => {
+                          const active = (activePlayer.outcastArchetype || 'survivor') === arch.id;
+                          return (
+                            <button
+                              key={arch.id}
+                              type="button"
+                              onClick={() => onUpdateCampaign(setOutcastArchetype(campaign, arch.id))}
+                              className={`p-2 rounded-lg border text-left transition-colors ${
+                                active
+                                  ? 'bg-[#2a1f12] border-[#e89b2d] text-white'
+                                  : 'bg-[#0f141a] hover:bg-[#1b2230] border-[#252f3b] text-[#cbd5e1]'
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold truncate">
+                                {active ? '✓ ' : ''}
+                                {arch.shortLabel}
+                              </div>
+                              <div className="text-[10px] text-[#94a3b8] line-clamp-1">
+                                {arch.statNote}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* House Favours (2D6 Underdog Support · Once per Cycle) */}
+                  <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-[#cbd5e1]">
+                        <span className="font-semibold text-white">House Favours (2D6): </span>
+                        Petition House patrons once per cycle for stipends, surplus arms, or reinforcements.
+                      </div>
+                      <button
+                        type="button"
+                        disabled={(activePlayer.houseFavoursUsedCycle ?? 0) === campaign.cycle}
+                        onClick={() => {
+                          const res = petitionHouseFavours(campaign);
+                          if (res) {
+                            setFavourResult(res.result);
+                            onUpdateCampaign(res.campaign);
+                          }
+                        }}
+                        className="h-8 px-3 rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {(activePlayer.houseFavoursUsedCycle ?? 0) === campaign.cycle
+                          ? `Petitioned (Cycle ${campaign.cycle})`
+                          : 'Petition House Favours (2D6)'}
+                      </button>
+                    </div>
+                    {favourResult && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-[#111923] border border-[#2a394b] text-[11px] text-[#e2e8f0]">
+                        <span className="font-semibold text-[#fbbf24]">{favourResult.title}: </span>
+                        {favourResult.summary}
+                      </div>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const sigCard = UNDERDOG_TACTICS_CARDS[HOUSE_SIGNATURE_CARD[activePlayer.houseId]];
+                    if (!sigCard) return null;
+                    return (
+                      <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="text-[#cbd5e1]">
+                          <span className="font-semibold text-[#e89b2d]">House Tactics Card ({sigCard.name}): </span>
+                          {sigCard.summary}
+                        </div>
+                        {activePlayer.hiredDramatis && DRAMATIS_PERSONAE[activePlayer.hiredDramatis] && (
+                          <span className="font-mono-tabular text-[11px] font-semibold text-[#fbbf24]">
+                            Mercenary Ready: {DRAMATIS_PERSONAE[activePlayer.hiredDramatis].name}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {activePlayer.houseId === 'genestealer' && (
                     <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
@@ -1604,27 +2213,54 @@ export function CampaignHub({
                         </button>
                       ))}
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {SKILL_LIST.map((sk) => {
-                        const owned = selectedFighter.skills.includes(sk.id);
+                    <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                      {(['All', ...SKILL_TREE_ORDER] as const).map((tree) => {
+                        const count =
+                          tree === 'All'
+                            ? houseAvailableSkills.length
+                            : houseAvailableSkills.filter((s) => s.tree === tree).length;
+                        if (tree !== 'All' && count === 0) return null;
                         return (
-                          <LongPressRule key={sk.id} reminder={getSkillReminder(sk.id)}>
-                            <button
-                              disabled={owned || selectedFighter.xp < 6}
-                              onClick={() =>
-                                onUpdateCampaign(buySkillWithXp(campaign, selectedFighter.id, sk.id))
-                              }
-                              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:pointer-events-none ${
-                                owned
-                                  ? 'bg-[#132535] border-[#38bdf8] text-[#7dd3fc]'
-                                  : 'bg-[#0f141a] hover:bg-[#1c2633] disabled:opacity-35 border-[#252f3b] text-[#cbd5e1]'
-                              }`}
-                            >
-                              {owned ? `✓ ${sk.name}` : `+ ${sk.name}`}
-                            </button>
-                          </LongPressRule>
+                          <button
+                            key={tree}
+                            type="button"
+                            onClick={() => setSkillTreeTab(tree)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                              skillTreeTab === tree
+                                ? 'bg-[#38bdf8] text-[#091521]'
+                                : 'bg-[#0f141a] border border-[#252f3b] text-[#94a3b8] hover:text-white'
+                            }`}
+                          >
+                            {tree} ({count})
+                          </button>
                         );
                       })}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-[170px] overflow-y-auto pr-0.5">
+                      {houseAvailableSkills
+                        .filter((sk) => skillTreeTab === 'All' || sk.tree === skillTreeTab)
+                        .map((sk) => {
+                          const owned = selectedFighter.skills.includes(sk.id);
+                          return (
+                            <LongPressRule key={sk.id} reminder={getSkillReminder(sk.id)}>
+                              <button
+                                disabled={owned || selectedFighter.xp < 6}
+                                onClick={() =>
+                                  onUpdateCampaign(buySkillWithXp(campaign, selectedFighter.id, sk.id))
+                                }
+                                className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:pointer-events-none ${
+                                  owned
+                                    ? 'bg-[#132535] border-[#38bdf8] text-[#7dd3fc]'
+                                    : sk.tree === 'House'
+                                    ? 'bg-[#1b1526] hover:bg-[#2a1f3d] disabled:opacity-35 border-[#6b21a8] text-[#e9d5ff]'
+                                    : 'bg-[#0f141a] hover:bg-[#1c2633] disabled:opacity-35 border-[#252f3b] text-[#cbd5e1]'
+                                }`}
+                              >
+                                {owned ? `✓ ${sk.name}` : `+ ${sk.name}`}
+                              </button>
+                            </LongPressRule>
+                          );
+                        })}
                     </div>
                   </div>
                 </div>
@@ -1755,20 +2391,29 @@ export function CampaignHub({
                       Always stocked · No Rare Trade Roll required · Usable by all permitted roles.
                     </span>
                     {marketSubtab === 'weapons' && (
-                      <div className="flex items-center gap-1 overflow-x-auto">
-                        {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
-                          <button
-                            key={cat}
-                            onClick={() => setWeaponFilter(cat)}
-                            className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
-                              weaponFilter === cat
-                                ? 'bg-[#222c38] border-[#e89b2d] text-white'
-                                : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:text-white'
-                            }`}
-                          >
-                            {cat}
-                          </button>
-                        ))}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={weaponSearch}
+                          onChange={(e) => setWeaponSearch(e.target.value)}
+                          placeholder="Search weapons..."
+                          className="h-7 w-32 sm:w-40 px-2 rounded-md bg-[#0e1114] border border-[#2a3440] text-[11px] text-white placeholder:text-[#64748b] focus:outline-none focus:border-[#e89b2d]"
+                        />
+                        <div className="flex items-center gap-1 overflow-x-auto">
+                          {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
+                            <button
+                              key={cat}
+                              onClick={() => setWeaponFilter(cat)}
+                              className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
+                                weaponFilter === cat
+                                  ? 'bg-[#222c38] border-[#e89b2d] text-white'
+                                  : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:text-white'
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1793,20 +2438,29 @@ export function CampaignHub({
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {marketSubtab === 'weapons' && (
-                        <div className="hidden sm:flex items-center gap-1">
-                          {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
-                            <button
-                              key={cat}
-                              onClick={() => setWeaponFilter(cat)}
-                              className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
-                                weaponFilter === cat
-                                  ? 'bg-[#222c38] border-[#e89b2d] text-white'
-                                  : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:text-white'
-                              }`}
-                            >
-                              {cat}
-                            </button>
-                          ))}
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={weaponSearch}
+                            onChange={(e) => setWeaponSearch(e.target.value)}
+                            placeholder="Search..."
+                            className="h-7 w-28 sm:w-36 px-2 rounded-md bg-[#0e1114] border border-[#2a3440] text-[11px] text-white placeholder:text-[#64748b] focus:outline-none focus:border-[#e89b2d]"
+                          />
+                          <div className="hidden sm:flex items-center gap-1">
+                            {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
+                              <button
+                                key={cat}
+                                onClick={() => setWeaponFilter(cat)}
+                                className={`min-h-[28px] px-2 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
+                                  weaponFilter === cat
+                                    ? 'bg-[#222c38] border-[#e89b2d] text-white'
+                                    : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:text-white'
+                                }`}
+                              >
+                                {cat}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
                       <button
@@ -2468,115 +3122,492 @@ export function CampaignHub({
             )}
 
             {marketSubtab === 'camp' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {HANGERS_ON_LIST.map((h) => {
-                  const alreadyHired = h.kind === 'Hanger-On' && campHangersOn.includes(h.id);
-                  const rosterFull = h.kind === 'Hired Gun' && activePlayer.roster.length >= 10;
-                  const canAfford = activePlayer.credits >= h.cost;
-                  return (
-                    <LongPressRule
-                      key={h.id}
-                      as="div"
-                      reminder={getHangerOnReminder(h.id)}
-                      className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col justify-between gap-2.5"
-                    >
-                      <div>
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="font-display font-bold text-sm text-white">{h.name}</span>
-                          <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
-                            {h.cost} Cr
-                          </span>
-                        </div>
-                        <div className="text-[10px] font-semibold text-[#4ade80] mt-0.5">
-                          {h.kind}
-                        </div>
-                        <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{h.summary}</p>
-                      </div>
+              <div className="space-y-5">
+                {/* 1. Camp Hangers-On & Generic Hired Guns */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-[#94a3b8]">
+                    Camp Hangers-On & Hired Guns
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {HANGERS_ON_LIST.map((h) => {
+                      const alreadyHired = h.kind === 'Hanger-On' && campHangersOn.includes(h.id);
+                      const rosterFull = h.kind === 'Hired Gun' && activePlayer.roster.length >= 10;
+                      const canAfford = activePlayer.credits >= h.cost;
+                      return (
+                        <LongPressRule
+                          key={h.id}
+                          as="div"
+                          reminder={getHangerOnReminder(h.id)}
+                          className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col justify-between gap-2.5"
+                        >
+                          <div>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="font-display font-bold text-sm text-white">{h.name}</span>
+                              <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
+                                {h.cost} Cr
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-semibold text-[#4ade80] mt-0.5">
+                              {h.kind}
+                            </div>
+                            <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{h.summary}</p>
+                          </div>
+                          <button
+                            disabled={alreadyHired || rosterFull || !canAfford}
+                            onClick={() => onUpdateCampaign(hireHangerOnOrMerc(campaign, h.id))}
+                            className="w-full min-h-[38px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-xs font-semibold transition-colors"
+                          >
+                            {alreadyHired
+                              ? 'In Gang Camp'
+                              : rosterFull
+                              ? 'Roster Full (10/10)'
+                              : canAfford
+                              ? `Hire ${h.name}`
+                              : 'Need Credits'}
+                          </button>
+                        </LongPressRule>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Political Alliances (Merchant Guilds, Criminal Orgs & Noble Houses) */}
+                <div className="space-y-2.5 pt-3 border-t border-[#232c36]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-semibold text-white">
+                        Political Alliances — {ALLIANCE_CATEGORY_META[allianceCategoryTab].label}
+                      </h3>
+                      <p className="text-[11px] text-[#8c9baa]">
+                        {ALLIANCE_CATEGORY_META[allianceCategoryTab].subtitle} Tested via 2D6 after every skirmish.
+                      </p>
+                    </div>
+                    {activePlayer.guildAlliance && (
                       <button
-                        disabled={alreadyHired || rosterFull || !canAfford}
-                        onClick={() => onUpdateCampaign(hireHangerOnOrMerc(campaign, h.id))}
-                        className="w-full min-h-[38px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-xs font-semibold transition-colors"
+                        onClick={() => onUpdateCampaign(dissolveGuildAlliance(campaign))}
+                        className="h-8 px-2.5 rounded-lg bg-[#241618] hover:bg-[#3a1f22] border border-[#7f1d1d] text-[11px] font-semibold text-[#fca5a5]"
                       >
-                        {alreadyHired
-                          ? 'In Gang Camp'
-                          : rosterFull
-                          ? 'Roster Full (10/10)'
-                          : canAfford
-                          ? `Hire ${h.name}`
-                          : 'Need Credits'}
+                        Dissolve {GUILD_ALLIANCES[activePlayer.guildAlliance.guildId].shortName} Pact
                       </button>
-                    </LongPressRule>
-                  );
-                })}
+                    )}
+                  </div>
+
+                  <div className="inline-flex rounded-lg bg-[#0e1114] border border-[#252f3b] p-0.5 gap-0.5">
+                    {(['merchant_guild', 'criminal_org', 'noble_house'] as AllianceCategory[]).map(
+                      (cat) => {
+                        const active = allianceCategoryTab === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setAllianceCategoryTab(cat)}
+                            className={`h-8 px-3 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-[#e89b2d] text-[#0e1114]'
+                                : 'text-[#94a3b8] hover:text-white'
+                            }`}
+                          >
+                            {ALLIANCE_CATEGORY_META[cat].shortLabel}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {getAlliancesByCategory(allianceCategoryTab).map((g) => {
+                      const isAllied =
+                        activePlayer.guildAlliance?.guildId === g.id &&
+                        !activePlayer.guildAlliance.brokePact;
+                      const alignWarn =
+                        g.preferredAlignment !== 'any' && g.preferredAlignment !== activeAlignment;
+                      return (
+                        <div
+                          key={g.id}
+                          className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                            isAllied
+                              ? 'bg-[#15212c] border-[#38bdf8]'
+                              : 'bg-[#131820] border-[#252f3b]'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="font-display font-bold text-sm text-white">
+                                {g.shortName}
+                              </span>
+                              <span
+                                className="text-[10px] font-mono-tabular font-semibold uppercase"
+                                style={{ color: g.accentColor }}
+                              >
+                                {isAllied
+                                  ? `${activePlayer.guildAlliance?.standing} · ${activePlayer.guildAlliance?.cyclesHeld}c`
+                                  : g.preferredAlignment === 'any'
+                                  ? 'Any Align'
+                                  : g.preferredAlignment === 'outlaw'
+                                  ? 'Outlaw Pref'
+                                  : 'Law Pref'}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#8c9baa]">{g.name}</div>
+                            <p className="text-[11px] text-[#cbd5e1] leading-snug">
+                              <span className="font-semibold text-white">Campaign: </span>
+                              {g.campaignPerkDesc}
+                            </p>
+                            <p className="text-[11px] text-[#94a3b8] leading-snug">
+                              <span className="font-semibold text-[#e89b2d]">Battle: </span>
+                              {g.battleBoonDesc}
+                            </p>
+                            {alignWarn && (
+                              <div className="text-[10px] text-[#fca5a5]">
+                                Alignment clash (-2 on Testing the Alliance roll)
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            disabled={isAllied}
+                            onClick={() => onUpdateCampaign(forgeGuildAlliance(campaign, g.id))}
+                            className="w-full min-h-[36px] rounded-lg bg-[#1d2733] hover:bg-[#38bdf8] hover:text-[#0b1320] disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                          >
+                            {isAllied ? 'Active Ally' : `Ally with ${g.shortName}`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Dramatis Personae Legendary Mercenaries */}
+                <div className="space-y-2 pt-3 border-t border-[#232c36]">
+                  <div>
+                    <h3 className="text-xs font-semibold text-white">
+                      Dramatis Personae — Iconic Underhive Legends
+                    </h3>
+                    <p className="text-[11px] text-[#8c9baa]">
+                      Contract a famous bounty hunter for your next skirmish with bespoke 3D sculpt & signature weapons.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {DRAMATIS_LIST.map((dp) => {
+                      const isHired = activePlayer.hiredDramatis === dp.id;
+                      const alignLocked = dp.alignment !== 'any' && dp.alignment !== activeAlignment;
+                      const canAfford = activePlayer.credits >= dp.contractCost;
+                      return (
+                        <div
+                          key={dp.id}
+                          className={`p-3 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                            isHired
+                              ? 'bg-[#1d1911] border-[#e89b2d]'
+                              : alignLocked
+                              ? 'bg-[#131820] border-[#3a2226] opacity-75'
+                              : 'bg-[#131820] border-[#252f3b]'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="font-display font-bold text-sm text-white">
+                                {dp.name}
+                              </span>
+                              <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
+                                {dp.contractCost} Cr
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-medium text-[#cbd5e1] flex items-center justify-between gap-2">
+                              <span className="truncate">{dp.epithet}</span>
+                              <span className="font-mono-tabular text-[#8c9baa] shrink-0">
+                                {dp.alignment === 'any'
+                                  ? 'Any'
+                                  : dp.alignment === 'outlaw'
+                                  ? 'Outlaw'
+                                  : 'Law-Abiding'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#94a3b8] leading-snug">{dp.summary}</p>
+                            <div className="text-[10px] font-mono-tabular text-[#cbd5e1]">
+                              WS{dp.stats.ws}+ BS{dp.stats.bs}+ W{dp.stats.w} A{dp.stats.a} Sv{dp.stats.sv}+ ·{' '}
+                              <span className="text-[#fbbf24]">{dp.specialRuleName}</span>
+                            </div>
+                          </div>
+                          <button
+                            disabled={isHired || alignLocked || !canAfford}
+                            onClick={() => onUpdateCampaign(hireDramatisPersonae(campaign, dp.id))}
+                            className="w-full min-h-[36px] rounded-lg bg-[#1d2733] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 text-white text-xs font-semibold transition-colors"
+                          >
+                            {isHired
+                              ? 'Contracted for Next Battle'
+                              : alignLocked
+                              ? `Requires ${dp.alignment === 'outlaw' ? 'Outlaw' : 'Law-Abiding'}`
+                              : canAfford
+                              ? `Contract ${dp.name.split(' ')[0]} (${dp.contractCost} Cr)`
+                              : 'Need Credits'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             )}
 
             {marketSubtab === 'recruit' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {(['Juve', 'Prospect', 'Ganger', 'Specialist', 'Champion', 'Brute'] as FighterRole[]).map(
-                  (role) => {
-                    const base = playerHouse.baseStats[role];
-                    const starterWep = getStarterWeaponForRole(activePlayer.houseId, role);
-                    const cost = Math.max(
-                      15,
-                      playerHouse.roleCosts[role] +
-                        (WEAPON_CATALOG[starterWep]?.cost ?? 15) -
-                        (role === 'Juve' ? juveDiscount : 0)
-                    );
-                    const bruteCount = activePlayer.roster.filter((f) => f.role === 'Brute').length;
-                    const maxBrutes = Math.max(1, Math.floor((activePlayer.reputation + 4) / 5));
-                    const bruteCapped = role === 'Brute' && bruteCount >= maxBrutes;
-                    const rosterFull = activePlayer.roster.length >= 10;
-                    const canRecruit = activePlayer.credits >= cost && !rosterFull && !bruteCapped;
-                    const roleInfo = ROLE_RESTRICTIONS[role];
+              <div className="space-y-3">
+                {activePlayer.houseId === 'venators' && (
+                  <div className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] space-y-2">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-display text-xs font-bold text-white">
+                        Recruit Abhuman Lineage
+                      </span>
+                      <span className="text-[11px] text-[#e89b2d]">
+                        {ABHUMAN_LINEAGES[recruitLineage].traitName} ·{' '}
+                        <span className="text-[#94a3b8]">
+                          {ABHUMAN_LINEAGES[recruitLineage].statSummary}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ABHUMAN_LINEAGE_LIST.map((lin) => {
+                        const active = recruitLineage === lin.id;
+                        return (
+                          <button
+                            key={lin.id}
+                            type="button"
+                            onClick={() => setRecruitLineage(lin.id)}
+                            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                              active
+                                ? 'bg-[#e89b2d] text-[#0e1114]'
+                                : 'bg-[#0e1114] border border-[#252f3b] text-[#cbd5e1] hover:border-[#475569]'
+                            }`}
+                          >
+                            <span>{lin.shortLabel}</span>
+                            <span
+                              className={`font-mono-tabular text-[10px] ${
+                                active ? 'text-[#0e1114]/80' : 'text-[#8c9baa]'
+                              }`}
+                            >
+                              {lin.costDelta === 0
+                                ? 'Base'
+                                : lin.costDelta > 0
+                                ? `+${lin.costDelta}Cr`
+                                : `${lin.costDelta}Cr`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-[#94a3b8] leading-snug">
+                      {ABHUMAN_LINEAGES[recruitLineage].traitSummary}
+                    </p>
+                  </div>
+                )}
 
-                    return (
-                      <div
-                        key={role}
-                        className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col justify-between gap-2.5"
-                      >
-                        <div>
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-display font-bold text-sm text-white">
-                              {playerHouse.roleTitles[role]}
-                            </span>
-                            <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
-                              {cost} Cr
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-[#e89b2d] font-medium">
-                            {role} · {roleInfo.category}
-                            {role === 'Brute' ? ` (${bruteCount}/${maxBrutes} @ Rep ${activePlayer.reputation})` : ''}
-                          </div>
-                          <div className="text-[11px] text-[#8c9baa] mt-0.5">
-                            Starts with {WEAPON_CATALOG[starterWep]?.name}
-                          </div>
-                          <div className="font-mono-tabular text-[11px] text-[#cbd5e1] mt-1">
-                            M{base.m * 2}" · WS{base.ws}+ · BS{base.bs}+ · S{base.s} · T{base.t} · W{base.w}
-                          </div>
-                          <p className="text-[10px] text-[#7c8c9e] mt-1 leading-snug">
-                            {roleInfo.summary}
-                          </p>
-                        </div>
-                        <button
-                          disabled={!canRecruit}
-                          onClick={() => onUpdateCampaign(recruitNewFighter(campaign, role))}
-                          className="w-full min-h-[38px] rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-35 text-[#0e1114] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {(['Juve', 'Prospect', 'Ganger', 'Specialist', 'Champion', 'Brute'] as FighterRole[]).map(
+                    (role) => {
+                      const isBrute = role === 'Brute';
+                      const bruteDef = isBrute ? BRUTE_VARIANTS[effectiveBruteVariant] : null;
+                      const effectiveLin: AbhumanLineageId | undefined =
+                        activePlayer.houseId === 'venators' && !isBrute
+                          ? recruitLineage
+                          : undefined;
+                      const base = bruteDef
+                        ? bruteDef.stats
+                        : effectiveLin
+                        ? applyAbhumanLineageStats(playerHouse.baseStats[role], effectiveLin, role)
+                        : playerHouse.baseStats[role];
+                      const lineageDelta = effectiveLin
+                        ? getAbhumanLineageCostDelta(effectiveLin, role)
+                        : 0;
+                      const starterWep = getStarterWeaponForRole(activePlayer.houseId, role);
+                      const roleDiscount =
+                        role === 'Juve' || (activePlayer.houseId === 'outcasts' && role === 'Ganger')
+                          ? juveDiscount
+                          : 0;
+                      const cost = bruteDef
+                        ? bruteDef.cost
+                        : Math.max(
+                            15,
+                            playerHouse.roleCosts[role] +
+                              lineageDelta +
+                              (WEAPON_CATALOG[starterWep]?.cost ?? 15) -
+                              roleDiscount
+                          );
+                      const bruteCount = activePlayer.roster.filter((f) => f.role === 'Brute').length;
+                      const maxBrutes = Math.max(1, Math.floor((activePlayer.reputation + 4) / 5));
+                      const bruteCapped = isBrute && bruteCount >= maxBrutes;
+                      const rosterFull = activePlayer.roster.length >= 10;
+                      const canRecruit = activePlayer.credits >= cost && !rosterFull && !bruteCapped;
+                      const roleInfo = ROLE_RESTRICTIONS[role];
+                      const linPrefix =
+                        effectiveLin && effectiveLin !== 'human'
+                          ? `${ABHUMAN_LINEAGES[effectiveLin].shortLabel} `
+                          : '';
+
+                      return (
+                        <div
+                          key={role}
+                          className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col justify-between gap-2.5"
                         >
-                          <UserPlus className="w-3.5 h-3.5" />
-                          <span>
-                            {rosterFull
-                              ? 'Roster Full (10/10)'
-                              : bruteCapped
-                              ? `Brute Cap (${bruteCount}/${maxBrutes})`
-                              : activePlayer.credits < cost
-                              ? 'Insufficient Credits'
-                              : `Recruit ${role}`}
-                          </span>
-                        </button>
-                      </div>
-                    );
-                  }
+                          <div>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="font-display font-bold text-sm text-white">
+                                {bruteDef ? bruteDef.name : `${linPrefix}${playerHouse.roleTitles[role]}`}
+                              </span>
+                              <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
+                                {cost} Cr
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#e89b2d] font-medium">
+                              {role} · {roleInfo.category}
+                              {isBrute ? ` (${bruteCount}/${maxBrutes} @ Rep ${activePlayer.reputation})` : ''}
+                            </div>
+
+                            {isBrute && (
+                              <div className="flex flex-wrap gap-1 mt-1.5">
+                                {availableBrutes.map((bv) => {
+                                  const selected = bv.id === effectiveBruteVariant;
+                                  return (
+                                    <button
+                                      key={bv.id}
+                                      type="button"
+                                      onClick={() => setRecruitBruteVariant(bv.id)}
+                                      className={`px-2 py-1 rounded text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                                        selected
+                                          ? 'bg-[#e89b2d] text-[#0e1114]'
+                                          : 'bg-[#0e1114] border border-[#252f3b] text-[#cbd5e1] hover:border-[#475569]'
+                                      }`}
+                                    >
+                                      {bv.shortName}
+                                      {bv.houseExclusive ? ' ★' : ''}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            <div className="text-[11px] text-[#8c9baa] mt-1">
+                              Starts with{' '}
+                              {bruteDef
+                                ? bruteDef.defaultWeapons
+                                    .map((w) => WEAPON_CATALOG[w]?.name || w)
+                                    .join(' + ')
+                                : WEAPON_CATALOG[starterWep]?.name}
+                            </div>
+                            <div className="font-mono-tabular text-[11px] text-[#cbd5e1] mt-1">
+                              M{base.m * 2}" · WS{base.ws}+ · BS{base.bs}+ · S{base.s} · T{base.t} · W{base.w}
+                            </div>
+                            <p className="text-[10px] text-[#7c8c9e] mt-1 leading-snug">
+                              {bruteDef ? `${bruteDef.passiveName}: ${bruteDef.passiveDesc}` : roleInfo.summary}
+                            </p>
+                          </div>
+                          <button
+                            disabled={!canRecruit}
+                            onClick={() =>
+                              onUpdateCampaign(
+                                recruitNewFighter(
+                                  campaign,
+                                  role,
+                                  undefined,
+                                  effectiveLin,
+                                  isBrute ? effectiveBruteVariant : undefined
+                                )
+                              )
+                            }
+                            className="w-full min-h-[38px] rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-35 text-[#0e1114] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>
+                              {rosterFull
+                                ? 'Roster Full (10/10)'
+                                : bruteCapped
+                                ? `Brute Cap (${bruteCount}/${maxBrutes})`
+                                : activePlayer.credits < cost
+                                ? 'Insufficient Credits'
+                                : bruteDef
+                                ? `Recruit ${bruteDef.shortName}`
+                                : `Recruit ${linPrefix}${role}`}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    }
+                  )}
+                </div>
+
+                {/* Published House Fighter Variants (Death Maiden, Stimmer, Archeotek, Neotek, Nacht-Ghul, Subjugator, etc.) */}
+                {availableFighterVariants.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-[#232c36]">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-display text-xs font-bold text-[#e89b2d]">
+                        {playerHouse.shortName} Specialist Fighter Variants ({availableFighterVariants.length})
+                      </span>
+                      <span className="text-[10px] text-[#8c9baa]">
+                        Iconic House Book archetypes with bespoke stats, skills & gear
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {availableFighterVariants.map((variant) => {
+                        const rosterFull = activePlayer.roster.length >= 10;
+                        const canRecruit = activePlayer.credits >= variant.cost && !rosterFull;
+                        return (
+                          <div
+                            key={variant.id}
+                            className="p-3 rounded-xl bg-[#161923] border border-[#3a2f52] flex flex-col justify-between gap-2.5"
+                          >
+                            <div>
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="font-display font-bold text-sm text-white">
+                                  {variant.name}
+                                </span>
+                                <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
+                                  {variant.cost} Cr
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-[#c084fc] font-medium">
+                                {variant.role} Variant
+                              </div>
+                              <div className="text-[11px] text-[#cbd5e1] mt-1">
+                                {variant.defaultWeapons
+                                  .map((w) => WEAPON_CATALOG[w]?.name || w)
+                                  .join(' + ')}
+                                {' · '}
+                                {ARMOR_CATALOG[variant.defaultArmor]?.name || variant.defaultArmor}
+                              </div>
+                              <div className="font-mono-tabular text-[11px] text-[#94a3b8] mt-1">
+                                M{variant.stats.m * 2}" · WS{variant.stats.ws}+ · BS{variant.stats.bs}+ · S{variant.stats.s} · T{variant.stats.t} · W{variant.stats.w}
+                              </div>
+                              <p className="text-[10px] text-[#94a3b8] mt-1 leading-snug">
+                                {variant.summary}
+                              </p>
+                            </div>
+                            <button
+                              disabled={!canRecruit}
+                              onClick={() =>
+                                onUpdateCampaign(
+                                  recruitNewFighter(
+                                    campaign,
+                                    variant.role,
+                                    undefined,
+                                    undefined,
+                                    undefined,
+                                    variant.id
+                                  )
+                                )
+                              }
+                              className="w-full min-h-[38px] rounded-lg bg-[#9333ea] hover:bg-[#a855f7] disabled:opacity-35 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>
+                                {rosterFull
+                                  ? 'Roster Full (10/10)'
+                                  : activePlayer.credits < variant.cost
+                                  ? 'Insufficient Credits'
+                                  : `Recruit ${variant.shortName}`}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -2590,7 +3621,7 @@ export function CampaignHub({
             <div className="rounded-2xl bg-[#131820] border border-[#252f3b] overflow-hidden">
               <div className="px-4 py-2.5 border-b border-[#232c36] flex items-center justify-between">
                 <h2 className="font-display text-sm font-bold text-white">
-                  Dominion Campaign Standings {hotSeat ? '(Hot-Seat)' : ''}
+                  {modeDef.name} Standings {hotSeat ? '(Hot-Seat)' : ''}
                 </h2>
                 <button
                   onClick={onStartNewCampaign}

@@ -22,18 +22,43 @@ import {
 import { ARMOR_CATALOG, WEAPON_CATALOG } from '../data/weapons';
 import { computeBattleAwards, getFighterStats } from './battleAwards';
 import {
+  ABHUMAN_LINEAGES,
+  ALLIANCE_CATEGORY_META,
+  BRUTE_VARIANTS,
+  CAMPAIGN_MODES,
+  CHAOS_PATRONS,
+  DRAMATIS_PERSONAE,
+  FIGHTER_VARIANTS,
+  getAbhumanLineageCostDelta,
+  getDefaultBruteForHouse,
+  GUILD_ALLIANCES,
+  HouseFavourResult,
+  OUTCAST_ARCHETYPES,
+  rollHouseFavoursTable,
+  SUB_PLOTS,
+  VENATOR_LEGACIES,
+} from '../data/expansionContent';
+import {
+  AbhumanLineageId,
   BattleAward,
   BionicId,
+  BruteVariantId,
+  CampaignMode,
   CampaignPlayerGang,
   CampaignState,
   CapturedFighterRecord,
+  ChaosPatronId,
+  DramatisPersonaeId,
   ExoticBeastId,
   Fighter,
   FighterRole,
+  FighterVariantId,
+  GuildAllianceId,
   HangerOnId,
   HouseId,
   LastingInjury,
   LegendaryNameId,
+  OutcastArchetypeId,
   PlayMode,
   PostBattleGangSummary,
   PostBattleReport,
@@ -84,6 +109,14 @@ export function getCampaignPlayers(campaign: CampaignState): CampaignPlayerGang[
       meatStash: campaign.meatStash ?? 0,
       bloodFeastReady: campaign.bloodFeastReady ?? false,
       squatAncestry: campaign.squatAncestry ?? (campaign.houseId === 'squats' ? 'vartijan' : undefined),
+      guildAlliance: campaign.guildAlliance ?? null,
+      hiredDramatis: campaign.hiredDramatis ?? null,
+      chaosPatron: campaign.chaosPatron ?? (campaign.houseId === 'chaos_helot' ? 'khorne' : null),
+      darkRitualActive: campaign.darkRitualActive ?? false,
+      venatorLegacy: campaign.venatorLegacy ?? (campaign.houseId === 'venators' ? 'orlock' : null),
+      outcastArchetype: campaign.outcastArchetype ?? (campaign.houseId === 'outcasts' ? 'survivor' : null),
+      houseFavoursUsedCycle: campaign.houseFavoursUsedCycle ?? 0,
+      dataCrystals: campaign.dataCrystals ?? 0,
     },
   ];
 }
@@ -117,10 +150,22 @@ function syncActivePlayerToRoot(campaign: CampaignState): CampaignState {
     capturedFighters: active.capturedFighters || [],
     rareTradeRoll: active.rareTradeRoll ?? campaign.rareTradeRoll ?? 9,
     hangersOn: active.hangersOn || campaign.hangersOn || [],
-    alignment: active.alignment || 'law_abiding',
+    campaignMode: campaign.campaignMode || 'dominion',
+    underhellsThreat: campaign.underhellsThreat ?? (campaign.campaignMode === 'underhells' ? 1 : 0),
+    alignment:
+      active.alignment ||
+      (active.houseId === 'chaos_helot' || active.houseId === 'outcasts' ? 'outlaw' : 'law_abiding'),
     meatStash: active.meatStash ?? 0,
     bloodFeastReady: active.bloodFeastReady ?? false,
     squatAncestry: active.squatAncestry ?? (active.houseId === 'squats' ? 'vartijan' : undefined),
+    guildAlliance: active.guildAlliance ?? null,
+    hiredDramatis: active.hiredDramatis ?? null,
+    chaosPatron: active.chaosPatron ?? (active.houseId === 'chaos_helot' ? 'khorne' : null),
+    darkRitualActive: active.darkRitualActive ?? false,
+    venatorLegacy: active.venatorLegacy ?? (active.houseId === 'venators' ? 'orlock' : null),
+    outcastArchetype: active.outcastArchetype ?? (active.houseId === 'outcasts' ? 'survivor' : null),
+    houseFavoursUsedCycle: active.houseFavoursUsedCycle ?? 0,
+    dataCrystals: active.dataCrystals ?? 0,
   };
 }
 
@@ -132,7 +177,21 @@ export function getGangOwnedTerritoryIds(campaign: CampaignState, gangId: string
 
 export function getTradingPostDiscount(campaign: CampaignState, gangId: string): number {
   const owned = getGangOwnedTerritoryIds(campaign, gangId);
-  return owned.includes('guilder_toll') ? 0.15 : 0;
+  const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
+  let disc = owned.includes('guilder_toll') ? 0.15 : 0;
+  if (gang?.guildAlliance && !gang.guildAlliance.brokePact && gang.guildAlliance.guildId === 'coin_guild') {
+    disc = Math.min(0.3, disc + 0.15);
+  }
+  if (gang?.roster.some((f) => !f.inRecovery && f.skills.includes('savvy_trader'))) {
+    disc = Math.min(0.35, disc + 0.15);
+  }
+  if (gang?.hangersOn?.includes('bullet_merchant')) {
+    disc = Math.min(0.35, disc + 0.1);
+  }
+  if (gang?.hangersOn?.includes('heretek')) {
+    disc = Math.min(0.35, disc + 0.05);
+  }
+  return disc;
 }
 
 export function getEffectiveItemCost(
@@ -144,7 +203,21 @@ export function getEffectiveItemCost(
   const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
   let disc = getTradingPostDiscount(campaign, gangId);
   if (isRareOrBlackMarket && gang?.alignment === 'outlaw') {
-    disc = Math.min(0.25, disc + 0.15);
+    disc = Math.min(0.35, disc + 0.15);
+  }
+  if (isRareOrBlackMarket && gang?.hangersOn?.includes('scabber')) {
+    disc = Math.min(0.4, disc + 0.15);
+  }
+  if (
+    isRareOrBlackMarket &&
+    gang?.guildAlliance &&
+    !gang.guildAlliance.brokePact &&
+    gang.guildAlliance.guildId === 'cold_traders'
+  ) {
+    disc = Math.min(0.4, disc + 0.2);
+  }
+  if (isRareOrBlackMarket && campaign.campaignMode === 'law_and_misrule') {
+    disc = Math.min(0.4, disc + 0.1);
   }
   return Math.max(5, Math.round(baseCost * (1 - disc)));
 }
@@ -153,20 +226,56 @@ export function getRogueDocCost(campaign: CampaignState, gangId: string): number
   const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
   const owned = getGangOwnedTerritoryIds(campaign, gangId);
   if (owned.includes('rogue_doc') || gang?.hangersOn?.includes('rogue_doc')) return 0;
-  if (owned.includes('chem_pit')) return 15;
-  return 30;
+  if (
+    gang?.guildAlliance &&
+    !gang.guildAlliance.brokePact &&
+    (gang.guildAlliance.guildId === 'water_guild' || gang.guildAlliance.guildId === 'house_koiron')
+  ) {
+    return 0;
+  }
+  const hasFieldMed = gang?.roster.some(
+    (f) => !f.inRecovery && (f.skills.includes('medicae') || f.wargear?.includes('medicae_kit'))
+  );
+  if (owned.includes('chem_pit')) return hasFieldMed ? 0 : 15;
+  return hasFieldMed ? 15 : 30;
 }
 
 export function getJuveDiscount(campaign: CampaignState, gangId: string): number {
   const owned = getGangOwnedTerritoryIds(campaign, gangId);
-  return owned.includes('settlement_alpha') ? 10 : 0;
+  const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
+  let disc = owned.includes('settlement_alpha') ? 10 : 0;
+  if (gang?.hangersOn?.includes('agitator')) disc += 10;
+  return disc;
 }
 
-export function computeRareTradeRoll(gang: CampaignPlayerGang): number {
+export function computeRareTradeRoll(gang: CampaignPlayerGang, campaignMode: CampaignMode = 'dominion'): number {
   const officers = gang.roster.filter((f) => f.role === 'Leader' || f.role === 'Champion').length;
   const roll = Math.floor(Math.random() * 6) + 1 + Math.floor(Math.random() * 6) + 1;
   const outlawBonus = gang.alignment === 'outlaw' ? 2 : 0;
-  return roll + gang.reputation + officers + outlawBonus;
+  const coinGuildBonus =
+    gang.guildAlliance && !gang.guildAlliance.brokePact && gang.guildAlliance.guildId === 'coin_guild' ? 2 : 0;
+  const coldTradersBonus =
+    gang.guildAlliance && !gang.guildAlliance.brokePact && gang.guildAlliance.guildId === 'cold_traders' ? 3 : 0;
+  const agitatorBonus = gang.hangersOn?.includes('agitator') ? 1 : 0;
+  const scabberBonus = gang.hangersOn?.includes('scabber') ? 2 : 0;
+  const whisperBonus = gang.hangersOn?.includes('whisper_merchant') ? 1 : 0;
+  const watcherBonus = gang.hangersOn?.includes('hive_watcher') ? 1 : 0;
+  const connectedBonus = gang.roster.filter((f) => !f.inRecovery && f.skills.includes('connected')).length * 2;
+  const lawMisruleBonus = campaignMode === 'law_and_misrule' ? 1 : 0;
+  return (
+    roll +
+    gang.reputation +
+    officers +
+    outlawBonus +
+    coinGuildBonus +
+    coldTradersBonus +
+    agitatorBonus +
+    scabberBonus +
+    whisperBonus +
+    watcherBonus +
+    connectedBonus +
+    lawMisruleBonus
+  );
 }
 
 function updatePlayerGang(
@@ -197,11 +306,13 @@ export function createNewCampaign(
   gangName?: string,
   options?: {
     mode?: PlayMode;
+    campaignMode?: CampaignMode;
     customRoster?: Fighter[];
     hotseatPlayers?: CampaignPlayerSetup[];
   }
 ): CampaignState {
   const mode: PlayMode = options?.mode === 'hotseat' && (options.hotseatPlayers?.length || 0) >= 2 ? 'hotseat' : 'solo';
+  const campaignMode: CampaignMode = options?.campaignMode || 'dominion';
 
   const humanSetups: CampaignPlayerSetup[] =
     mode === 'hotseat' && options?.hotseatPlayers && options.hotseatPlayers.length >= 2
@@ -213,6 +324,10 @@ export function createNewCampaign(
       setup.customRoster && setup.customRoster.length > 0
         ? cloneRosterForBattle(setup.customRoster)
         : createStarterRoster(setup.houseId);
+    const leaderArch =
+      setup.houseId === 'outcasts'
+        ? roster.find((f) => f.role === 'Leader')?.outcastArchetype || 'survivor'
+        : null;
     return {
       id: idx === 0 ? 'player' : `player_${idx + 1}`,
       name: setup.gangName?.trim() || getDefaultGangName(setup.houseId),
@@ -223,12 +338,20 @@ export function createNewCampaign(
       battlesWon: 0,
       roster,
       stashWeapons: [],
-      rareTradeRoll: 9,
+      rareTradeRoll: campaignMode === 'law_and_misrule' ? 10 : 9,
       hangersOn: [],
-      alignment: 'law_abiding',
+      alignment: setup.houseId === 'chaos_helot' || setup.houseId === 'outcasts' ? 'outlaw' : 'law_abiding',
       meatStash: 0,
       bloodFeastReady: false,
       squatAncestry: setup.houseId === 'squats' ? 'vartijan' : undefined,
+      guildAlliance: null,
+      hiredDramatis: null,
+      chaosPatron: setup.houseId === 'chaos_helot' ? 'khorne' : null,
+      darkRitualActive: false,
+      venatorLegacy: setup.houseId === 'venators' ? 'orlock' : null,
+      outcastArchetype: leaderArch,
+      houseFavoursUsedCycle: 0,
+      dataCrystals: 0,
     };
   });
 
@@ -253,8 +376,11 @@ export function createNewCampaign(
   });
 
   // Distribute starting home territories cleanly across human players & AI rivals
-  const territories = createInitialTerritories();
-  const homeSlots = ['settlement_alpha', 'chem_pit', 'mine_workings', 'slag_furnace'];
+  const territories = createInitialTerritories(campaignMode);
+  const homeSlots =
+    campaignMode === 'dominion'
+      ? ['settlement_alpha', 'chem_pit', 'mine_workings', 'slag_furnace']
+      : territories.slice(0, 4).map((t) => t.id);
   territories.forEach((t) => {
     t.ownerId = null;
   });
@@ -272,14 +398,17 @@ export function createNewCampaign(
   });
 
   const lead = players[0];
+  const modeDef = CAMPAIGN_MODES[campaignMode];
+  const leadHomeName = territories.find((t) => t.ownerId === lead.id)?.name || 'Sector Alpha';
   const initialSummary =
     mode === 'hotseat'
-      ? `Hot-Seat Dominion begun with ${players.map((p) => p.name).join(', ')}.`
-      : `${lead.name} staked their home claim at Rusthook Settlement.`;
+      ? `Hot-Seat ${modeDef.name} begun with ${players.map((p) => p.name).join(', ')}.`
+      : `${lead.name} entered ${modeDef.name} and staked their home claim at ${leadHomeName}.`;
 
   const base: CampaignState = {
     id: `camp_${Date.now()}`,
     mode,
+    campaignMode,
     players,
     activePlayerIndex: 0,
     gangName: lead.name,
@@ -294,6 +423,7 @@ export function createNewCampaign(
     stashWeapons: [],
     territories,
     rivals,
+    underhellsThreat: campaignMode === 'underhells' ? 1 : 0,
     history: [
       {
         cycle: 1,
@@ -345,11 +475,20 @@ function resolveSingleHumanGangPostBattle(params: {
   opponentId: string;
   opponentName: string;
   opponentHouseId: HouseId;
+  campaignMode: CampaignMode;
 }): { updatedGang: CampaignPlayerGang; summary: PostBattleGangSummary } {
-  const { gang, team, won, territoryClaimedByThisGang, territories, skirmish, awards, opponentId, opponentName, opponentHouseId } = params;
+  const { gang, team, won, territoryClaimedByThisGang, territories, skirmish, awards, opponentId, opponentName, opponentHouseId, campaignMode } = params;
   const ownedIds = territories.filter((t) => t.ownerId === gang.id).map((t) => t.id);
   const hasFreeDoc = ownedIds.includes('rogue_doc') || Boolean(gang.hangersOn?.includes('rogue_doc'));
   const hasSlopper = Boolean(gang.hangersOn?.includes('slopper'));
+  const hasDomeRunner = Boolean(gang.hangersOn?.includes('dome_runner'));
+  const hasPropagandist = Boolean(gang.hangersOn?.includes('propagandist'));
+  const hasWhisperMerchant = Boolean(gang.hangersOn?.includes('whisper_merchant'));
+  const hasCadaverMerchant = Boolean(gang.hangersOn?.includes('cadaver_merchant'));
+  const hasBulletMerchant = Boolean(gang.hangersOn?.includes('bullet_merchant'));
+  const hasHiveWatcher = Boolean(gang.hangersOn?.includes('hive_watcher'));
+  const hasChymist = Boolean(gang.hangersOn?.includes('chymist'));
+  const hasHeretek = Boolean(gang.hangersOn?.includes('heretek'));
 
   const territoryIncome = territories
     .filter((t) => t.ownerId === gang.id)
@@ -359,6 +498,17 @@ function resolveSingleHumanGangPostBattle(params: {
   const enemyOoaCount = skirmish.fighters.filter(
     (sf) => sf.team !== team && sf.condition === 'out_of_action'
   ).length;
+  const totalOoaCount = skirmish.fighters.filter((sf) => sf.condition === 'out_of_action').length;
+  const survivingFixers = skirmish.fighters.filter(
+    (sf) => sf.team === team && sf.condition !== 'out_of_action' && sf.skills.includes('fixer')
+  ).length;
+  const fixerCredits = survivingFixers * 25;
+  const cadaverCredits = hasCadaverMerchant ? totalOoaCount * 15 : 0;
+  const whisperCredits = hasWhisperMerchant ? 15 : 0;
+  const watcherCredits = hasHiveWatcher ? 15 : 0;
+  const heretekCredits = hasHeretek ? 20 : 0;
+  const chymistCredits = hasChymist ? 15 : 0;
+  const bulletCredits = hasBulletMerchant ? 15 : 0;
   // Faction & Alignment income bonuses
   const squatProspectorBonus =
     gang.houseId === 'squats' && gang.squatAncestry === 'prospectors' ? ownedIds.length * 25 : 0;
@@ -366,16 +516,162 @@ function resolveSingleHumanGangPostBattle(params: {
     gang.houseId === 'enforcers' && won && enemyOoaCount > 0 ? 25 : 0;
   const lawAbidingBounty =
     (gang.alignment || 'law_abiding') === 'law_abiding' && won ? 20 : 0;
+  const venatorBountyCount =
+    gang.houseId === 'venators' ? skirmish.bountyKills?.[team] ?? 0 : 0;
+  const venatorBountyBonus = venatorBountyCount * 35;
+  const outcastMastermindBonus =
+    gang.houseId === 'outcasts' && gang.outcastArchetype === 'mastermind' ? 20 : 0;
+
+  // Sub-Plot resolution
+  const activeSubPlot = team === 'player' ? skirmish.playerSubPlot : skirmish.enemySubPlot;
+  let subPlotCredits = 0;
+  let subPlotRep = 0;
+  let subPlotXpBonus = 0;
+  let subPlotSummary: string | undefined;
+  if (activeSubPlot && SUB_PLOTS[activeSubPlot.id]) {
+    const spDef = SUB_PLOTS[activeSubPlot.id];
+    if (activeSubPlot.completed) {
+      subPlotCredits = spDef.rewardCredits;
+      subPlotRep = spDef.rewardRep;
+      subPlotXpBonus = spDef.rewardXp;
+      subPlotSummary = `Sub-Plot Complete: ${spDef.name} (+${spDef.rewardCredits} Cr, +${spDef.rewardRep} Rep${spDef.rewardXp > 0 ? `, +${spDef.rewardXp} XP` : ''})`;
+    } else {
+      subPlotSummary = `Sub-Plot Failed: ${spDef.name} (${activeSubPlot.progress}/${activeSubPlot.target})`;
+    }
+  }
+
+  // Political Alliance campaign perks (Merchant Guilds, Criminal Orgs, Noble Houses) + Testing the Alliance roll
+  let nextGuildAlliance = gang.guildAlliance ? { ...gang.guildAlliance } : null;
+  let guildCreditsDelta = 0;
+  let allianceRepBonus = 0;
+  let allianceSurvivingXpBonus = 0;
+  let guildTestSummary: string | undefined;
+  let allianceFreeHeal = skirmish.fighters.some(
+    (sf) =>
+      sf.team === team &&
+      sf.condition !== 'out_of_action' &&
+      (sf.skills.includes('medicae') || sf.wargear?.includes('medicae_kit'))
+  );
+
+  if (nextGuildAlliance && !nextGuildAlliance.brokePact) {
+    const gDef = GUILD_ALLIANCES[nextGuildAlliance.guildId];
+    if (nextGuildAlliance.guildId === 'promethium_guild') guildCreditsDelta += 20;
+    if (nextGuildAlliance.guildId === 'corpse_guild') guildCreditsDelta += enemyOoaCount * 15;
+    if (nextGuildAlliance.guildId === 'slave_guild' && won && enemyOoaCount > 0) guildCreditsDelta += 40;
+    if (nextGuildAlliance.guildId === 'coin_guild' && (lootBonus > 0 || territoryClaimedByThisGang)) guildCreditsDelta += 20;
+    if (nextGuildAlliance.guildId === 'water_guild') allianceFreeHeal = true;
+    // Criminal Organizations
+    if (nextGuildAlliance.guildId === 'psi_syndica' && won) guildCreditsDelta += 15;
+    if (nextGuildAlliance.guildId === 'narco_lords') guildCreditsDelta += 30;
+    if (nextGuildAlliance.guildId === 'imperial_imposters') {
+      guildCreditsDelta += 20;
+      if (won) allianceRepBonus += 1;
+    }
+    // Noble Houses
+    if (nextGuildAlliance.guildId === 'house_greim') allianceSurvivingXpBonus += 1;
+    if (nextGuildAlliance.guildId === 'house_ulanti' && won) {
+      guildCreditsDelta += 35;
+      allianceRepBonus += 1;
+    }
+    if (nextGuildAlliance.guildId === 'house_koiron') {
+      guildCreditsDelta += 20;
+      allianceFreeHeal = true;
+    }
+    if (nextGuildAlliance.guildId === 'house_ran_lo') {
+      guildCreditsDelta += 25 + ownedIds.length * 15;
+    }
+
+    const d1 = Math.floor(Math.random() * 6) + 1;
+    const d2 = Math.floor(Math.random() * 6) + 1;
+    const alignmentClash =
+      gDef.preferredAlignment !== 'any' && gDef.preferredAlignment !== (gang.alignment || 'law_abiding');
+    const testTotal = d1 + d2 - (alignmentClash ? 2 : 0);
+
+    if (testTotal <= 4) {
+      const tithe = 30;
+      const estimatedFunds = gang.credits + territoryIncome + skirmishBounty + lootBonus + subPlotCredits + guildCreditsDelta;
+      if (estimatedFunds >= tithe) {
+        guildCreditsDelta -= tithe;
+        nextGuildAlliance.standing = 'strained';
+        guildTestSummary = `${gDef.shortName} Test (${testTotal}): Strained — paid ${tithe} Cr patronage tithe to keep alliance intact.`;
+      } else {
+        nextGuildAlliance.brokePact = true;
+        nextGuildAlliance.standing = 'strained';
+        guildTestSummary = `${gDef.shortName} Test (${testTotal}): Pact broken! Patron withdrew their delegation.`;
+      }
+    } else {
+      nextGuildAlliance.cyclesHeld += 1;
+      nextGuildAlliance.standing = testTotal >= 10 ? 'favored' : 'loyal';
+      const perkNote =
+        guildCreditsDelta > 0
+          ? ` (+${guildCreditsDelta} Cr perk)`
+          : allianceFreeHeal
+          ? ' (Free field-med recovery)'
+          : allianceSurvivingXpBonus > 0
+          ? ' (+1 XP military attaché)'
+          : '';
+      guildTestSummary = `${gDef.shortName} Test (${testTotal}): Alliance holds (${nextGuildAlliance.standing})${perkNote}.`;
+    }
+  }
+
+  const dataCrystalsFound = campaignMode === 'underhells' ? (won ? 2 : 1) : 0;
+
+  const factionNotes: string[] = [];
+  if (fixerCredits > 0) factionNotes.push(`Fixer Hustle: +${fixerCredits} Cr`);
+  if (cadaverCredits > 0) factionNotes.push(`Cadaver Merchant: +${cadaverCredits} Cr`);
+  if (heretekCredits > 0) factionNotes.push(`Heretek Salvage: +${heretekCredits} Cr`);
+  if (whisperCredits > 0) factionNotes.push(`Whisper Merchant: +${whisperCredits} Cr${won ? ', +1 Rep' : ''}`);
+  if (watcherCredits > 0) factionNotes.push(`Hive Watcher: +${watcherCredits} Cr, +1 Rep`);
+  if (venatorBountyBonus > 0) {
+    factionNotes.push(`Venator Bounty Claim: +${venatorBountyBonus} Cr for ${venatorBountyCount} officer takedown${venatorBountyCount > 1 ? 's' : ''}`);
+  }
+  if (outcastMastermindBonus > 0) {
+    factionNotes.push(`Mastermind Skim: +${outcastMastermindBonus} Cr`);
+  }
+  if (hasDomeRunner) {
+    factionNotes.push(`Dome Runner Salvage: +20 Cr`);
+  }
+  if (hasPropagandist) {
+    factionNotes.push(`Propagandist Broadcast: +1 Rep`);
+  }
+  if (dataCrystalsFound > 0) {
+    factionNotes.push(`Underhells Salvage: +${dataCrystalsFound} Archeotech Data-Crystal${dataCrystalsFound > 1 ? 's' : ''}`);
+  }
+  if (gang.hiredDramatis && DRAMATIS_PERSONAE[gang.hiredDramatis]) {
+    factionNotes.push(`${DRAMATIS_PERSONAE[gang.hiredDramatis].name}'s 1-battle mercenary contract concluded`);
+  }
+  if (gang.darkRitualActive && gang.chaosPatron) {
+    factionNotes.push(`${CHAOS_PATRONS[gang.chaosPatron].name}'s Dark Ritual blessing faded after battle`);
+  }
+  const factionNote = factionNotes.length > 0 ? factionNotes.join(' · ') : undefined;
 
   const salvageBonus =
     (ownedIds.includes('mine_workings') ? 20 : 0) +
     (ownedIds.includes('tunnels') ? 10 : 0) +
     (hasSlopper ? 15 : 0) +
+    (hasDomeRunner ? 20 : 0) +
+    fixerCredits +
+    cadaverCredits +
+    whisperCredits +
+    watcherCredits +
+    heretekCredits +
+    chymistCredits +
+    bulletCredits +
     squatProspectorBonus +
     enforcerRestraintBonus +
-    lawAbidingBounty;
-  const creditsEarned = territoryIncome + skirmishBounty + lootBonus + salvageBonus;
-  const repDelta = won ? (territoryClaimedByThisGang ? 3 : 2) : -1;
+    lawAbidingBounty +
+    venatorBountyBonus +
+    outcastMastermindBonus +
+    subPlotCredits +
+    guildCreditsDelta;
+  const creditsEarned = Math.max(0, territoryIncome + skirmishBounty + lootBonus + salvageBonus);
+  const repDelta =
+    (won ? (territoryClaimedByThisGang ? 3 : 2) : -1) +
+    subPlotRep +
+    allianceRepBonus +
+    (hasPropagandist ? 1 : 0) +
+    (hasWhisperMerchant && won ? 1 : 0) +
+    (hasHiveWatcher ? 1 : 0);
 
   const fighterReports: PostBattleGangSummary['fighterReports'] = [];
   let capturedRecord: CapturedFighterRecord | null = null;
@@ -452,7 +748,8 @@ function resolveSingleHumanGangPostBattle(params: {
       ].slice(0, 8),
     };
 
-    const xpGained = 1 + battleUnit.xpEarnedThisBattle + (won ? 1 : 0) + (earnedMvp ? 1 : 0);
+    const survivingBonus = battleUnit.condition !== 'out_of_action' ? allianceSurvivingXpBonus : 0;
+    const xpGained = 1 + battleUnit.xpEarnedThisBattle + (won ? 1 : 0) + (earnedMvp ? 1 : 0) + survivingBonus;
     let injuryRolled: LastingInjury | undefined;
     let nextStats = { ...fighter.stats };
     let nextInRecovery = false;
@@ -514,17 +811,27 @@ function resolveSingleHumanGangPostBattle(params: {
       }
     }
 
+    if (allianceFreeHeal && nextInRecovery) {
+      nextInRecovery = false;
+      allianceFreeHeal = false;
+      if (injuryRolled) {
+        injuryRolled = { ...injuryRolled, inRecovery: false, effect: `${injuryRolled.effect} (Alliance Field-Med Aid)` };
+      }
+    }
+
+    const subPlotLeaderBonus = subPlotXpBonus > 0 && fighter.role === 'Leader' ? subPlotXpBonus : 0;
+
     fighterReports.push({
       fighterId: fighter.id,
       name: fighter.name,
-      xpGained,
+      xpGained: xpGained + subPlotLeaderBonus,
       kills: battleUnit.killsThisBattle,
       injuryRolled,
     });
 
     updatedRoster.push({
       ...fighter,
-      xp: fighter.xp + xpGained,
+      xp: fighter.xp + xpGained + subPlotLeaderBonus,
       kills: fighter.kills + battleUnit.killsThisBattle,
       stats: nextStats,
       injuries: nextInjuries,
@@ -561,10 +868,14 @@ function resolveSingleHumanGangPostBattle(params: {
     capturedFighters: nextCapturedList,
     meatStash: (gang.meatStash || 0) + meatHarvested,
     bloodFeastReady: false, // Consumed after the skirmish
+    guildAlliance: nextGuildAlliance,
+    hiredDramatis: null, // 1-battle mercenary contract expires after the skirmish
+    darkRitualActive: false, // Dark Ritual blessing expires after the skirmish
+    dataCrystals: (gang.dataCrystals || 0) + dataCrystalsFound,
   };
   const updatedGang: CampaignPlayerGang = {
     ...nextGangDraft,
-    rareTradeRoll: computeRareTradeRoll(nextGangDraft),
+    rareTradeRoll: computeRareTradeRoll(nextGangDraft, campaignMode),
   };
 
   return {
@@ -577,6 +888,9 @@ function resolveSingleHumanGangPostBattle(params: {
       reputationDelta: repDelta,
       capturedFighterName,
       rescuedFighterName,
+      subPlotSummary,
+      guildTestSummary,
+      factionNote,
       fighterReports,
     },
   };
@@ -623,6 +937,8 @@ export function resolvePostBattle(
 
   const battleAwards = computeBattleAwards(skirmish);
 
+  const cMode: CampaignMode = campaign.campaignMode || 'dominion';
+
   // 3. Resolve Attacker Human Gang
   const attackerRes = resolveSingleHumanGangPostBattle({
     gang: attackerGang,
@@ -635,6 +951,7 @@ export function resolvePostBattle(
     opponentId: defenderId || 'rival_0',
     opponentName: skirmish.enemyGangName,
     opponentHouseId: skirmish.enemyHouseId,
+    campaignMode: cMode,
   });
 
   // 4. Resolve Defender Human Gang (if Hot-Seat PvP battle!)
@@ -653,6 +970,7 @@ export function resolvePostBattle(
       opponentId: attackerGang.id,
       opponentName: skirmish.playerGangName,
       opponentHouseId: skirmish.playerHouseId,
+      campaignMode: cMode,
     });
     defenderSummary = defenderRes.summary;
     updatedPlayers = updatedPlayers.map((p) =>
@@ -689,6 +1007,11 @@ export function resolvePostBattle(
     nextPhase = 'Takeover';
   }
 
+  const nextUnderhellsThreat =
+    cMode === 'underhells'
+      ? Math.min(6, (campaign.underhellsThreat ?? 1) + (nextCycle > campaign.cycle ? 1 : 0))
+      : campaign.underhellsThreat ?? 0;
+
   const nextActivePlayerIndex =
     campaign.mode === 'hotseat' && updatedPlayers.length > 1
       ? ((campaign.activePlayerIndex ?? 0) + 1) % updatedPlayers.length
@@ -710,6 +1033,7 @@ export function resolvePostBattle(
     battlesWon: campaign.battlesWon + (attackerWon ? 1 : 0),
     territories,
     rivals: updatedRivals,
+    underhellsThreat: nextUnderhellsThreat,
     history: [
       {
         cycle: campaign.cycle,
@@ -735,6 +1059,9 @@ export function resolvePostBattle(
       claimedByName,
       creditsEarned: attackerRes.summary.creditsEarned,
       reputationDelta: attackerRes.summary.reputationDelta,
+      subPlotSummary: attackerRes.summary.subPlotSummary,
+      guildTestSummary: attackerRes.summary.guildTestSummary,
+      factionNote: attackerRes.summary.factionNote,
       fighterReports: attackerRes.summary.fighterReports,
       attackerSummary: attackerRes.summary,
       defenderSummary,
@@ -819,7 +1146,15 @@ export function buyWeaponForFighter(
   if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
 
   const isBlackMarketDiscountable = source === 'black_market';
-  const price = getEffectiveItemCost(campaign, active.id, weapon.cost, isBlackMarketDiscountable);
+  let price = getEffectiveItemCost(campaign, active.id, weapon.cost, isBlackMarketDiscountable);
+  if (
+    active.guildAlliance &&
+    !active.guildAlliance.brokePact &&
+    active.guildAlliance.guildId === 'promethium_guild' &&
+    weapon.traits.includes('Blaze')
+  ) {
+    price = Math.max(5, Math.round(price * 0.75));
+  }
   if (active.credits < price) return campaign;
   if (targetFighter.weapons.includes(weaponId)) return campaign;
   if (!canRoleEquipWeapon(active.houseId, targetFighter.role, weapon).allowed) return campaign;
@@ -1042,42 +1377,99 @@ export function sellWeaponFromStash(campaign: CampaignState, stashIndex: number)
 export function recruitNewFighter(
   campaign: CampaignState,
   role: FighterRole,
-  customName?: string
+  customName?: string,
+  abhumanLineage?: AbhumanLineageId,
+  bruteVariantId?: BruteVariantId,
+  fighterVariantId?: FighterVariantId
 ): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
   const house = HOUSES[active.houseId];
   if (active.roster.length >= 10) return campaign;
-  if (role === 'Brute') {
+
+  const variantDef = fighterVariantId ? FIGHTER_VARIANTS[fighterVariantId] : null;
+  const effectiveRole: FighterRole = variantDef ? variantDef.role : role;
+
+  if (effectiveRole === 'Brute') {
     const currentBrutes = active.roster.filter((f) => f.role === 'Brute').length;
     const maxBrutes = Math.max(1, Math.floor((active.reputation + 4) / 5));
     if (currentBrutes >= maxBrutes) return campaign;
   }
 
-  const discount = role === 'Juve' ? getJuveDiscount(campaign, active.id) : 0;
-  const starterWeapon = getStarterWeaponForRole(active.houseId, role);
-  const weaponCost = WEAPON_CATALOG[starterWeapon]?.cost ?? 15;
-  const totalCost = Math.max(15, house.roleCosts[role] + weaponCost - discount);
+  const effectiveBruteVariant: BruteVariantId | undefined =
+    effectiveRole === 'Brute' ? bruteVariantId || getDefaultBruteForHouse(active.houseId) : undefined;
+  const bruteDef = effectiveBruteVariant ? BRUTE_VARIANTS[effectiveBruteVariant] : null;
+
+  const effectiveLineage: AbhumanLineageId | undefined =
+    active.houseId === 'venators'
+      ? abhumanLineage || (effectiveRole === 'Brute' ? 'ogryn' : 'human')
+      : undefined;
+  const lineageDelta = effectiveLineage
+    ? getAbhumanLineageCostDelta(effectiveLineage, effectiveRole)
+    : 0;
+  const discount =
+    effectiveRole === 'Juve' || (active.houseId === 'outcasts' && effectiveRole === 'Ganger')
+      ? getJuveDiscount(campaign, active.id)
+      : 0;
+  const starterWeapon = getStarterWeaponForRole(active.houseId, effectiveRole);
+  const weaponCost = variantDef
+    ? variantDef.defaultWeapons.reduce((s, id) => s + (WEAPON_CATALOG[id]?.cost ?? 0), 0)
+    : bruteDef
+    ? bruteDef.defaultWeapons.reduce((s, id) => s + (WEAPON_CATALOG[id]?.cost ?? 0), 0)
+    : WEAPON_CATALOG[starterWeapon]?.cost ?? 15;
+  const baseBodyCost = variantDef
+    ? variantDef.cost
+    : bruteDef
+    ? bruteDef.cost
+    : house.roleCosts[effectiveRole];
+  const totalCost = Math.max(15, baseBodyCost + lineageDelta + weaponCost - discount);
 
   if (active.credits < totalCost) return campaign;
 
   let newFighter: Fighter;
-  if (active.houseId === 'spyrers') {
-    const rig = SPYRER_RIG_SETS[getDefaultSpyrerRigForRole(role)];
+  if (variantDef) {
+    newFighter = createFighter(
+      active.houseId,
+      variantDef.role,
+      [...variantDef.defaultWeapons],
+      customName,
+      variantDef.defaultArmor,
+      effectiveLineage,
+      undefined,
+      undefined,
+      variantDef.id
+    );
+  } else if (active.houseId === 'spyrers' && effectiveRole !== 'Brute') {
+    const rig = SPYRER_RIG_SETS[getDefaultSpyrerRigForRole(effectiveRole)];
     const rigWeapons = [...rig.bundledWeapons, rig.choices[0].weaponId];
-    newFighter = createFighter(active.houseId, role, rigWeapons, customName, rig.armorId);
+    newFighter = createFighter(active.houseId, effectiveRole, rigWeapons, customName, rig.armorId);
     if (rig.bundledWargear.length > 0) {
       newFighter.wargear = [...rig.bundledWargear];
     }
+  } else if (bruteDef) {
+    newFighter = createFighter(
+      active.houseId,
+      'Brute',
+      [...bruteDef.defaultWeapons],
+      customName,
+      bruteDef.defaultArmor,
+      effectiveLineage,
+      effectiveBruteVariant
+    );
   } else {
     const secondaryWeapon =
-      role === 'Brute'
-        ? 'servo_claw'
-        : starterWeapon === 'fighting_knife'
+      starterWeapon === 'fighting_knife'
         ? 'stub_gun'
         : 'fighting_knife';
     const weaponList =
       starterWeapon === secondaryWeapon ? [starterWeapon] : [starterWeapon, secondaryWeapon];
-    newFighter = createFighter(active.houseId, role, weaponList, customName);
+    newFighter = createFighter(
+      active.houseId,
+      effectiveRole,
+      weaponList,
+      customName,
+      undefined,
+      effectiveLineage
+    );
   }
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
@@ -1086,12 +1478,22 @@ export function recruitNewFighter(
     roster: [...g.roster, newFighter],
   }));
 
+  const lineageTag =
+    effectiveLineage && effectiveLineage !== 'human'
+      ? `${ABHUMAN_LINEAGES[effectiveLineage].shortLabel} `
+      : '';
+  const roleLabel = variantDef
+    ? variantDef.name
+    : bruteDef
+    ? bruteDef.name
+    : `${lineageTag}${house.roleTitles[effectiveRole]}`;
+
   const next: CampaignState = {
     ...updated,
     history: [
       {
         cycle: campaign.cycle,
-        summary: `${active.name} recruited ${newFighter.name} (${house.roleTitles[role]}) for ${totalCost} Cr.`,
+        summary: `${active.name} recruited ${newFighter.name} (${roleLabel}) for ${totalCost} Cr.`,
         outcome: 'event' as const,
       },
       ...campaign.history,
@@ -1212,6 +1614,91 @@ export function healFighterAtDoc(campaign: CampaignState, fighterId: string): Ca
   return next;
 }
 
+export function renameFighter(
+  campaign: CampaignState,
+  fighterId: string,
+  rawName: string
+): CampaignState {
+  const trimmed = rawName.trim().slice(0, 28);
+  if (!trimmed) return campaign;
+  const active = getActiveCampaignPlayer(campaign);
+  const fighter = active.roster.find((f) => f.id === fighterId);
+  if (!fighter || fighter.name === trimmed) return campaign;
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    roster: g.roster.map((f) => (f.id === fighterId ? { ...f, name: trimmed } : f)),
+  }));
+  saveCampaign(updated);
+  return updated;
+}
+
+export function healAllInjuredFighters(campaign: CampaignState): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  const injured = active.roster.filter((f) => f.inRecovery);
+  if (injured.length === 0) return campaign;
+
+  const docCost = getRogueDocCost(campaign, active.id);
+  let remainingCredits = active.credits;
+  const healedNames: string[] = [];
+  const malpracticeNames: string[] = [];
+
+  const healedIds = new Set<string>();
+  const malpracticeIds = new Set<string>();
+  for (const f of injured) {
+    if (remainingCredits < docCost) break;
+    remainingCredits -= docCost;
+    healedIds.add(f.id);
+    healedNames.push(f.name);
+    if (docCost > 0 && Math.random() < 1 / 6) {
+      malpracticeIds.add(f.id);
+      malpracticeNames.push(f.name);
+    }
+  }
+  if (healedIds.size === 0) return campaign;
+
+  const scar: LastingInjury = {
+    id: 'doc_malpractice',
+    name: 'Botched Stitch',
+    effect: 'Doc Malpractice: -1 Cool from shady back-alley surgery.',
+    statPenalty: { cl: 1 },
+  };
+
+  const totalSpent = healedIds.size * docCost;
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    credits: g.credits - totalSpent,
+    roster: g.roster.map((f) => {
+      if (!healedIds.has(f.id)) return f;
+      if (!malpracticeIds.has(f.id)) return { ...f, inRecovery: false };
+      return {
+        ...f,
+        inRecovery: false,
+        stats: { ...f.stats, cl: Math.min(9, f.stats.cl + 1) },
+        injuries: [...f.injuries, scar],
+      };
+    }),
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary:
+          malpracticeNames.length > 0
+            ? `Rogue Doc patched ${healedNames.length} fighter${healedNames.length > 1 ? 's' : ''} (${totalSpent} Cr) — botched stitches on ${malpracticeNames.join(', ')}.`
+            : `Rogue Doc cleared ${healedNames.length} fighter${healedNames.length > 1 ? 's' : ''} for battle (${totalSpent} Cr).`,
+        outcome: malpracticeNames.length > 0 ? ('loss' as const) : ('event' as const),
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+
+  saveCampaign(next);
+  return next;
+}
+
 export function claimDowntimeMilestone(campaign: CampaignState): CampaignState {
   if (campaign.phase !== 'Downtime' || campaign.downtimeClaimed) return campaign;
   const players = getCampaignPlayers(campaign);
@@ -1298,7 +1785,7 @@ export function rollRareTradeAction(campaign: CampaignState): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
   const scoutCost = 10;
   if (active.credits < scoutCost) return campaign;
-  const roll = computeRareTradeRoll(active);
+  const roll = computeRareTradeRoll(active, campaign.campaignMode || 'dominion');
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
@@ -1374,16 +1861,25 @@ export function hireHangerOnOrMerc(campaign: CampaignState, hangerId: HangerOnId
   if (def.kind === 'Hired Gun') {
     if (active.roster.length >= 10) return campaign;
     const isBounty = hangerId === 'bounty_hunter';
+    const isPitSlave = hangerId === 'pit_slave_merc';
     const merc = createFighter(
       active.houseId,
-      isBounty ? 'Champion' : 'Ganger',
-      isBounty ? ['boltgun', 'power_sword'] : ['autogun', 'stub_gun'],
-      isBounty ? 'Bounty Hunter' : 'Hive Scum'
+      isBounty || isPitSlave ? 'Champion' : 'Ganger',
+      isPitSlave
+        ? ['power_fist', 'chainaxe']
+        : isBounty
+        ? ['boltgun', 'power_sword']
+        : ['autogun', 'stub_gun'],
+      isPitSlave ? 'Pit Slave Gladiator' : isBounty ? 'Bounty Hunter' : 'Hive Scum',
+      isPitSlave ? 'mesh_armor' : undefined
     );
     merc.isMercenary = true;
     merc.cost = def.cost;
     if (isBounty) {
       merc.wargear = ['photo_goggles'];
+    } else if (isPitSlave) {
+      merc.bionics = ['servo_harness'];
+      merc.skills = ['true_grit', 'berserker'];
     }
     const updated = updatePlayerGang(campaign, active.id, (g) => ({
       ...g,
@@ -1472,16 +1968,21 @@ export function promoteJuveToSpecialist(campaign: CampaignState, fighterId: stri
 export function applyEscherChem(
   campaign: CampaignState,
   fighterId: string,
-  chemId: 'night_night' | 'frenzon_mix' | 'bane_venom'
+  chemId: 'night_night' | 'frenzon_mix' | 'bane_venom' | 'acidic_blood' | 'icrotic_slime'
 ): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
   if (active.houseId !== 'escher') return campaign;
   const chem = ESCHER_CHEMS.find((c) => c.id === chemId);
-  if (!chem || active.credits < chem.cost) return campaign;
+  const effectiveCost = chem
+    ? active.hangersOn?.includes('chymist')
+      ? Math.max(5, Math.floor(chem.cost * 0.5))
+      : chem.cost
+    : 0;
+  if (!chem || active.credits < effectiveCost) return campaign;
 
   const next = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    credits: g.credits - chem.cost,
+    credits: g.credits - effectiveCost,
     roster: g.roster.map((f) => (f.id === fighterId ? { ...f, chemElixir: chemId } : f)),
   }));
   saveCampaign(next);
@@ -1575,7 +2076,7 @@ export function toggleGangAlignment(campaign: CampaignState): CampaignState {
       credits: g.credits - pardonCost,
       alignment: goingOutlaw ? 'outlaw' : 'law_abiding',
     };
-    return { ...nextGang, rareTradeRoll: computeRareTradeRoll(nextGang) };
+    return { ...nextGang, rareTradeRoll: computeRareTradeRoll(nextGang, campaign.campaignMode || 'dominion') };
   });
 
   const next: CampaignState = {
@@ -1703,7 +2204,14 @@ export function installBionicForFighter(
   );
   if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
   if (fighter.bionics?.includes(bionicId)) return campaign;
-  const price = getEffectiveItemCost(campaign, active.id, bionic.cost, source === 'black_market');
+  let price = getEffectiveItemCost(campaign, active.id, bionic.cost, source === 'black_market');
+  if (
+    active.guildAlliance &&
+    !active.guildAlliance.brokePact &&
+    active.guildAlliance.guildId === 'water_guild'
+  ) {
+    price = Math.max(5, price - 15);
+  }
   if (active.credits < price) return campaign;
 
   let curedInjuryName: string | null = null;
@@ -1877,6 +2385,365 @@ export function triggerCorpseGrinderFeast(campaign: CampaignState): CampaignStat
       {
         cycle: campaign.cycle,
         summary: `${active.name} held a BLOOD FEAST! All fighters gain +1 S and +1 Melee Attack in the next battle!`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function forgeGuildAlliance(
+  campaign: CampaignState,
+  guildId: GuildAllianceId
+): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  const def = GUILD_ALLIANCES[guildId];
+  if (!def) return campaign;
+  if (active.guildAlliance && !active.guildAlliance.brokePact && active.guildAlliance.guildId === guildId) {
+    return campaign;
+  }
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => {
+    const nextGang: CampaignPlayerGang = {
+      ...g,
+      guildAlliance: {
+        guildId,
+        standing: 'loyal',
+        cyclesHeld: 0,
+        brokePact: false,
+      },
+    };
+    return { ...nextGang, rareTradeRoll: computeRareTradeRoll(nextGang, campaign.campaignMode || 'dominion') };
+  });
+
+  const catLabel = ALLIANCE_CATEGORY_META[def.category]?.label || 'Faction';
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${active.name} forged a ${catLabel} Alliance with ${def.name} (${def.campaignPerkTitle}).`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function dissolveGuildAlliance(campaign: CampaignState): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  if (!active.guildAlliance) return campaign;
+  const oldDef = GUILD_ALLIANCES[active.guildAlliance.guildId];
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    guildAlliance: null,
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${active.name} dissolved their alliance with ${oldDef?.shortName || 'their patron'}.`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function hireDramatisPersonae(
+  campaign: CampaignState,
+  dramatisId: DramatisPersonaeId
+): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  const def = DRAMATIS_PERSONAE[dramatisId];
+  if (!def) return campaign;
+  if (active.hiredDramatis === dramatisId) return campaign;
+  const alignment = active.alignment || (active.houseId === 'chaos_helot' ? 'outlaw' : 'law_abiding');
+  if (def.alignment !== 'any' && def.alignment !== alignment) return campaign;
+  if (active.credits < def.contractCost) return campaign;
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    credits: g.credits - def.contractCost,
+    hiredDramatis: dramatisId,
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${active.name} hired Dramatis Personae ${def.name} (${def.epithet}) for ${def.contractCost} Cr for the next battle!`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function setChaosPatron(
+  campaign: CampaignState,
+  patronId: ChaosPatronId
+): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  if (active.houseId !== 'chaos_helot' || !(patronId in CHAOS_PATRONS)) return campaign;
+  const def = CHAOS_PATRONS[patronId];
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    chaosPatron: patronId,
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${active.name} dedicated their Dark Altar to ${def.name} (${def.boonTitle}).`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function performDarkRitual(campaign: CampaignState): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  if (active.houseId !== 'chaos_helot' || active.darkRitualActive) return campaign;
+  const patronId: ChaosPatronId = active.chaosPatron || 'khorne';
+  const patron = CHAOS_PATRONS[patronId];
+
+  const d1 = Math.floor(Math.random() * 6) + 1;
+  const d2 = Math.floor(Math.random() * 6) + 1;
+  const roll = d1 + d2;
+
+  let summary: string;
+  let outcome: 'win' | 'loss' | 'event' = 'event';
+  let ritualSucceeded = false;
+  let spawnMutatedId: string | null = null;
+  let spawnVictimName: string | null = null;
+
+  if (roll === 2) {
+    // Double 1s: Catastrophic Warp Surge — lowest-cost non-Leader Cultist mutates into a Chaos Spawn!
+    const candidates = active.roster
+      .filter((f) => f.role !== 'Leader' && !f.chaosSpawn)
+      .sort((a, b) => a.cost - b.cost);
+    if (candidates.length > 0) {
+      spawnMutatedId = candidates[0].id;
+      spawnVictimName = candidates[0].name;
+      summary = `DARK RITUAL DOUBLE-1 (${d1}+${d2})! Warp energy tore through ${spawnVictimName}, mutating them into a rampaging Chaos Spawn Brute!`;
+      outcome = 'loss';
+    } else {
+      summary = `DARK RITUAL FAILED (${d1}+${d2})! ${patron.name} ignored the cult's blood offerings.`;
+      outcome = 'loss';
+    }
+  } else if (roll >= 7) {
+    ritualSucceeded = true;
+    summary = `DARK RITUAL ANSWERED (${d1}+${d2}=${roll})! ${patron.name} blessed ${active.name} with ${patron.boonTitle} for the next battle!`;
+    outcome = 'win';
+  } else {
+    summary = `DARK RITUAL FALTERED (${d1}+${d2}=${roll}). ${patron.name} withheld favor (needed 7+).`;
+    outcome = 'event';
+  }
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    darkRitualActive: ritualSucceeded,
+    roster: spawnMutatedId
+      ? g.roster.map((f) =>
+          f.id === spawnMutatedId
+            ? {
+                ...f,
+                name: `${f.name} (Chaos Spawn)`,
+                role: 'Brute' as const,
+                chaosSpawn: true,
+                weapons: ['mutated_claws'],
+                armorId: 'cult_robes',
+                stats: { m: 4, ws: 3, bs: 6, s: 5, t: 5, w: 3, i: 3, a: 4, ld: 9, cl: 4, sv: 5 },
+                cost: Math.max(f.cost, 130),
+              }
+            : f
+        )
+      : g.roster,
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary,
+        outcome,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function setVenatorLegacy(
+  campaign: CampaignState,
+  legacyHouseId: HouseId
+): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  if (active.houseId !== 'venators') return campaign;
+  const def = VENATOR_LEGACIES.find((l) => l.houseId === legacyHouseId);
+  if (!def) return campaign;
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    venatorLegacy: legacyHouseId,
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${active.name} adopted ${def.name} (${def.bonusDesc}).`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function setOutcastArchetype(
+  campaign: CampaignState,
+  archetype: OutcastArchetypeId
+): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  if (active.houseId !== 'outcasts' || !(archetype in OUTCAST_ARCHETYPES)) return campaign;
+  const def = OUTCAST_ARCHETYPES[archetype];
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    outcastArchetype: archetype,
+    roster: g.roster.map((f) => {
+      if (f.role !== 'Leader') return f;
+      const prevWasSurvivor = f.outcastArchetype === 'survivor';
+      const nextIsSurvivor = archetype === 'survivor';
+      let nextW = f.stats.w;
+      if (!prevWasSurvivor && nextIsSurvivor) nextW = Math.min(5, nextW + 1);
+      if (prevWasSurvivor && !nextIsSurvivor) nextW = Math.max(3, nextW - 1);
+      return {
+        ...f,
+        outcastArchetype: archetype,
+        stats: { ...f.stats, w: nextW },
+      };
+    }),
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${active.name}'s Leader embraced the ${def.name} archetype (${def.statNote}).`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return next;
+}
+
+export function petitionHouseFavours(
+  campaign: CampaignState
+): { campaign: CampaignState; result: HouseFavourResult } | null {
+  const active = getActiveCampaignPlayer(campaign);
+  if ((active.houseFavoursUsedCycle ?? 0) === campaign.cycle) return null;
+
+  const myRating = computeGangRating(active.roster);
+  const allRatings = [
+    ...getCampaignPlayers(campaign)
+      .filter((p) => p.id !== active.id)
+      .map((p) => computeGangRating(p.roster)),
+    ...campaign.rivals.map((r) => r.rating),
+  ];
+  const highestOther = allRatings.length > 0 ? Math.max(...allRatings) : myRating;
+  const ratingDeficit = Math.max(0, highestOther - myRating);
+  const underdogBonus = Math.min(3, Math.floor(ratingDeficit / 150));
+
+  const result = rollHouseFavoursTable(underdogBonus);
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => {
+    const nextRoster = [...g.roster];
+    if (result.freeJuve && nextRoster.length < 10) {
+      if (g.houseId === 'spyrers') {
+        const rig = SPYRER_RIG_SETS.malcadon;
+        const f = createFighter(g.houseId, 'Juve', [...rig.bundledWeapons, rig.choices[0].weaponId], undefined, rig.armorId);
+        f.wargear = [...rig.bundledWargear];
+        nextRoster.push(f);
+      } else {
+        nextRoster.push(createFighter(g.houseId, 'Juve', ['stub_gun', 'fighting_knife']));
+      }
+    }
+    const nextStash = result.freeWeaponId
+      ? [...(g.stashWeapons || []), result.freeWeaponId]
+      : [...(g.stashWeapons || [])];
+    return {
+      ...g,
+      credits: g.credits + result.creditsDelta,
+      reputation: Math.max(1, g.reputation + result.reputationDelta),
+      roster: nextRoster,
+      stashWeapons: nextStash,
+      houseFavoursUsedCycle: campaign.cycle,
+    };
+  });
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `House Favours (${result.title}): ${result.summary}`,
+        outcome: (result.roll >= 7 ? 'win' : 'event') as 'win' | 'event',
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
+  saveCampaign(next);
+  return { campaign: next, result };
+}
+
+export function redeemDataCrystals(campaign: CampaignState, count = 1): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  const held = active.dataCrystals || 0;
+  const toRedeem = Math.min(held, Math.max(1, count));
+  if (toRedeem <= 0) return campaign;
+  const payout = toRedeem * 35;
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    credits: g.credits + payout,
+    dataCrystals: Math.max(0, (g.dataCrystals || 0) - toRedeem),
+  }));
+
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${active.name} sold ${toRedeem} Underhells Data-Crystal${toRedeem > 1 ? 's' : ''} to Archeotek brokers for +${payout} Cr.`,
         outcome: 'event' as const,
       },
       ...campaign.history,

@@ -55,11 +55,17 @@ function getCyl(rt: number, rb: number, h: number, segs = 28): THREE.BufferGeome
 }
 
 const torusCache = new Map<string, THREE.BufferGeometry>();
-function getTorus(r: number, tube: number, radSegs = 14, tubSegs = 28): THREE.BufferGeometry {
-  const key = `${r.toFixed(3)}|${tube.toFixed(3)}|${radSegs}|${tubSegs}`;
+function getTorus(
+  r: number,
+  tube: number,
+  radSegs = 14,
+  tubSegs = 28,
+  arc = Math.PI * 2
+): THREE.BufferGeometry {
+  const key = `${r.toFixed(3)}|${tube.toFixed(3)}|${radSegs}|${tubSegs}|${arc.toFixed(3)}`;
   const hit = torusCache.get(key);
   if (hit) return hit;
-  const g = new THREE.TorusGeometry(r, tube, radSegs, tubSegs);
+  const g = new THREE.TorusGeometry(r, tube, radSegs, tubSegs, arc);
   torusCache.set(key, g);
   return g;
 }
@@ -152,16 +158,41 @@ export function buildWeaponMesh(
 
   const id = weapon?.id || 'lasgun';
   const hasScope =
-    attachments.includes('telescopic_sight') || attachments.includes('infra_sight');
+    attachments.includes('telescopic_sight') ||
+    attachments.includes('infra_sight') ||
+    attachments.includes('mono_sight');
   const isInfra = attachments.includes('infra_sight');
+  const isMonoSight = attachments.includes('mono_sight') && !attachments.includes('telescopic_sight') && !isInfra;
+  const hasLasProjector = attachments.includes('las_projector');
+  const hasGunshroud = attachments.includes('gunshroud');
+  const hasSuspensorWeb = attachments.includes('suspensor_web');
   const hasInferno = attachments.includes('inferno_ammo');
-  const magMat = hasInferno
+  const hasRadRounds = attachments.includes('rad_rounds');
+  const hasHotshot = attachments.includes('hotshot_las_pack');
+  const hasExecutioner = attachments.includes('executioner_ammo');
+  const magMat = hasRadRounds
+    ? new THREE.MeshStandardMaterial({
+        color: 0x4ade80,
+        emissive: 0x16a34a,
+        emissiveIntensity: 1.5,
+        roughness: 0.25,
+      })
+    : hasHotshot
+    ? new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 1.5,
+        roughness: 0.22,
+      })
+    : hasInferno
     ? new THREE.MeshStandardMaterial({
         color: 0xf97316,
         emissive: 0xea580c,
         emissiveIntensity: 1.35,
         roughness: 0.28,
       })
+    : hasExecutioner
+    ? crimsonHousing
     : darkMetal;
 
   const addTriggerGuard = (y: number, z: number) => {
@@ -251,43 +282,152 @@ export function buildWeaponMesh(
     g.add(rearSight);
   };
 
-  const addAttachmentScope = (y: number, z: number) => {
-    if (!hasScope) return;
-    const rail = new THREE.Mesh(getBevelBox(0.034, 0.024, 0.16, 0.004), darkMetal);
-    rail.position.set(0, y, z);
-    [-0.048, 0.048].forEach((rz) => {
-      const ring = new THREE.Mesh(getTorus(0.026, 0.006, 10, 22), gunMetal);
-      ring.position.set(0, y + 0.032, z + rz);
-      const clamp = new THREE.Mesh(getBevelBox(0.044, 0.016, 0.018, 0.002), darkMetal);
-      clamp.position.set(0, y + 0.012, z + rz);
-      g.add(ring, clamp);
-    });
-    const tube = new THREE.Mesh(getCyl(0.022, 0.026, 0.23, 24), darkMetal);
-    tube.rotation.x = Math.PI / 2;
-    tube.position.set(0, y + 0.032, z + 0.015);
-    const bell = new THREE.Mesh(getCyl(0.031, 0.022, 0.06, 24), gunMetal);
-    bell.rotation.x = Math.PI / 2;
-    bell.position.set(0, y + 0.032, z + 0.13);
-    const ocular = new THREE.Mesh(getCyl(0.027, 0.024, 0.045, 22), gunMetal);
-    ocular.rotation.x = Math.PI / 2;
-    ocular.position.set(0, y + 0.032, z - 0.11);
-    const turretTop = new THREE.Mesh(getCyl(0.01, 0.01, 0.022, 16), brass);
-    turretTop.position.set(0, y + 0.056, z + 0.015);
-    const turretSide = new THREE.Mesh(getCyl(0.009, 0.009, 0.022, 16), brass);
-    turretSide.rotation.z = Math.PI / 2;
-    turretSide.position.set(0.028, y + 0.032, z + 0.015);
-    const lens = new THREE.Mesh(
-      getCyl(0.025, 0.025, 0.014, 24),
-      new THREE.MeshStandardMaterial({
-        color: isInfra ? 0xef4444 : 0x38bdf8,
-        emissive: isInfra ? 0xdc2626 : 0x0284c7,
-        emissiveIntensity: 1.9,
-      })
-    );
-    lens.rotation.x = Math.PI / 2;
-    lens.position.set(0, y + 0.032, z + 0.162);
-    g.add(rail, tube, bell, ocular, turretTop, turretSide, lens);
+  const addAttachmentScope = (y: number, z: number, muzzleZ = 0.78, muzzleY = 0.1) => {
+    if (hasScope) {
+      if (isMonoSight) {
+        // Compact armored mono-sight reflex block
+        const housing = new THREE.Mesh(getBevelBox(0.052, 0.048, 0.095, 0.006), gunMetal);
+        housing.position.set(0, y + 0.024, z);
+        const lens = new THREE.Mesh(
+          getBevelBox(0.038, 0.03, 0.014, 0.002),
+          new THREE.MeshStandardMaterial({
+            color: 0x22d3ee,
+            emissive: 0x0891b2,
+            emissiveIntensity: 2.0,
+          })
+        );
+        lens.position.set(0, y + 0.026, z + 0.048);
+        g.add(housing, lens);
+      } else {
+        const rail = new THREE.Mesh(getBevelBox(0.034, 0.024, 0.16, 0.004), darkMetal);
+        rail.position.set(0, y, z);
+        [-0.048, 0.048].forEach((rz) => {
+          const ring = new THREE.Mesh(getTorus(0.026, 0.006, 10, 22), gunMetal);
+          ring.position.set(0, y + 0.032, z + rz);
+          const clamp = new THREE.Mesh(getBevelBox(0.044, 0.016, 0.018, 0.002), darkMetal);
+          clamp.position.set(0, y + 0.012, z + rz);
+          g.add(ring, clamp);
+        });
+        const tube = new THREE.Mesh(getCyl(0.022, 0.026, 0.23, 24), darkMetal);
+        tube.rotation.x = Math.PI / 2;
+        tube.position.set(0, y + 0.032, z + 0.015);
+        const bell = new THREE.Mesh(getCyl(0.031, 0.022, 0.06, 24), gunMetal);
+        bell.rotation.x = Math.PI / 2;
+        bell.position.set(0, y + 0.032, z + 0.13);
+        const ocular = new THREE.Mesh(getCyl(0.027, 0.024, 0.045, 22), gunMetal);
+        ocular.rotation.x = Math.PI / 2;
+        ocular.position.set(0, y + 0.032, z - 0.11);
+        const turretTop = new THREE.Mesh(getCyl(0.01, 0.01, 0.022, 16), brass);
+        turretTop.position.set(0, y + 0.056, z + 0.015);
+        const turretSide = new THREE.Mesh(getCyl(0.009, 0.009, 0.022, 16), brass);
+        turretSide.rotation.z = Math.PI / 2;
+        turretSide.position.set(0.028, y + 0.032, z + 0.015);
+        const lens = new THREE.Mesh(
+          getCyl(0.025, 0.025, 0.014, 24),
+          new THREE.MeshStandardMaterial({
+            color: isInfra ? 0xef4444 : 0x38bdf8,
+            emissive: isInfra ? 0xdc2626 : 0x0284c7,
+            emissiveIntensity: 1.9,
+          })
+        );
+        lens.rotation.x = Math.PI / 2;
+        lens.position.set(0, y + 0.032, z + 0.162);
+        g.add(rail, tube, bell, ocular, turretTop, turretSide, lens);
+      }
+    }
+    if (hasLasProjector) {
+      // Side-mounted laser dot sight module
+      const pod = new THREE.Mesh(getCyl(0.014, 0.014, 0.11, 14), darkMetal);
+      pod.rotation.x = Math.PI / 2;
+      pod.position.set(0.062, muzzleY - 0.02, z + 0.14);
+      const emitter = new THREE.Mesh(
+        getSphere(0.011, 8, 8),
+        new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 2.4 })
+      );
+      emitter.position.set(0.062, muzzleY - 0.02, z + 0.2);
+      g.add(pod, emitter);
+    }
+    if (hasGunshroud) {
+      // Baffled matte-black cylindrical suppressor attached to muzzle
+      const suppressor = new THREE.Mesh(getCyl(0.029, 0.029, 0.2, 18), darkMetal);
+      suppressor.rotation.x = Math.PI / 2;
+      suppressor.position.set(0, muzzleY, muzzleZ + 0.08);
+      const baffleRing = new THREE.Mesh(getTorus(0.031, 0.005, 8, 16), gunMetal);
+      baffleRing.position.set(0, muzzleY, muzzleZ + 0.14);
+      g.add(suppressor, baffleRing);
+    }
+    if (hasSuspensorWeb) {
+      // Underslung glowing anti-grav stabilizer halo
+      const gravRing = new THREE.Mesh(
+        getTorus(0.048, 0.009, 8, 20),
+        new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x0891b2, emissiveIntensity: 1.9 })
+      );
+      gravRing.rotation.x = Math.PI / 2;
+      gravRing.position.set(0, muzzleY - 0.09, z + 0.18);
+      g.add(gravRing);
+    }
   };
+
+  // --- 0. GRENADES, FLARES & MELTA BOMBS ---
+  if (weapon?.category === 'Grenade') {
+    const isMeltaBomb = id === 'melta_bomb';
+    const isGasOrSmoke =
+      id === 'smoke_grenade' ||
+      id === 'choke_gas_grenade' ||
+      id === 'scare_gas_grenade' ||
+      id === 'photon_flash_grenade';
+    const isIncendiary = id === 'incendiary_charge';
+    const isKrak = id === 'krak_grenade';
+
+    if (isMeltaBomb) {
+      const base = new THREE.Mesh(getCyl(0.092, 0.1, 0.12, 22), gunMetal);
+      base.position.set(0, 0.04, 0.04);
+      const dome = new THREE.Mesh(getSphere(0.088, 16, 12), brass);
+      dome.scale.set(1, 0.65, 1);
+      dome.position.set(0, 0.1, 0.04);
+      const handle = new THREE.Mesh(getTorus(0.055, 0.011, 8, 16, Math.PI), darkMetal);
+      handle.position.set(0, 0.14, 0.04);
+      const core = new THREE.Mesh(getCyl(0.032, 0.032, 0.025, 14), glow);
+      core.position.set(0, 0.155, 0.04);
+      g.add(base, dome, handle, core);
+    } else if (isGasOrSmoke || isIncendiary) {
+      const canisterMat = isIncendiary
+        ? crimsonHousing
+        : id === 'photon_flash_grenade'
+        ? brightSteel
+        : darkMetal;
+      const body = new THREE.Mesh(getCyl(0.048, 0.048, 0.19, 18), canisterMat);
+      body.position.set(0, 0.05, 0.03);
+      const band = new THREE.Mesh(getCyl(0.052, 0.052, 0.038, 18), glow);
+      band.position.set(0, 0.06, 0.03);
+      const cap = new THREE.Mesh(getCyl(0.03, 0.042, 0.04, 14), brass);
+      cap.position.set(0, 0.16, 0.03);
+      const spoon = new THREE.Mesh(getBevelBox(0.018, 0.14, 0.016, 0.002), brightSteel);
+      spoon.position.set(0.046, 0.1, 0.03);
+      spoon.rotation.z = -0.15;
+      const ring = new THREE.Mesh(getTorus(0.022, 0.005, 8, 14), brass);
+      ring.position.set(-0.035, 0.16, 0.03);
+      g.add(body, band, cap, spoon, ring);
+    } else {
+      // Frag / Krak Grenade
+      const body = new THREE.Mesh(
+        isKrak ? getCyl(0.046, 0.052, 0.16, 16) : getSphere(0.068, 14, 12),
+        isKrak ? crimsonHousing : gunMetal
+      );
+      if (!isKrak) body.scale.set(0.92, 1.24, 0.92);
+      body.position.set(0, 0.05, 0.03);
+      const collar = new THREE.Mesh(getCyl(0.032, 0.038, 0.045, 14), brass);
+      collar.position.set(0, 0.145, 0.03);
+      const pinRing = new THREE.Mesh(getTorus(0.024, 0.005, 8, 14), brightSteel);
+      pinRing.position.set(-0.035, 0.15, 0.03);
+      const lever = new THREE.Mesh(getBevelBox(0.016, 0.12, 0.014, 0.002), darkMetal);
+      lever.position.set(0.052, 0.09, 0.03);
+      lever.rotation.z = -0.22;
+      g.add(body, collar, pinRing, lever);
+    }
+    root.scale.setScalar(0.95);
+    return root;
+  }
 
   // --- 1. SPYRER INTEGRATED WEAPONRY ---
   if (id === 'orrus_power_fists' || id === 'orrus_bolt_launchers') {
@@ -473,6 +613,7 @@ export function buildWeaponMesh(
     id === 'flamer' ||
     id === 'meltagun' ||
     id === 'grav_gun' ||
+    id === 'graviton_gun' ||
     id === 'grenade_launcher' ||
     id === 'concussion_carbine'
   ) {
@@ -631,11 +772,139 @@ export function buildWeaponMesh(
     return root;
   }
 
-  // --- 3. TRUE HEAVY WEAPONS (Consistent Heavy Scale: ~0.98–1.08u total length, bulky & detailed!) ---
+  // --- 3. TRUE HEAVY WEAPONS (Missile Launcher, Lascannon, Autocannon, Multi-Melta, Harpoon, Heavy Crossbow, etc.) ---
+  if (
+    id === 'missile_launcher' ||
+    id === 'heavy_crossbow' ||
+    id === 'harpoon_launcher' ||
+    id === 'power_fist'
+  ) {
+    if (id === 'power_fist') {
+      // Oversized articulated Imperial Power Fist gauntlet with glowing disruption knuckles & power cable!
+      const cuff = new THREE.Mesh(getCyl(0.095, 0.105, 0.24, 22), darkMetal);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.position.set(0, 0.01, -0.02);
+      const gauntlet = new THREE.Mesh(getBevelBox(0.22, 0.21, 0.29, 0.022), crimsonHousing);
+      gauntlet.position.set(0, 0.01, 0.15);
+      gauntlet.castShadow = true;
+      const knucklePlate = new THREE.Mesh(getBevelBox(0.23, 0.08, 0.075, 0.012), glow);
+      knucklePlate.position.set(0, 0.01, 0.3);
+      for (let f = -1.5; f <= 1.5; f += 1) {
+        const finger = new THREE.Mesh(getBevelBox(0.044, 0.09, 0.075, 0.008), brightSteel);
+        finger.position.set(f * 0.052, -0.05, 0.27);
+        g.add(finger);
+      }
+      const thumb = new THREE.Mesh(getBevelBox(0.055, 0.085, 0.11, 0.008), brightSteel);
+      thumb.position.set(-0.125, 0.02, 0.19);
+      thumb.rotation.y = -0.45;
+      const conduit = new THREE.Mesh(getTorus(0.08, 0.014, 8, 18, Math.PI), brass);
+      conduit.position.set(0, 0.12, 0.06);
+      g.add(cuff, gauntlet, knucklePlate, thumb, conduit);
+      root.scale.setScalar(0.92);
+      return root;
+    }
+
+    if (id === 'missile_launcher') {
+      // Over-shoulder cylindrical launch tube + flared rear exhaust bell + crimson warhead tip + side targeter!
+      const grip = new THREE.Mesh(getBevelBox(0.048, 0.135, 0.064, 0.008), darkMetal);
+      grip.position.set(0, -0.02, 0);
+      grip.rotation.x = -0.22;
+      const tube = new THREE.Mesh(getCyl(0.092, 0.092, 1.02, 24), gunMetal);
+      tube.rotation.x = Math.PI / 2;
+      tube.position.set(0, 0.15, 0.2);
+      tube.castShadow = true;
+      const frontCollar = new THREE.Mesh(getTorus(0.096, 0.016, 10, 24), brass);
+      frontCollar.position.set(0, 0.15, 0.7);
+      const exhaustBell = new THREE.Mesh(getCyl(0.118, 0.086, 0.16, 22), darkMetal);
+      exhaustBell.rotation.x = Math.PI / 2;
+      exhaustBell.position.set(0, 0.15, -0.36);
+      const warhead = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.18, 16), crimsonHousing);
+      warhead.rotation.x = Math.PI / 2;
+      warhead.position.set(0, 0.15, 0.77);
+      const rangePod = new THREE.Mesh(getBevelBox(0.072, 0.088, 0.22, 0.008), darkMetal);
+      rangePod.position.set(0.12, 0.18, 0.26);
+      const lens = new THREE.Mesh(getCyl(0.028, 0.028, 0.02, 16), glow);
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(0.12, 0.18, 0.375);
+      const drumMag = new THREE.Mesh(getCyl(0.085, 0.085, 0.14, 18), magMat);
+      drumMag.rotation.z = Math.PI / 2;
+      drumMag.position.set(-0.09, 0.06, 0.15);
+      g.add(grip, tube, frontCollar, exhaustBell, warhead, rangePod, lens, drumMag);
+      addAttachmentScope(0.26, 0.18, 0.78, 0.15);
+      root.scale.setScalar(0.94);
+      return root;
+    }
+
+    if (id === 'heavy_crossbow') {
+      // Cawdor Heavy Crossbow: wide horizontal bow prod arms, tensioned wire & loaded explosive quarrel!
+      const grip = new THREE.Mesh(getBevelBox(0.046, 0.13, 0.062, 0.008), woodStock);
+      grip.position.set(0, -0.02, 0);
+      const stock = new THREE.Mesh(getBevelBox(0.078, 0.095, 0.76, 0.01), woodStock);
+      stock.position.set(0, 0.09, 0.22);
+      const prodCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.46, 0.1, 0.44),
+        new THREE.Vector3(-0.24, 0.1, 0.62),
+        new THREE.Vector3(0, 0.1, 0.66),
+        new THREE.Vector3(0.24, 0.1, 0.62),
+        new THREE.Vector3(0.46, 0.1, 0.44),
+      ]);
+      const prod = new THREE.Mesh(new THREE.TubeGeometry(prodCurve, 24, 0.024, 10, false), darkMetal);
+      const stringCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.46, 0.1, 0.44),
+        new THREE.Vector3(0, 0.1, 0.24),
+        new THREE.Vector3(0.46, 0.1, 0.44),
+      ]);
+      const bowString = new THREE.Mesh(new THREE.TubeGeometry(stringCurve, 12, 0.007, 6, false), brightSteel);
+      const boltShaft = new THREE.Mesh(getCyl(0.014, 0.014, 0.56, 12), brightSteel);
+      boltShaft.rotation.x = Math.PI / 2;
+      boltShaft.position.set(0, 0.145, 0.52);
+      const fragTip = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.12, 10), crimsonHousing);
+      fragTip.rotation.x = Math.PI / 2;
+      fragTip.position.set(0, 0.145, 0.84);
+      g.add(grip, stock, prod, bowString, boltShaft, fragTip);
+      addAttachmentScope(0.18, 0.16, 0.8, 0.145);
+      root.scale.setScalar(0.92);
+      return root;
+    }
+
+    // Orlock Harpoon Launcher: slotted twin-rail frame, coiled winch drum & protruding barbed harpoon!
+    const grip = new THREE.Mesh(getBevelBox(0.048, 0.135, 0.064, 0.008), darkMetal);
+    grip.position.set(0, -0.02, 0);
+    const frame = new THREE.Mesh(getBevelBox(0.12, 0.14, 0.52, 0.012), gunMetal);
+    frame.position.set(0, 0.1, 0.2);
+    const winch = new THREE.Mesh(getCyl(0.072, 0.072, 0.14, 20), brass);
+    winch.rotation.z = Math.PI / 2;
+    winch.position.set(0, 0.01, 0.34);
+    const spearShaft = new THREE.Mesh(getCyl(0.018, 0.018, 0.84, 14), brightSteel);
+    spearShaft.rotation.x = Math.PI / 2;
+    spearShaft.position.set(0, 0.13, 0.58);
+    const spearHead = new THREE.Mesh(new THREE.ConeGeometry(0.056, 0.22, 6), brightSteel);
+    spearHead.rotation.x = Math.PI / 2;
+    spearHead.position.set(0, 0.13, 1.04);
+    [-1, 1].forEach((s) => {
+      const barb = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.12, 6), brass);
+      barb.position.set(s * 0.045, 0.13, 0.91);
+      barb.rotation.z = s * 0.65;
+      barb.rotation.x = -Math.PI * 0.65;
+      g.add(barb);
+    });
+    g.add(grip, frame, winch, spearShaft, spearHead);
+    addAttachmentScope(0.2, 0.18, 0.96, 0.13);
+    root.scale.setScalar(0.92);
+    return root;
+  }
+
   if (
     weapon?.category === 'Heavy' ||
     id === 'heavy_stubber' ||
+    id === 'ironhead_heavy_stubber' ||
     id === 'heavy_bolter' ||
+    id === 'autocannon' ||
+    id === 'lascannon' ||
+    id === 'multi_melta' ||
+    id === 'heavy_flamer' ||
+    id === 'storm_welder' ||
+    id === 'heavy_concussion_ram' ||
     id === 'mining_laser' ||
     id === 'seismic_cannon' ||
     id === 'plasma_cannon' ||
@@ -644,9 +913,14 @@ export function buildWeaponMesh(
     id === 'stub_cannon'
   ) {
     const isHeavyBolter = id === 'heavy_bolter';
-    const isStubber = id === 'heavy_stubber' || id === 'stub_cannon';
-    const isPlasmaCannon = id === 'plasma_cannon' || id === 'rad_cannon';
+    const isStubber = id === 'heavy_stubber' || id === 'ironhead_heavy_stubber' || id === 'stub_cannon';
+    const isPlasmaCannon = id === 'plasma_cannon' || id === 'rad_cannon' || id === 'storm_welder';
     const isMining = id === 'mining_laser' || id === 'seismic_cannon';
+    const isLascannon = id === 'lascannon';
+    const isAutocannon = id === 'autocannon';
+    const isMultiMelta = id === 'multi_melta';
+    const isHeavyFlamer = id === 'heavy_flamer';
+    const isConcussionRam = id === 'heavy_concussion_ram';
 
     const grip = new THREE.Mesh(getBevelBox(0.052, 0.14, 0.068, 0.008), darkMetal);
     grip.position.set(0, -0.02, 0);
@@ -804,6 +1078,77 @@ export function buildWeaponMesh(
       emitter.rotation.x = isMining ? -Math.PI / 2 : Math.PI / 2;
       emitter.position.set(0, 0.11, 0.88);
       g.add(emitter);
+    } else if (isLascannon) {
+      // Lascannon: extra-long twin-rail barrel with 5 glowing focusing rings & heat-sink shroud!
+      const mainBarrel = new THREE.Mesh(getCyl(0.044, 0.052, 0.72, 24), brightSteel);
+      mainBarrel.rotation.x = Math.PI / 2;
+      mainBarrel.position.set(0, 0.11, 0.76);
+      [-0.062, 0.062].forEach((rx) => {
+        const rail = new THREE.Mesh(getBevelBox(0.016, 0.042, 0.62, 0.004), darkMetal);
+        rail.position.set(rx, 0.11, 0.72);
+        g.add(rail);
+      });
+      for (let r = 0; r < 5; r++) {
+        const ring = new THREE.Mesh(getTorus(0.058, 0.01, 10, 22), r === 4 ? glow : brass);
+        ring.position.set(0, 0.11, 0.5 + r * 0.13);
+        g.add(ring);
+      }
+      const emitter = new THREE.Mesh(getCyl(0.052, 0.042, 0.12, 20), glow);
+      emitter.rotation.x = Math.PI / 2;
+      emitter.position.set(0, 0.11, 1.14);
+      g.add(mainBarrel, emitter);
+    } else if (isAutocannon) {
+      // Autocannon: heavy long fluted recoil barrel + giant slotted muzzle brake + twin recoil springs!
+      const jacket = new THREE.Mesh(getCyl(0.056, 0.062, 0.36, 22), darkMetal);
+      jacket.rotation.x = Math.PI / 2;
+      jacket.position.set(0, 0.11, 0.6);
+      const barrel = new THREE.Mesh(getCyl(0.032, 0.036, 0.64, 22), brightSteel);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.11, 0.8);
+      const muzzleBrake = new THREE.Mesh(getBevelBox(0.095, 0.075, 0.14, 0.008), brass);
+      muzzleBrake.position.set(0, 0.11, 1.14);
+      g.add(jacket, barrel, muzzleBrake);
+    } else if (isMultiMelta) {
+      // Multi-Melta: twin-linked thermal barrels, double copper fin rows & twin glowing nozzles!
+      [-0.058, 0.058].forEach((mx) => {
+        const barrel = new THREE.Mesh(getCyl(0.038, 0.044, 0.44, 20), gunMetal);
+        barrel.rotation.x = Math.PI / 2;
+        barrel.position.set(mx, 0.11, 0.62);
+        for (let f = 0; f < 5; f++) {
+          const fin = new THREE.Mesh(getTorus(0.046, 0.008, 8, 18), brass);
+          fin.position.set(mx, 0.11, 0.46 + f * 0.072);
+          g.add(fin);
+        }
+        const nozzle = new THREE.Mesh(getCyl(0.044, 0.036, 0.1, 18), glow);
+        nozzle.rotation.x = Math.PI / 2;
+        nozzle.position.set(mx, 0.11, 0.88);
+        g.add(barrel, nozzle);
+      });
+    } else if (isHeavyFlamer) {
+      // Heavy Flamer: twin oversized promethium nozzles & twin underslung crimson tanks!
+      [-0.056, 0.056].forEach((fx) => {
+        const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.24, 12, 18), crimsonHousing);
+        tank.rotation.x = Math.PI / 2;
+        tank.position.set(fx, -0.01, 0.36);
+        const nozzle = new THREE.Mesh(getCyl(0.034, 0.042, 0.44, 18), brass);
+        nozzle.rotation.x = Math.PI / 2;
+        nozzle.position.set(fx, 0.11, 0.64);
+        const pilot = new THREE.Mesh(new THREE.ConeGeometry(0.026, 0.1, 12), glow);
+        pilot.rotation.x = Math.PI / 2;
+        pilot.position.set(fx, 0.06, 0.88);
+        g.add(tank, nozzle, pilot);
+      });
+    } else if (isConcussionRam) {
+      // Subjugator Heavy Concussion Ram: thick pneumatic barrel & flared shock-dish muzzle!
+      const ramTube = new THREE.Mesh(getCyl(0.068, 0.074, 0.42, 22), darkMetal);
+      ramTube.rotation.x = Math.PI / 2;
+      ramTube.position.set(0, 0.11, 0.6);
+      const shockDish = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.14, 20), glow);
+      shockDish.rotation.x = -Math.PI / 2;
+      shockDish.position.set(0, 0.11, 0.86);
+      const ramRim = new THREE.Mesh(getTorus(0.11, 0.014, 10, 22), brightSteel);
+      ramRim.position.set(0, 0.11, 0.92);
+      g.add(ramTube, shockDish, ramRim);
     } else {
       const barrel = new THREE.Mesh(getCyl(0.042, 0.05, 0.46, 26), brightSteel);
       barrel.rotation.x = Math.PI / 2;
@@ -819,39 +1164,57 @@ export function buildWeaponMesh(
       g.add(barrel, muzzle);
     }
 
-    addAttachmentScope(0.24, 0.18);
+    addAttachmentScope(0.24, 0.18, 0.9, 0.11);
     root.scale.setScalar(0.92);
     return root;
   }
 
-  // --- 4. TWO-HANDED POLEARMS, CHAINSWORDS, POWER WEAPONS & AXES ---
+  // --- 4. TWO-HANDED POLEARMS, CHAINSWORDS, POWER WEAPONS, AXES, HAMMERS, FLAILS & STAVES ---
   if (
     id === 'chainsword' ||
     id === 'power_sword' ||
     id === 'shock_stave' ||
+    id === 'force_stave' ||
     id === 'power_pick' ||
     id === 'renderizer' ||
     id === 'chain_glaive' ||
+    id === 'chainglaive' ||
     id === 'chain_cleaver' ||
+    id === 'heavy_chain_cleaver' ||
+    id === 'chainaxe' ||
+    id === 'eviscerator' ||
+    id === 'power_axe' ||
+    id === 'power_maul' ||
     id === 'power_hammer' ||
+    id === 'arc_hammer' ||
+    id === 'flail' ||
+    id === 'dueling_saber' ||
+    id === 'chaos_ritual_blade' ||
     id === 'blunderpole' ||
     id === 'heavy_rock_cutter' ||
     id === 'boning_sword'
   ) {
     const isPolearm =
       id === 'shock_stave' ||
+      id === 'force_stave' ||
       id === 'renderizer' ||
       id === 'chain_glaive' ||
+      id === 'chainglaive' ||
+      id === 'heavy_chain_cleaver' ||
       id === 'blunderpole' ||
       id === 'heavy_rock_cutter';
     const isHeavyMelee =
-      id === 'renderizer' || id === 'power_hammer' || id === 'heavy_rock_cutter';
+      id === 'renderizer' ||
+      id === 'power_hammer' ||
+      id === 'arc_hammer' ||
+      id === 'eviscerator' ||
+      id === 'heavy_chain_cleaver' ||
+      id === 'heavy_rock_cutter';
 
-    const handle = new THREE.Mesh(getCyl(0.022, 0.026, isPolearm ? 1.12 : 0.23, 24), leatherWrap);
+    const handle = new THREE.Mesh(getCyl(0.022, 0.026, isPolearm ? 1.12 : 0.24, 24), leatherWrap);
     handle.position.set(0, isPolearm ? 0.16 : 0.0, 0);
     g.add(handle);
 
-    // Ribbed leather grip wraps & ferrule rings
     const wrapCount = isPolearm ? 7 : 4;
     for (let w = 0; w < wrapCount; w++) {
       const wrap = new THREE.Mesh(getTorus(0.026, 0.005, 8, 20), w % 2 === 0 ? brass : darkMetal);
@@ -867,74 +1230,137 @@ export function buildWeaponMesh(
     pommelSpike.position.set(0, isPolearm ? -0.45 : -0.165, 0);
     g.add(pommel, pommelSpike);
 
-    if (id === 'power_pick' || id === 'power_hammer' || id === 'heavy_rock_cutter') {
+    if (
+      id === 'power_pick' ||
+      id === 'power_hammer' ||
+      id === 'arc_hammer' ||
+      id === 'power_maul' ||
+      id === 'heavy_rock_cutter'
+    ) {
       const headY = isPolearm ? 0.68 : 0.44;
       const collar = new THREE.Mesh(getCyl(0.044, 0.036, 0.12, 20), brass);
       collar.position.set(0, headY - 0.11, 0);
-      const headBlock = new THREE.Mesh(
-        getBevelBox(0.145, 0.155, id === 'power_hammer' ? 0.28 : 0.23, 0.016),
-        gunMetal
+      if (id === 'power_maul') {
+        const maulCore = new THREE.Mesh(getCyl(0.056, 0.046, 0.28, 18), gunMetal);
+        maulCore.position.set(0, headY, 0);
+        for (let f = 0; f < 4; f++) {
+          const ang = (f / 4) * Math.PI * 2;
+          const flange = new THREE.Mesh(getBevelBox(0.02, 0.26, 0.055, 0.004), glow);
+          flange.position.set(Math.cos(ang) * 0.055, headY, Math.sin(ang) * 0.055);
+          flange.rotation.y = -ang;
+          g.add(flange);
+        }
+        g.add(collar, maulCore);
+      } else {
+        const isHammer = id === 'power_hammer' || id === 'arc_hammer';
+        const headBlock = new THREE.Mesh(
+          getBevelBox(0.145, 0.155, isHammer ? 0.28 : 0.23, 0.016),
+          id === 'arc_hammer' ? darkMetal : gunMetal
+        );
+        headBlock.position.set(0, headY, 0.04);
+        headBlock.castShadow = true;
+        const backCounter = new THREE.Mesh(getBevelBox(0.11, 0.11, 0.075, 0.01), darkMetal);
+        backCounter.position.set(0, headY, -0.11);
+        const powerCell = new THREE.Mesh(getCyl(0.04, 0.04, 0.175, 22), glow);
+        powerCell.rotation.z = Math.PI / 2;
+        powerCell.position.set(0, headY, -0.055);
+        const pCable = new THREE.Mesh(
+          new THREE.TubeGeometry(
+            new THREE.CatmullRomCurve3([
+              new THREE.Vector3(0.032, headY - 0.28, -0.02),
+              new THREE.Vector3(0.068, headY - 0.14, -0.05),
+              new THREE.Vector3(0.042, headY, -0.055),
+            ]),
+            16,
+            0.01,
+            10,
+            false
+          ),
+          darkMetal
+        );
+        const tip = new THREE.Mesh(
+          isHammer ? getBevelBox(0.165, 0.165, 0.065, 0.01) : new THREE.ConeGeometry(0.054, 0.27, 20),
+          glow
+        );
+        tip.rotation.x = Math.PI / 2;
+        tip.position.set(0, headY, 0.21);
+        g.add(collar, headBlock, backCounter, powerCell, pCable, tip);
+      }
+    } else if (id === 'power_axe' || id === 'chainaxe') {
+      const headY = 0.48;
+      const shaft = new THREE.Mesh(getCyl(0.024, 0.024, 0.44, 16), darkMetal);
+      shaft.position.set(0, 0.28, 0);
+      const blade = new THREE.Mesh(
+        getBevelBox(0.026, 0.26, 0.2, 0.008),
+        id === 'chainaxe' ? crimsonHousing : brightSteel
       );
-      headBlock.position.set(0, headY, 0.04);
-      headBlock.castShadow = true;
-      const backCounter = new THREE.Mesh(getBevelBox(0.11, 0.11, 0.075, 0.01), darkMetal);
-      backCounter.position.set(0, headY, -0.11);
-      const powerCell = new THREE.Mesh(getCyl(0.04, 0.04, 0.175, 22), glow);
-      powerCell.rotation.z = Math.PI / 2;
-      powerCell.position.set(0, headY, -0.055);
-      // Power cable running down shaft into hammer head
-      const pCable = new THREE.Mesh(
-        new THREE.TubeGeometry(
-          new THREE.CatmullRomCurve3([
-            new THREE.Vector3(0.032, headY - 0.28, -0.02),
-            new THREE.Vector3(0.068, headY - 0.14, -0.05),
-            new THREE.Vector3(0.042, headY, -0.055),
-          ]),
-          16,
-          0.01,
-          10,
-          false
-        ),
-        darkMetal
-      );
-      const tip = new THREE.Mesh(
-        id === 'power_hammer'
-          ? getBevelBox(0.165, 0.165, 0.065, 0.01)
-          : new THREE.ConeGeometry(0.054, 0.27, 20),
-        glow
-      );
-      tip.rotation.x = Math.PI / 2;
-      tip.position.set(0, headY, 0.21);
-      g.add(collar, headBlock, backCounter, powerCell, pCable, tip);
-    } else if (id === 'shock_stave' || id === 'blunderpole') {
+      blade.position.set(0, headY, 0.11);
+      const backSpike = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.14, 8), darkMetal);
+      backSpike.rotation.x = -Math.PI / 2;
+      backSpike.position.set(0, headY, -0.07);
+      g.add(shaft, blade, backSpike);
+      if (id === 'power_axe') {
+        const edge = new THREE.Mesh(getBevelBox(0.016, 0.27, 0.032, 0.003), glow);
+        edge.position.set(0, headY, 0.21);
+        const node = new THREE.Mesh(getSphere(0.036, 12, 10), glow);
+        node.position.set(0, headY, 0.03);
+        g.add(edge, node);
+      } else {
+        for (let t = 0; t < 6; t++) {
+          const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.042, 6), brightSteel);
+          tooth.rotation.x = Math.PI / 2;
+          tooth.position.set(0, headY - 0.1 + t * 0.04, 0.22);
+          g.add(tooth);
+        }
+      }
+    } else if (id === 'flail') {
+      // Underhive Spiked Flail: iron haft + curved chain + spiked morningstar ball!
+      const haft = new THREE.Mesh(getCyl(0.024, 0.026, 0.36, 14), darkMetal);
+      haft.position.set(0, 0.22, 0);
+      const chainCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.4, 0),
+        new THREE.Vector3(0.04, 0.54, 0.12),
+        new THREE.Vector3(0.02, 0.46, 0.28),
+      ]);
+      const chain = new THREE.Mesh(new THREE.TubeGeometry(chainCurve, 14, 0.011, 8, false), brightSteel);
+      const ball = new THREE.Mesh(getSphere(0.072, 14, 12), darkMetal);
+      ball.position.set(0.02, 0.44, 0.32);
+      g.add(haft, chain, ball);
+      for (let s = 0; s < 6; s++) {
+        const ang = (s / 6) * Math.PI * 2;
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.065, 6), brightSteel);
+        spike.position.set(0.02 + Math.cos(ang) * 0.08, 0.44 + Math.sin(ang) * 0.08, 0.32);
+        spike.rotation.z = ang - Math.PI / 2;
+        g.add(spike);
+      }
+    } else if (id === 'shock_stave' || id === 'force_stave' || id === 'blunderpole') {
       const headY = 0.72;
       const cage = new THREE.Mesh(getCyl(0.062, 0.046, 0.24, 24), brass);
       cage.position.set(0, headY, 0);
       [0.02, 0.09].forEach((ry) => {
-        const ring = new THREE.Mesh(getTorus(0.068, 0.01, 12, 24), darkMetal);
+        const ring = new THREE.Mesh(getTorus(0.068, 0.01, 12, 24), id === 'force_stave' ? glow : darkMetal);
         ring.rotation.x = Math.PI / 2;
         ring.position.set(0, headY + ry, 0);
         g.add(ring);
       });
       [-1, 1].forEach((sx) => {
-        const fin = new THREE.Mesh(getBevelBox(0.016, 0.18, 0.048, 0.003), brightSteel);
-        fin.position.set(sx * 0.072, headY + 0.06, 0);
+        const fin = new THREE.Mesh(getBevelBox(0.016, 0.2, 0.052, 0.003), brightSteel);
+        fin.position.set(sx * 0.074, headY + 0.06, 0);
         g.add(fin);
       });
       const tip = new THREE.Mesh(
         id === 'blunderpole'
           ? new THREE.ConeGeometry(0.086, 0.22, 24)
-          : new THREE.OctahedronGeometry(0.082, 2),
+          : new THREE.OctahedronGeometry(0.09, 2),
         id === 'blunderpole' ? gunMetal : glow
       );
-      tip.position.set(0, headY + 0.15, 0);
+      tip.position.set(0, headY + 0.16, 0);
       if (id === 'blunderpole') tip.rotation.x = Math.PI;
       g.add(cage, tip);
     } else {
       const guardY = isPolearm ? 0.44 : 0.11;
       const guard = new THREE.Mesh(getBevelBox(0.145, 0.038, 0.145, 0.008), brass);
       guard.position.set(0, guardY, 0.01);
-      // Knuckle bow arch on 1H swords/cleavers
       if (!isPolearm) {
         const bow = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.01, 10, 22, Math.PI), brass);
         bow.rotation.y = Math.PI / 2;
@@ -943,52 +1369,63 @@ export function buildWeaponMesh(
         g.add(bow);
       }
       const isChain =
-        id === 'chainsword' || id === 'chain_glaive' || id === 'chain_cleaver' || id === 'renderizer';
-      const bladeW = id === 'renderizer' || id === 'chain_cleaver' ? 0.15 : 0.082;
-      const bladeH = isPolearm ? 0.54 : 0.66;
+        id === 'chainsword' ||
+        id === 'eviscerator' ||
+        id === 'chain_glaive' ||
+        id === 'chainglaive' ||
+        id === 'chain_cleaver' ||
+        id === 'heavy_chain_cleaver' ||
+        id === 'renderizer';
+      const bladeW =
+        id === 'renderizer' || id === 'chain_cleaver' || id === 'heavy_chain_cleaver'
+          ? 0.155
+          : id === 'dueling_saber'
+          ? 0.052
+          : 0.088;
+      const bladeH = id === 'eviscerator' ? 0.92 : isPolearm ? 0.58 : 0.66;
 
       const blade = new THREE.Mesh(
         getBevelBox(0.026, bladeH, bladeW, 0.006),
-        isChain ? crimsonHousing : brightSteel
+        isChain ? crimsonHousing : id === 'chaos_ritual_blade' ? darkMetal : brightSteel
       );
       blade.position.set(0, guardY + bladeH * 0.5, 0.02);
       blade.castShadow = true;
-      // Spine reinforcement rib along back edge of blade
       const spineRib = new THREE.Mesh(getBevelBox(0.032, bladeH * 0.88, 0.022, 0.004), darkMetal);
       spineRib.position.set(0, guardY + bladeH * 0.48, -bladeW * 0.36 + 0.02);
       g.add(guard, blade, spineRib);
 
-      if (id === 'power_sword') {
+      if (id === 'power_sword' || id === 'chaos_ritual_blade') {
         const node = new THREE.Mesh(getCyl(0.028, 0.028, 0.056, 20), glow);
         node.rotation.z = Math.PI / 2;
         node.position.set(0, guardY + 0.08, 0.02);
-        const fuller = new THREE.Mesh(getBevelBox(0.03, bladeH * 0.72, 0.02, 0.003), gunMetal);
-        fuller.position.set(0, guardY + bladeH * 0.45, 0.012);
         const edge = new THREE.Mesh(getBevelBox(0.014, bladeH * 0.94, 0.022, 0.003), glow);
         edge.position.set(0, guardY + bladeH * 0.5, 0.058);
         const point = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.12, 12), brightSteel);
         point.scale.set(0.35, 1, 1);
         point.position.set(0, guardY + bladeH + 0.055, 0.02);
-        g.add(node, fuller, edge, point);
+        g.add(node, edge, point);
       } else if (isChain) {
         const motor = new THREE.Mesh(getBevelBox(0.068, 0.155, 0.135, 0.01), darkMetal);
         motor.position.set(0, guardY + 0.09, -0.02);
         const sprocket = new THREE.Mesh(getCyl(0.036, 0.036, 0.042, 18), brass);
         sprocket.rotation.z = Math.PI / 2;
         sprocket.position.set(0, guardY + bladeH - 0.03, 0.02);
-        [-0.038, 0.038].forEach((ex) => {
-          const exhaust = new THREE.Mesh(getCyl(0.014, 0.016, 0.068, 16), brass);
-          exhaust.rotation.x = Math.PI / 3;
-          exhaust.position.set(ex, guardY + 0.12, -0.072);
-          g.add(exhaust);
-        });
         const pullRing = new THREE.Mesh(getTorus(0.02, 0.005, 8, 16), brightSteel);
         pullRing.position.set(0, guardY + 0.06, -0.098);
         g.add(motor, sprocket, pullRing);
-        for (let t = 0; t < 11; t++) {
+        if (id === 'eviscerator') {
+          // Underslung exterminator flame nozzle on Redemptionist Eviscerator!
+          const flamNoz = new THREE.Mesh(getCyl(0.024, 0.028, 0.16, 14), brass);
+          flamNoz.position.set(0, guardY + 0.24, -0.09);
+          const pilot = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.09, 10), glow);
+          pilot.position.set(0, guardY + 0.36, -0.09);
+          g.add(flamNoz, pilot);
+        }
+        const toothCount = id === 'eviscerator' ? 14 : 11;
+        for (let t = 0; t < toothCount; t++) {
           const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.042, 8), brightSteel);
           tooth.rotation.x = Math.PI / 2;
-          tooth.position.set(0, guardY + 0.045 + t * 0.056, bladeW * 0.55 + 0.02);
+          tooth.position.set(0, guardY + 0.045 + t * 0.058, bladeW * 0.55 + 0.02);
           g.add(tooth);
         }
       }
@@ -1005,6 +1442,7 @@ export function buildWeaponMesh(
     id === 'spud_jacker' ||
     id === 'servo_claw' ||
     id === 'rending_claws' ||
+    id === 'mutated_claws' ||
     id === 'rotary_flensing_saw' ||
     id === 'malcadon_whips' ||
     id === 'malcadon_whip_claws' ||
@@ -1026,14 +1464,20 @@ export function buildWeaponMesh(
       return root;
     }
 
-    if (id === 'servo_claw' || id === 'rending_claws' || id === 'venom_claw' || id === 'web_gauntlet') {
-      const housing = new THREE.Mesh(getBevelBox(0.145, 0.135, 0.23, 0.016), gunMetal);
+    if (
+      id === 'servo_claw' ||
+      id === 'rending_claws' ||
+      id === 'mutated_claws' ||
+      id === 'venom_claw' ||
+      id === 'web_gauntlet'
+    ) {
+      const housing = new THREE.Mesh(getBevelBox(0.145, 0.135, 0.23, 0.016), id === 'mutated_claws' ? crimsonHousing : gunMetal);
       housing.position.set(0, 0.01, 0.08);
       g.add(housing);
       [-0.05, 0, 0.05].forEach((cx) => {
         const prong = new THREE.Mesh(
-          new THREE.ConeGeometry(0.02, 0.34, 16),
-          id === 'venom_claw' || id === 'web_gauntlet' ? glow : brightSteel
+          new THREE.ConeGeometry(0.02, id === 'mutated_claws' ? 0.42 : 0.34, 16),
+          id === 'venom_claw' || id === 'web_gauntlet' || id === 'mutated_claws' ? glow : brightSteel
         );
         prong.rotation.x = Math.PI / 2 + 0.14;
         prong.position.set(cx, 0.02, 0.29);
@@ -1089,9 +1533,10 @@ export function buildWeaponMesh(
   // --- 6. PISTOLS (Unified crisp sidearm scale: ~0.35–0.42u!) ---
   if (weapon?.category === 'Pistol') {
     const isRevolver = id === 'stub_gun' || id === 'autopistol';
-    const isPlasmaP = id === 'plasma_pistol';
+    const isPlasmaP = id === 'plasma_pistol' || id === 'grav_pistol';
     const isFlamerP = id === 'hand_flamer' || id === 'web_pistol';
     const isBoltP = id === 'bolt_pistol';
+    const isNeedleP = id === 'needle_pistol' || id === 'flechette_pistol';
 
     const grip = new THREE.Mesh(
       getBevelBox(0.044, 0.135, 0.06, 0.008),
@@ -1110,7 +1555,6 @@ export function buildWeaponMesh(
     slide.position.set(0, 0.065, 0.09);
     slide.castShadow = true;
 
-    // Rear hammer spur & slide serration ribs
     const hammer = new THREE.Mesh(getBevelBox(0.016, 0.028, 0.024, 0.003), brightSteel);
     hammer.position.set(0, 0.094, -0.04);
     hammer.rotation.x = -0.45;
@@ -1121,13 +1565,13 @@ export function buildWeaponMesh(
     }
 
     const barrel = new THREE.Mesh(
-      getCyl(0.019, 0.021, isRevolver ? 0.175 : 0.14, 22),
+      getCyl(isNeedleP ? 0.012 : 0.019, isNeedleP ? 0.015 : 0.021, isNeedleP ? 0.24 : isRevolver ? 0.175 : 0.14, 22),
       brightSteel
     );
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.074, 0.245);
-    const muzzleCollar = new THREE.Mesh(getTorus(0.021, 0.004, 8, 18), darkMetal);
-    muzzleCollar.position.set(0, 0.074, 0.31);
+    barrel.position.set(0, 0.074, isNeedleP ? 0.28 : 0.245);
+    const muzzleCollar = new THREE.Mesh(getTorus(isNeedleP ? 0.016 : 0.021, 0.004, 8, 18), darkMetal);
+    muzzleCollar.position.set(0, 0.074, isNeedleP ? 0.39 : 0.31);
     const sight = new THREE.Mesh(getBevelBox(0.014, 0.022, 0.018, 0.003), brass);
     sight.position.set(0, 0.118, 0.2);
     const rearSight = new THREE.Mesh(getBevelBox(0.028, 0.018, 0.016, 0.003), darkMetal);
@@ -1148,6 +1592,20 @@ export function buildWeaponMesh(
         coil.position.set(0, 0.096, 0.06 + c * 0.042);
         g.add(coil);
       }
+      if (id === 'grav_pistol') {
+        const dish = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.07, 16), brass);
+        dish.rotation.x = -Math.PI / 2;
+        dish.position.set(0, 0.074, 0.33);
+        g.add(dish);
+      }
+    } else if (isNeedleP) {
+      const toxinVial = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.018, 0.09, 8, 12),
+        new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x16a34a, emissiveIntensity: 1.9 })
+      );
+      toxinVial.rotation.x = Math.PI / 2;
+      toxinVial.position.set(0, 0.025, 0.18);
+      g.add(toxinVial);
     } else if (isFlamerP) {
       const canister = new THREE.Mesh(new THREE.CapsuleGeometry(0.034, 0.115, 12, 20), brass);
       canister.rotation.x = Math.PI / 2;
@@ -1170,24 +1628,41 @@ export function buildWeaponMesh(
       g.add(mag, basePlate);
     }
 
-    addAttachmentScope(0.12, 0.09);
+    addAttachmentScope(0.12, 0.09, isNeedleP ? 0.39 : 0.31, 0.074);
     root.scale.setScalar(0.84);
     return root;
   }
 
   // --- 7. STANDARD RIFLES, BOLTGUNS, SHOTGUNS, PLASMA, WEB & SNIPER RIFLES ---
-  const isLong = id === 'long_las' || id === 'long_rifle' || id === 'needle_rifle';
+  const isLong =
+    id === 'long_las' ||
+    id === 'sniper_long_las' ||
+    id === 'long_rifle' ||
+    id === 'needle_rifle' ||
+    id === 'enforcer_sniper_rifle' ||
+    id === 'nomad_longblast';
   const isBolter =
     id === 'boltgun' ||
     id === 'enforcer_bolter' ||
+    id === 'enforcer_boltgun' ||
     id === 'ironhead_boltgun' ||
     id === 'combi_bolter';
   const isPlasma =
     id === 'plasma_gun' || id === 'rad_gun' || id === 'suppression_laser' || id === 'blast_carbine';
-  const isShotgun = id === 'combat_shotgun' || id === 'shotgun' || id === 'sawn_off';
+  const isShotgun =
+    id === 'combat_shotgun' ||
+    id === 'enforcer_shotgun' ||
+    id === 'scav_scattergun' ||
+    id === 'shotgun' ||
+    id === 'sawn_off';
   const isSawnOff = id === 'sawn_off';
   const isWeb = id === 'web_gun' || id === 'chem_thrower';
-  const isAutogun = id === 'autogun' || id === 'ironhead_autogun';
+  const isAutogun =
+    id === 'autogun' ||
+    id === 'reclaimed_autogun' ||
+    id === 'polearm_autogun' ||
+    id === 'venator_carbine' ||
+    id === 'ironhead_autogun';
 
   const grip = new THREE.Mesh(getBevelBox(0.046, 0.13, 0.062, 0.008), darkMetal);
   grip.position.set(0, -0.015, 0);
@@ -1440,8 +1915,22 @@ export function buildWeaponMesh(
     g.add(powerPack, chargeBar, barrel, emitter, sightHood, lensGlow);
   }
 
+  if (id === 'polearm_autogun') {
+    // Cawdor Polearm Autogun: elongated glaive spear-blade affixed under the barrel!
+    const spearBlade = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.34, 6), brightSteel);
+    spearBlade.scale.set(0.35, 1, 1);
+    spearBlade.rotation.x = Math.PI / 2;
+    spearBlade.position.set(0, 0.048, 0.92);
+    g.add(spearBlade);
+  }
+
   if (!isLong) {
-    addAttachmentScope(0.155, 0.18);
+    addAttachmentScope(0.155, 0.18, 0.78, 0.096);
+  } else {
+    // Still render non-scope muzzle/laser/suspensor attachments on sniper rifles
+    if (hasLasProjector || hasGunshroud || hasSuspensorWeb) {
+      addAttachmentScope(0.19, 0.24, 0.94, 0.096);
+    }
   }
 
   root.scale.setScalar(isShotgun ? (isSawnOff ? 0.84 : 0.88) : isBolter ? 0.88 : isLong ? 0.86 : 0.85);

@@ -23,6 +23,19 @@ import {
   SPYRER_RIG_SETS,
   SpyrerRigId,
 } from '../data/equipmentLists';
+import {
+  ABHUMAN_LINEAGES,
+  ABHUMAN_LINEAGE_LIST,
+  applyAbhumanLineageStats,
+  BRUTE_VARIANTS,
+  FIGHTER_VARIANTS,
+  getAbhumanLineageCostDelta,
+  getAvailableBrutesForHouse,
+  getDefaultBruteForHouse,
+  getFighterVariantsForHouse,
+  OUTCAST_ARCHETYPES,
+  OUTCAST_ARCHETYPE_LIST,
+} from '../data/expansionContent';
 import { createFighter, createStarterRoster, getDefaultGangName, HOUSE_LIST, HOUSES } from '../data/houses';
 import { canRoleEquipWeapon, ROLE_RESTRICTIONS, validateGangComposition } from '../data/rules';
 import {
@@ -45,13 +58,17 @@ import {
   upsertSavedGang,
 } from '../game/customGangs';
 import {
+  AbhumanLineageId,
   BionicId,
+  BruteVariantId,
   EquipmentSource,
   ExoticBeastId,
   Fighter,
   FighterRole,
+  FighterVariantId,
   HouseId,
   LegendaryNameId,
+  OutcastArchetypeId,
   SavedGang,
   WargearId,
   WeaponAttachmentId,
@@ -107,6 +124,7 @@ export function GangBuilderModal({
     () => draft.fighters[0]?.id || ''
   );
   const [weaponCat, setWeaponCat] = useState<'All' | 'Ranged' | 'Heavy' | 'Pistol' | 'Melee' | 'Grenade'>('All');
+  const [weaponSearch, setWeaponSearch] = useState('');
   const [equipSource, setEquipSource] = useState<EquipmentSource>('house_list');
   const [showLocked, setShowLocked] = useState(false);
   const [gearTab, setGearTab] = useState<'wargear' | 'extras' | 'bionics'>('wargear');
@@ -137,11 +155,21 @@ export function GangBuilderModal({
     return inferFighterSpyrerRig(selectedFighter);
   }, [draft.houseId, selectedFighter]);
 
+  const houseFighterVariants = useMemo(
+    () => getFighterVariantsForHouse(draft.houseId),
+    [draft.houseId]
+  );
+
   const availableWeapons = useMemo(() => {
+    const q = weaponSearch.trim().toLowerCase();
     return TRADING_POST_WEAPONS.filter((w) => {
       if (weaponCat !== 'All' && w.category !== weaponCat) return false;
       const src = getItemMarketSource(draft.houseId, 'weapon', w.id);
       if (src !== equipSource) return false;
+      if (q) {
+        const hay = `${w.name} ${w.traits.join(' ')} ${w.category}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       if (selectedFighter && !showLocked && equipSource === 'house_list') {
         const equipped = selectedFighter.weapons.includes(w.id);
         if (!equipped) {
@@ -157,6 +185,7 @@ export function GangBuilderModal({
   }, [
     draft.houseId,
     weaponCat,
+    weaponSearch,
     equipSource,
     selectedFighter,
     showLocked,
@@ -230,7 +259,7 @@ export function GangBuilderModal({
   const handleAddFighter = (role: FighterRole) => {
     if (draft.fighters.length >= 10) return;
     let nextFighter: Fighter;
-    if (draft.houseId === 'spyrers') {
+    if (draft.houseId === 'spyrers' && role !== 'Brute') {
       const rig = SPYRER_RIG_SETS[getDefaultSpyrerRigForRole(role)];
       const rigWeapons = [...rig.bundledWeapons, rig.choices[0].weaponId];
       nextFighter = createFighter(draft.houseId, role, rigWeapons, undefined, rig.armorId);
@@ -238,17 +267,52 @@ export function GangBuilderModal({
         nextFighter.wargear = [...rig.bundledWargear];
       }
       nextFighter.cost = computeFighterCost(nextFighter, HOUSES.spyrers.roleCosts[role]);
+    } else if (role === 'Brute') {
+      const defBruteId = getDefaultBruteForHouse(draft.houseId);
+      const bDef = BRUTE_VARIANTS[defBruteId];
+      nextFighter = createFighter(
+        draft.houseId,
+        'Brute',
+        [...bDef.defaultWeapons],
+        undefined,
+        bDef.defaultArmor,
+        draft.houseId === 'venators' ? 'ogryn' : undefined,
+        defBruteId
+      );
+      nextFighter.cost = computeFighterCost(nextFighter, bDef.cost);
     } else {
       const starterWeapon = getStarterWeaponForRole(draft.houseId, role);
       const secondary =
-        role === 'Brute'
-          ? 'servo_claw'
-          : starterWeapon === 'fighting_knife'
+        starterWeapon === 'fighting_knife'
           ? 'stub_gun'
           : 'fighting_knife';
       const weapons = starterWeapon === secondary ? [starterWeapon] : [starterWeapon, secondary];
       nextFighter = createFighter(draft.houseId, role, weapons);
     }
+    setDraft((prev) => ({
+      ...prev,
+      fighters: [...prev.fighters, nextFighter],
+    }));
+    setSelectedFighterId(nextFighter.id);
+    setEquipSource('house_list');
+  };
+
+  const handleAddVariantFighter = (variantId: FighterVariantId) => {
+    if (draft.fighters.length >= 10) return;
+    const variant = FIGHTER_VARIANTS[variantId];
+    if (!variant) return;
+    const nextFighter = createFighter(
+      draft.houseId,
+      variant.role,
+      [...variant.defaultWeapons],
+      undefined,
+      variant.defaultArmor,
+      undefined,
+      undefined,
+      undefined,
+      variantId
+    );
+    nextFighter.cost = computeFighterCost(nextFighter, variant.cost);
     setDraft((prev) => ({
       ...prev,
       fighters: [...prev.fighters, nextFighter],
@@ -287,6 +351,60 @@ export function GangBuilderModal({
       ...f,
       specialMarketAccess: !f.specialMarketAccess,
     }));
+  };
+
+  const handleChangeAbhumanLineage = (lineage: AbhumanLineageId) => {
+    if (!selectedFighter || draft.houseId !== 'venators') return;
+    const armor = ARMOR_CATALOG[selectedFighter.armorId] || ARMOR_CATALOG.flak;
+    updateFighter(selectedFighter.id, (f) => {
+      const hasUndersuit = Boolean(f.wargear?.includes('armored_undersuit'));
+      const rawBase = {
+        ...house.baseStats[f.role],
+        sv: Math.max(2, Math.min(house.baseStats[f.role].sv, armor.save) - (hasUndersuit ? 1 : 0)),
+      };
+      const nextStats = applyAbhumanLineageStats(rawBase, lineage, f.role);
+      return {
+        ...f,
+        abhumanLineage: lineage,
+        stats: nextStats,
+      };
+    });
+  };
+
+  const handleChangeBruteVariant = (variantId: BruteVariantId) => {
+    if (!selectedFighter || selectedFighter.role !== 'Brute') return;
+    const bDef = BRUTE_VARIANTS[variantId];
+    if (!bDef) return;
+    updateFighter(selectedFighter.id, (f) => {
+      const hasUndersuit = Boolean(f.wargear?.includes('armored_undersuit'));
+      const armorSave = ARMOR_CATALOG[bDef.defaultArmor]?.save ?? bDef.stats.sv;
+      const nextStats = {
+        ...bDef.stats,
+        sv: Math.max(2, Math.min(bDef.stats.sv, armorSave) - (hasUndersuit ? 1 : 0)),
+      };
+      return {
+        ...f,
+        bruteVariantId: variantId,
+        armorId: bDef.defaultArmor,
+        weapons: [...bDef.defaultWeapons],
+        stats: nextStats,
+      };
+    });
+  };
+
+  const handleChangeOutcastArchetype = (archetype: OutcastArchetypeId) => {
+    if (!selectedFighter || draft.houseId !== 'outcasts' || selectedFighter.role !== 'Leader') return;
+    updateFighter(selectedFighter.id, (f) => {
+      const baseW = house.baseStats.Leader.w;
+      return {
+        ...f,
+        outcastArchetype: archetype,
+        stats: {
+          ...f.stats,
+          w: archetype === 'survivor' ? Math.max(4, baseW + 1) : baseW,
+        },
+      };
+    });
   };
 
   const handleApplySpyrerRigSet = (rigId: SpyrerRigId, choiceWeaponId: string) => {
@@ -461,7 +579,7 @@ export function GangBuilderModal({
               Custom Gang Forge
             </h2>
             <span className="hidden sm:inline text-[11px] text-[#94a3b8] truncate">
-              12 Factions · 7 Book Roles · Live Hierarchy Validation
+              {HOUSE_LIST.length} Factions · 7 Book Roles · Live Hierarchy Validation
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -578,7 +696,7 @@ export function GangBuilderModal({
 
                 <div className="sm:col-span-4">
                   <label className="block text-[10px] font-medium text-[#94a3b8] mb-0.5">
-                    House / Faction (All 12)
+                    House / Faction (All {HOUSE_LIST.length})
                   </label>
                   <select
                     value={draft.houseId}
@@ -725,6 +843,25 @@ export function GangBuilderModal({
                   ))}
                 </div>
 
+                {/* House Specialist Fighter Variant Quick-Add Buttons */}
+                {houseFighterVariants.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {houseFighterVariants.map((v) => (
+                      <button
+                        key={v.id}
+                        disabled={draft.fighters.length >= 10}
+                        onClick={() => handleAddVariantFighter(v.id)}
+                        title={`${v.name} (${v.role} Variant) — ${v.summary}`}
+                        className="min-h-[28px] px-2 rounded-md bg-[#221833] hover:bg-[#32224a] border border-[#6b21a8]/70 disabled:opacity-35 text-[#e9d5ff] text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <UserPlus className="w-3 h-3 text-[#c084fc]" />
+                        <span>{v.shortName}</span>
+                        <span className="font-mono-tabular text-[#d8b4fe]/80">{v.cost}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* Fighter List */}
                 <div className="divide-y divide-[#232c36] rounded-xl bg-[#161c24] border border-[#252f3b] overflow-hidden max-h-[340px] overflow-y-auto">
                   {draft.fighters.length === 0 ? (
@@ -749,6 +886,15 @@ export function GangBuilderModal({
                               {f.name}
                             </div>
                             <div className="text-[10px] text-[#8c9baa] truncate">
+                              {f.role === 'Brute' && f.bruteVariantId && BRUTE_VARIANTS[f.bruteVariantId]
+                                ? `${BRUTE_VARIANTS[f.bruteVariantId].shortName} · `
+                                : f.fighterVariantId && FIGHTER_VARIANTS[f.fighterVariantId]
+                                ? `${FIGHTER_VARIANTS[f.fighterVariantId].shortName} · `
+                                : f.houseId === 'outcasts' && f.role === 'Leader' && f.outcastArchetype
+                                ? `${OUTCAST_ARCHETYPES[f.outcastArchetype].shortLabel} · `
+                                : f.abhumanLineage && f.abhumanLineage !== 'human'
+                                ? `${ABHUMAN_LINEAGES[f.abhumanLineage].shortLabel} · `
+                                : ''}
                               {house.roleTitles[f.role]} ·{' '}
                               {f.weapons
                                 .map((w) => WEAPON_CATALOG[w]?.name)
@@ -828,10 +974,163 @@ export function GangBuilderModal({
                       </div>
                     </div>
 
+                    {/* Venator Per-Fighter Abhuman Lineage Selector */}
+                    {draft.houseId === 'venators' && (
+                      <div className="p-2 rounded-lg bg-[#0e1114] border border-[#232c36] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-[#8c9baa] font-medium">
+                            Abhuman Lineage
+                          </span>
+                          <span className="text-[10px] text-[#e89b2d] font-medium truncate">
+                            {ABHUMAN_LINEAGES[selectedFighter.abhumanLineage || 'human'].traitName}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1">
+                          {ABHUMAN_LINEAGE_LIST.map((lin) => {
+                            const currentLin = selectedFighter.abhumanLineage || 'human';
+                            const active = currentLin === lin.id;
+                            const delta = getAbhumanLineageCostDelta(lin.id, selectedFighter.role);
+                            return (
+                              <button
+                                key={lin.id}
+                                type="button"
+                                onClick={() => handleChangeAbhumanLineage(lin.id)}
+                                title={`${lin.name} (${lin.statSummary}) — ${lin.traitSummary}`}
+                                className={`min-h-[34px] px-1.5 py-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center leading-tight ${
+                                  active
+                                    ? 'bg-[#e89b2d] text-[#0e1114]'
+                                    : 'bg-[#161c24] text-[#cbd5e1] hover:bg-[#1f2936]'
+                                }`}
+                              >
+                                <span>{lin.shortLabel}</span>
+                                <span
+                                  className={`font-mono-tabular text-[9px] ${
+                                    active ? 'text-[#0e1114]/80' : 'text-[#8c9baa]'
+                                  }`}
+                                >
+                                  {delta === 0 ? 'Base' : delta > 0 ? `+${delta}Cr` : `${delta}Cr`}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[10px] text-[#94a3b8] leading-snug">
+                          {ABHUMAN_LINEAGES[selectedFighter.abhumanLineage || 'human'].traitSummary}{' '}
+                          <span className="text-[#64748b]">·</span>{' '}
+                          <span className="text-[#cbd5e1]">
+                            {ABHUMAN_LINEAGES[selectedFighter.abhumanLineage || 'human'].statSummary}
+                          </span>
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Iconic Brute Variant Picker (House-Exclusive + Universal Ambot & Servitor Ogryn) */}
+                    {selectedFighter.role === 'Brute' && (() => {
+                      const availBrutes = getAvailableBrutesForHouse(draft.houseId);
+                      const activeBruteId =
+                        selectedFighter.bruteVariantId || getDefaultBruteForHouse(draft.houseId);
+                      const activeBrute = BRUTE_VARIANTS[activeBruteId];
+                      return (
+                        <div className="p-2 rounded-lg bg-[#0e1114] border border-[#232c36] space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] text-[#8c9baa] font-medium">
+                              Iconic Brute Model
+                            </span>
+                            <span className="text-[10px] text-[#e89b2d] font-medium truncate">
+                              {activeBrute.passiveName}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                            {availBrutes.map((b) => {
+                              const isSel = activeBruteId === b.id;
+                              return (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  onClick={() => handleChangeBruteVariant(b.id)}
+                                  className={`min-h-[36px] px-2 py-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center leading-tight ${
+                                    isSel
+                                      ? 'bg-[#e89b2d] text-[#0e1114]'
+                                      : 'bg-[#161c24] text-[#cbd5e1] hover:bg-[#1f2936]'
+                                  }`}
+                                >
+                                  <span className="truncate max-w-full">{b.shortName}</span>
+                                  <span
+                                    className={`font-mono-tabular text-[9px] ${
+                                      isSel ? 'text-[#0e1114]/80' : 'text-[#8c9baa]'
+                                    }`}
+                                  >
+                                    {b.houseExclusive ? 'House' : 'Universal'} · {b.cost}Cr
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[10px] text-[#94a3b8] leading-snug">
+                            {activeBrute.passiveDesc}
+                          </p>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Underhive Outcasts Elevated Leader Archetype Picker */}
+                    {draft.houseId === 'outcasts' && selectedFighter.role === 'Leader' && (() => {
+                      const activeArch = selectedFighter.outcastArchetype || 'survivor';
+                      const archDef = OUTCAST_ARCHETYPES[activeArch];
+                      return (
+                        <div className="p-2 rounded-lg bg-[#0e1114] border border-[#232c36] space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] text-[#8c9baa] font-medium">
+                              Elevated Leader Archetype
+                            </span>
+                            <span className="text-[10px] text-[#e89b2d] font-medium truncate">
+                              {archDef.traitName}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1">
+                            {OUTCAST_ARCHETYPE_LIST.map((a) => {
+                              const isSel = activeArch === a.id;
+                              return (
+                                <button
+                                  key={a.id}
+                                  type="button"
+                                  onClick={() => handleChangeOutcastArchetype(a.id)}
+                                  className={`min-h-[34px] px-1.5 py-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap flex flex-col items-center justify-center leading-tight ${
+                                    isSel
+                                      ? 'bg-[#e89b2d] text-[#0e1114]'
+                                      : 'bg-[#161c24] text-[#cbd5e1] hover:bg-[#1f2936]'
+                                  }`}
+                                >
+                                  <span>{a.shortLabel}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[10px] text-[#94a3b8] leading-snug">
+                            {archDef.battleEffect}
+                          </p>
+                        </div>
+                      );
+                    })()}
+
                     {/* Compact Statline + Role Restriction Summary */}
                     <div className="text-[11px] font-mono-tabular text-[#cbd5e1] py-1.5 px-2.5 rounded-lg bg-[#0e1114] border border-[#232c36] flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                       <span className="text-white font-semibold">
-                        {house.roleTitles[selectedFighter.role]}
+                        {selectedFighter.role === 'Brute' && selectedFighter.bruteVariantId && BRUTE_VARIANTS[selectedFighter.bruteVariantId]
+                          ? `${BRUTE_VARIANTS[selectedFighter.bruteVariantId].name}`
+                          : selectedFighter.fighterVariantId && FIGHTER_VARIANTS[selectedFighter.fighterVariantId]
+                          ? `${FIGHTER_VARIANTS[selectedFighter.fighterVariantId].name}`
+                          : (
+                            <>
+                              {selectedFighter.abhumanLineage && selectedFighter.abhumanLineage !== 'human'
+                                ? `${ABHUMAN_LINEAGES[selectedFighter.abhumanLineage].shortLabel} · `
+                                : ''}
+                              {selectedFighter.houseId === 'outcasts' && selectedFighter.role === 'Leader' && selectedFighter.outcastArchetype
+                                ? `${OUTCAST_ARCHETYPES[selectedFighter.outcastArchetype].shortLabel} · `
+                                : ''}
+                              {house.roleTitles[selectedFighter.role]}
+                            </>
+                          )}
                       </span>
                       <span className="text-[#475569]">·</span>
                       <span>M{selectedFighter.stats.m * 2}"</span>
@@ -1250,20 +1549,29 @@ export function GangBuilderModal({
                             </label>
                           )}
                         </div>
-                        <div className="flex items-center gap-1 overflow-x-auto">
-                          {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
-                            <button
-                              key={cat}
-                              onClick={() => setWeaponCat(cat)}
-                              className={`px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap ${
-                                weaponCat === cat
-                                  ? 'bg-[#e89b2d] text-[#0e1114]'
-                                  : 'bg-[#0e1114] text-[#94a3b8] hover:text-white'
-                              }`}
-                            >
-                              {cat}
-                            </button>
-                          ))}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={weaponSearch}
+                            onChange={(e) => setWeaponSearch(e.target.value)}
+                            placeholder="Search..."
+                            className="h-6 w-28 sm:w-32 px-2 rounded bg-[#0e1114] border border-[#2a3440] text-[10px] text-white placeholder:text-[#64748b] focus:outline-none focus:border-[#e89b2d]"
+                          />
+                          <div className="flex items-center gap-1 overflow-x-auto">
+                            {(['All', 'Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'] as const).map((cat) => (
+                              <button
+                                key={cat}
+                                onClick={() => setWeaponCat(cat)}
+                                className={`px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap ${
+                                  weaponCat === cat
+                                    ? 'bg-[#e89b2d] text-[#0e1114]'
+                                    : 'bg-[#0e1114] text-[#94a3b8] hover:text-white'
+                                }`}
+                              >
+                                {cat}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
 

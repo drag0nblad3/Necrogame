@@ -80,9 +80,86 @@
   will-change: transform, opacity;
 }
 
+@keyframes underhive-round-banner-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -14px, 0) scaleX(0.92);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scaleX(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -8px, 0) scaleX(0.97);
+  }
+}
+
+.animate-round-banner {
+  animation: underhive-round-banner-in 2.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes underhive-kill-caption-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 14px, 0) scale(0.96);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, 8px, 0) scale(0.98);
+  }
+}
+
+.animate-kill-caption {
+  animation: underhive-kill-caption-in 1.95s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes underhive-impact-vignette {
+  0% {
+    opacity: 0.72;
+  }
+  25% {
+    opacity: 0.48;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-impact-vignette {
+  animation: underhive-impact-vignette 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity;
+}
+
+.cinema-letterbox-bar {
+  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 240ms ease;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-turn-banner {
+  .animate-turn-banner,
+  .animate-round-banner,
+  .animate-kill-caption,
+  .animate-impact-vignette {
     animation: none;
+  }
+
+  .cinema-letterbox-bar {
+    display: none;
   }
 
   button:not(:disabled):active,

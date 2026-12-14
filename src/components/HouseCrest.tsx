@@ -114,6 +114,33 @@ export function HouseCrest({ houseId, size = 32, className = '' }: HouseCrestPro
           <path d="M26 12L31 9M28 16L33 15M27 21L32 22" stroke={accent} strokeWidth="1.6" />
         </>
       )}
+      {houseId === 'chaos_helot' && (
+        <>
+          <circle cx="20" cy="20" r="6" stroke={stroke} strokeWidth="2" fill="none" />
+          <path
+            d="M20 6V14M20 26V34M6 20H14M26 20H34M10 10L15.5 15.5M24.5 24.5L30 30M30 10L24.5 15.5M15.5 24.5L10 30"
+            stroke={accent}
+            strokeWidth="1.8"
+          />
+          <circle cx="20" cy="20" r="2.2" fill={stroke} />
+        </>
+      )}
+      {houseId === 'venators' && (
+        <>
+          <circle cx="20" cy="20" r="9.5" stroke={stroke} strokeWidth="2" fill="none" />
+          <path d="M20 6V13M20 27V34M6 20H13M27 20H34" stroke={accent} strokeWidth="2" />
+          <polygon points="20,14 25,20 20,26 15,20" stroke={stroke} strokeWidth="1.8" fill="none" />
+          <circle cx="20" cy="20" r="2" fill={accent} />
+        </>
+      )}
+      {houseId === 'outcasts' && (
+        <>
+          <path d="M9 26L13 13L20 19L27 13L31 26H9Z" stroke={stroke} strokeWidth="2" fill="none" />
+          <path d="M13 29H27" stroke={accent} strokeWidth="2.2" />
+          <path d="M15 22L25 22" stroke={accent} strokeWidth="1.6" />
+          <circle cx="20" cy="11" r="2.2" fill={accent} />
+        </>
+      )}
     </svg>
   );
 }

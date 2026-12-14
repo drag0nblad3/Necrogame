@@ -10,7 +10,10 @@ export type HouseId =
   | 'nomads'
   | 'squats'
   | 'spyrers'
-  | 'genestealer';
+  | 'genestealer'
+  | 'chaos_helot'
+  | 'venators'
+  | 'outcasts';
 
 export type PlayMode = 'solo' | 'hotseat';
 
@@ -23,29 +26,271 @@ export type FighterRole =
   | 'Juve'
   | 'Brute';
 
+export type SkillTreeId =
+  | 'Agility'
+  | 'Brawn'
+  | 'Combat'
+  | 'Cunning'
+  | 'Ferocity'
+  | 'Leadership'
+  | 'Savant'
+  | 'Shooting'
+  | 'House';
+
 export type SkillId =
-  | 'overwatch'
-  | 'nerves_of_steel'
+  // Agility (6)
   | 'spring_up'
-  | 'fast_shot'
-  | 'true_grit'
+  | 'dodge'
+  | 'catfall'
+  | 'clamber'
+  | 'mighty_leap'
+  | 'sprint'
+  // Brawn (6)
+  | 'bulging_biceps'
+  | 'bull_charge'
+  | 'crushing_blow'
+  | 'headbutt'
+  | 'hurl'
+  | 'iron_jaw'
+  // Combat (6)
+  | 'combat_master'
+  | 'counter_attack'
+  | 'disarm'
+  | 'parry'
+  | 'rain_of_blows'
+  | 'step_aside'
+  // Cunning (6)
+  | 'backstab'
+  | 'escape_artist'
+  | 'evade'
   | 'infiltrate'
+  | 'lie_low'
+  | 'overwatch'
+  // Ferocity (6)
+  | 'berserker'
+  | 'fearsome'
+  | 'impetuous'
+  | 'nerves_of_steel'
+  | 'true_grit'
+  | 'unstoppable'
+  // Leadership (6)
+  | 'commanding_presence'
+  | 'inspirational'
+  | 'iron_will_skill'
+  | 'mentor'
+  | 'overseer'
+  | 'regroup'
+  // Savant (6)
+  | 'ballistics_expert'
+  | 'connected'
+  | 'fixer'
+  | 'medicae'
+  | 'munitioneer'
+  | 'savvy_trader'
+  // Shooting (6)
+  | 'fast_shot'
+  | 'gunfighter'
   | 'hip_shooting'
-  | 'combat_master';
+  | 'marksman'
+  | 'precision_shot'
+  | 'trick_shot'
+  // House / Faction Specialty (12)
+  | 'finesse_combat_virtuoso'
+  | 'muscle_ironman'
+  | 'tech_weaponsmith'
+  | 'bravado_big_brother'
+  | 'piety_devotional_frenzy'
+  | 'obfuscation_faceless'
+  | 'drill_got_your_six'
+  | 'savagery_slaughterborn'
+  | 'wastes_born_in_the_saddle'
+  | 'wisdom_dependable_like_kin'
+  | 'spire_hunting_instinct'
+  | 'underhive_scavenger_king';
 
 export type TacticsCardId =
+  // 6 Shared Underdog / Universal Tactics Cards
   | 'click'
   | 'lucky_find'
   | 'combat_stimms'
   | 'chain_activation'
   | 'smoke_screen'
-  | 'iron_will';
+  | 'iron_will'
+  // 14 Signature House Tactics Cards
+  | 'escher_chems_of_war'
+  | 'goliath_adrenaline_surge'
+  | 'vansaar_overcharged_capacitors'
+  | 'orlock_grit_and_iron'
+  | 'cawdor_path_of_the_doomed'
+  | 'delaque_lights_out'
+  | 'enforcers_breach_and_clear'
+  | 'corpsegrinder_bloodlust_frenzy'
+  | 'nomads_dust_veil'
+  | 'squats_grudge_settled'
+  | 'spyrers_apex_ambush'
+  | 'genestealer_lurking_horror'
+  | 'chaos_dark_benediction'
+  | 'venators_dead_or_alive'
+  | 'outcasts_scum_swarm';
 
 export interface TacticsCard {
   id: TacticsCardId;
   name: string;
   summary: string;
   targetMode: 'self' | 'enemy' | 'instant';
+  houseId?: HouseId;
+}
+
+export type ChaosPatronId = 'khorne' | 'nurgle' | 'tzeentch' | 'slaanesh';
+
+export type AbhumanLineageId = 'human' | 'beastman' | 'ogryn' | 'squat' | 'ratling';
+
+export type OutcastArchetypeId = 'survivor' | 'gunslinger' | 'mastermind' | 'wyrd';
+
+export type BruteVariantId =
+  | 'ambot'
+  | 'servitor_ogryn'
+  | 'khimerix'
+  | 'zerker'
+  | 'arachni_rig'
+  | 'orlock_lugger'
+  | 'stig_shambler'
+  | 'piscean_spektor'
+  | 'sanctioner'
+  | 'corpse_harvester'
+  | 'arthromite_duneskuttler'
+  | 'exo_driller'
+  | 'genestealer_aberrant'
+  | 'chaos_spawn_brute'
+  | 'outcast_mutated_ogryn';
+
+export type FighterVariantId =
+  | 'escher_matriarch'
+  | 'escher_death_maiden'
+  | 'goliath_stimmer'
+  | 'vansaar_archeotek'
+  | 'vansaar_neotek'
+  | 'orlock_arms_master'
+  | 'orlock_wrecker'
+  | 'cawdor_redemptionist_priest'
+  | 'cawdor_deacon'
+  | 'delaque_nacht_ghul'
+  | 'delaque_psy_gheist'
+  | 'enforcer_subjugator_sergeant'
+  | 'enforcer_subjugator_patrolman'
+  | 'corpse_initiate'
+  | 'nomad_stormcaller'
+  | 'squat_exo_master'
+  | 'spyrer_sovereign'
+  | 'gsc_alpha'
+  | 'gsc_adept'
+  | 'chaos_witch'
+  | 'outcast_wyrd';
+
+export type AllianceCategory = 'merchant_guild' | 'criminal_org' | 'noble_house';
+
+export type CampaignMode = 'dominion' | 'law_and_misrule' | 'underhells';
+
+export type GuildAllianceId =
+  // Merchant Guilds
+  | 'water_guild'
+  | 'promethium_guild'
+  | 'corpse_guild'
+  | 'slave_guild'
+  | 'coin_guild'
+  // Criminal Organizations
+  | 'cold_traders'
+  | 'psi_syndica'
+  | 'narco_lords'
+  | 'imperial_imposters'
+  // Noble Houses
+  | 'house_greim'
+  | 'house_ulanti'
+  | 'house_koiron'
+  | 'house_ran_lo';
+
+export interface GuildAllianceState {
+  guildId: GuildAllianceId;
+  standing: 'loyal' | 'favored' | 'strained';
+  cyclesHeld: number;
+  brokePact?: boolean;
+  tributeOwed?: number;
+}
+
+export type DramatisPersonaeId =
+  | 'kal_jerico'
+  | 'mad_donna'
+  | 'krotos_hark'
+  | 'yar_umbra'
+  | 'gor_half_horn'
+  | 'eyros_slagmyst'
+  | 'scabs'
+  | 'belladonna'
+  | 'baertrum_arturos'
+  | 'slate_merdena'
+  | 'thaetos_23_2'
+  | 'grendl_grendlsen';
+
+export type SubPlotId =
+  | 'assassinate_officer'
+  | 'hold_high_ground'
+  | 'loot_and_pillage'
+  | 'no_mercy'
+  | 'blood_feud'
+  | 'sabotage_supply'
+  | 'first_blood'
+  | 'stealth_strike'
+  | 'trial_by_fire'
+  | 'stand_your_ground'
+  | 'bounty_hunt'
+  | 'relic_recovery';
+
+export interface ActiveSubPlotState {
+  id: SubPlotId;
+  progress: number;
+  target: number;
+  completed: boolean;
+}
+
+export type BadzoneConditionId =
+  | 'standard'
+  | 'pitch_black'
+  | 'toxic_sump'
+  | 'hive_quake'
+  | 'acid_rain'
+  | 'ripperjack_nest';
+
+export type BadzoneEventId =
+  | 'calm'
+  | 'power_outage'
+  | 'sump_gas_drift'
+  | 'hive_quake'
+  | 'acid_rain'
+  | 'ripperjack_swarm'
+  | 'promethium_leak';
+
+export interface ActiveBadzoneEvent {
+  id: BadzoneEventId;
+  roll: number;
+  name: string;
+  summary: string;
+  roundTriggered: number;
+}
+
+export interface ToxicGasCloud {
+  id: string;
+  x: number;
+  z: number;
+  elevation: number;
+  roundsLeft: number;
+}
+
+export interface SwarmHazard {
+  id: string;
+  x: number;
+  z: number;
+  elevation: number;
+  roundsLeft: number;
 }
 
 export type WargearId =
@@ -56,7 +301,19 @@ export type WargearId =
   | 'armored_undersuit'
   | 'refractor_field'
   | 'grapple_launcher'
-  | 'assault_shield';
+  | 'assault_shield'
+  | 'cameleoline_cloak'
+  | 'conversion_field'
+  | 'displacer_field'
+  | 'bio_booster'
+  | 'medicae_kit'
+  | 'drop_rig'
+  | 'grav_chute'
+  | 'filter_plugs'
+  | 'blindsnake_pouch'
+  | 'ammo_belt'
+  | 'frenzon_collar'
+  | 'web_solvent';
 
 export type ExoticBeastId =
   | 'phyrr_cat'
@@ -64,7 +321,12 @@ export type ExoticBeastId =
   | 'cyber_mastiff'
   | 'sheen_bird'
   | 'psychic_familiar'
-  | 'cyber_arachnid';
+  | 'cyber_arachnid'
+  | 'grapplehawk'
+  | 'millisaurs'
+  | 'giant_rat'
+  | 'psyber_eagle'
+  | 'phelynx';
 
 export interface ExoticBeastDef {
   id: ExoticBeastId;
@@ -80,7 +342,14 @@ export type WeaponAttachmentId =
   | 'telescopic_sight'
   | 'dumdum_rounds'
   | 'inferno_ammo'
-  | 'manstopper_shells';
+  | 'manstopper_shells'
+  | 'mono_sight'
+  | 'las_projector'
+  | 'suspensor_web'
+  | 'hotshot_las_pack'
+  | 'rad_rounds'
+  | 'executioner_ammo'
+  | 'gunshroud';
 
 export interface WeaponAttachmentDef {
   id: WeaponAttachmentId;
@@ -98,7 +367,12 @@ export type BionicId =
   | 'ocular_cyber'
   | 'cranial_cyber'
   | 'motive_cyber'
-  | 'torsonic_cyber';
+  | 'torsonic_cyber'
+  | 'bionic_heart'
+  | 'bionic_chest'
+  | 'lobo_chip'
+  | 'servo_harness'
+  | 'sub_dermal_armor';
 
 export interface BionicDef {
   id: BionicId;
@@ -150,18 +424,106 @@ export interface WargearItem {
   description: string;
 }
 
-export type WyrdPowerId = 'hypnosis' | 'mind_control' | 'psychic_shroud';
+export type WyrdDisciplineId =
+  | 'biomancy'
+  | 'chronomancy'
+  | 'pyromancy'
+  | 'telekinesis'
+  | 'telepathy'
+  | 'technomancy'
+  | 'madness'
+  | 'delusion'
+  | 'darkness'
+  | 'cult_warp';
+
+export type WyrdPowerId =
+  // Biomancy (6)
+  | 'iron_arm'
+  | 'quickening'
+  | 'arachnosis'
+  | 'flesh_mend'
+  | 'hammerhand'
+  | 'bio_lightning'
+  // Chronomancy (6)
+  | 'freeze_time'
+  | 'chrono_crystal'
+  | 'echoes_of_the_past'
+  | 'snap_back'
+  | 'time_warp'
+  | 'warp_speed'
+  // Pyromancy (6)
+  | 'scouring'
+  | 'flame_blast'
+  | 'fire_shield'
+  | 'molten_beam'
+  | 'spontaneous_combustion'
+  | 'wall_of_flame'
+  // Telekinesis (6)
+  | 'assail'
+  | 'dark_shield'
+  | 'crush'
+  | 'force_blast'
+  | 'levitation'
+  | 'shockwave'
+  // Telepathy (6)
+  | 'hypnosis'
+  | 'mind_control'
+  | 'psychic_shroud'
+  | 'hallucinations'
+  | 'maddening_visions'
+  | 'terrifying_scream'
+  // Technomancy (6)
+  | 'sabotage_weapon'
+  | 'overcharge_weapon'
+  | 'machine_curse'
+  | 'repair_automaton'
+  | 'scrambler_field'
+  | 'telemetry_link'
+  // Delaque Psychoterica — Madness (3)
+  | 'penumbral_mirror'
+  | 'eternal_slumber'
+  | 'suicidal_embrace'
+  // Delaque Psychoterica — Delusion (3)
+  | 'unbreakable_mirror'
+  | 'phantom_whisper'
+  | 'false_orders'
+  // Delaque Psychoterica — Darkness (3)
+  | 'spatial_psychosis'
+  | 'void_siphon'
+  | 'shadow_step'
+  // Cult / Chaos / Genestealer Warp (3)
+  | 'warp_strength'
+  | 'mass_hypnosis'
+  | 'warp_flame_storm';
 
 export interface WyrdPower {
   id: WyrdPowerId;
   name: string;
+  discipline: WyrdDisciplineId;
   houses: HouseId[];
-  targetMode: 'enemy' | 'self';
+  universal?: boolean;
+  targetMode: 'enemy' | 'self' | 'ally';
   rangeTiles: number;
   summary: string;
 }
 
-export type HangerOnId = 'ammo_jack' | 'rogue_doc' | 'slopper' | 'hive_scum' | 'bounty_hunter';
+export type HangerOnId =
+  | 'ammo_jack'
+  | 'rogue_doc'
+  | 'slopper'
+  | 'hive_scum'
+  | 'bounty_hunter'
+  | 'dome_runner'
+  | 'propagandist'
+  | 'agitator'
+  | 'whisper_merchant'
+  | 'scabber'
+  | 'cadaver_merchant'
+  | 'bullet_merchant'
+  | 'hive_watcher'
+  | 'chymist'
+  | 'heretek'
+  | 'pit_slave_merc';
 
 export interface HangerOnDef {
   id: HangerOnId;
@@ -266,6 +628,14 @@ export interface Fighter {
   geneSmith?: 'natborn' | 'vatborn';
   rigUpgrades?: number;
   isMercenary?: boolean;
+  dramatisId?: DramatisPersonaeId;
+  venatorLegacy?: HouseId;
+  abhumanLineage?: AbhumanLineageId;
+  outcastArchetype?: OutcastArchetypeId;
+  bruteVariantId?: BruteVariantId;
+  fighterVariantId?: FighterVariantId;
+  wyrdPowers?: WyrdPowerId[];
+  chaosSpawn?: boolean;
   specialMarketAccess?: boolean;
   xp: number;
   advances: number;
@@ -351,7 +721,7 @@ export interface HouseDefinition {
   name: string;
   shortName: string;
   epithet: string;
-  category: 'Clan House' | 'Hive Faction';
+  category: 'Clan House' | 'Hive Faction' | 'Outlaw Faction';
   summary: string;
   houseRuleName: string;
   houseRuleDesc: string;
@@ -374,7 +744,10 @@ export interface HouseDefinition {
     | 'nomad'
     | 'squat'
     | 'spyrer'
-    | 'cult';
+    | 'cult'
+    | 'chaos_helot'
+    | 'venator'
+    | 'outcasts';
   baseStats: Record<FighterRole, FighterStats>;
   roleCosts: Record<FighterRole, number>;
   roleTitles: Record<FighterRole, string>;
@@ -395,7 +768,11 @@ export type MissionId =
   | 'looters'
   | 'ambush'
   | 'sabotage'
-  | 'sneak_attack';
+  | 'sneak_attack'
+  | 'rescue_mission'
+  | 'border_dispute'
+  | 'caravan_heist'
+  | 'king_of_the_spire';
 
 export interface BookMission {
   id: MissionId;
@@ -502,6 +879,36 @@ export interface SkirmishFighter {
   blessedDevotion?: boolean;
   chemElixir?: string;
   geneSmith?: 'natborn' | 'vatborn';
+  dramatisId?: DramatisPersonaeId;
+  venatorLegacy?: HouseId;
+  abhumanLineage?: AbhumanLineageId;
+  outcastArchetype?: OutcastArchetypeId;
+  bruteVariantId?: BruteVariantId;
+  fighterVariantId?: FighterVariantId;
+  wyrdPowers?: WyrdPowerId[];
+  chaosSpawn?: boolean;
+  isCaptive?: boolean;
+  captiveFreed?: boolean;
+  darkShieldActive?: boolean;
+  ironArmActive?: boolean;
+  quickenedActive?: boolean;
+  arachnosisActive?: boolean;
+  hammerhandActive?: boolean;
+  fireShieldActive?: boolean;
+  levitatingActive?: boolean;
+  overchargeActive?: boolean;
+  scramblerActive?: boolean;
+  telemetryActive?: boolean;
+  unbreakableMirrorActive?: boolean;
+  warpStrengthActive?: boolean;
+  chronoSlowed?: boolean;
+  bioBoosterUsed?: boolean;
+  ablativeUsed?: boolean;
+  bombRatUsed?: boolean;
+  overseerUsedThisRound?: boolean;
+  spireKillApUsed?: boolean;
+  slaughterbornStacks?: number;
+  houseCardBuff?: string;
   skills: SkillId[];
   actionsRemaining: number;
   activated: boolean;
@@ -569,6 +976,17 @@ export interface SkirmishVfxEvent {
   isBlast?: boolean;
   isTemplate?: boolean;
   isJammed?: boolean;
+  isPinned?: boolean;
+  isFleshWound?: boolean;
+  isSeriouslyInjured?: boolean;
+  isOverwatch?: boolean;
+  isFirstBlood?: boolean;
+  isWyrd?: boolean;
+  isHighGround?: boolean;
+  isExecution?: boolean;
+  weaponName?: string;
+  killerName?: string;
+  victimName?: string;
   secondaryPoints?: { x: number; y: number; z: number }[];
 }
 
@@ -644,6 +1062,35 @@ export interface SkirmishState {
   enemyAncestry?: SquatAncestryId;
   playerBloodFeast?: boolean;
   enemyBloodFeast?: boolean;
+  // Grand Campaign Expansion: House Tactics, Guilds, Sub-Plots, Badzones & New Scenarios
+  playerHouseCards?: TacticsCardId[];
+  enemyHouseCards?: TacticsCardId[];
+  playerSubPlot?: ActiveSubPlotState | null;
+  enemySubPlot?: ActiveSubPlotState | null;
+  playerGuildAlliance?: GuildAllianceId | null;
+  enemyGuildAlliance?: GuildAllianceId | null;
+  playerChaosPatron?: ChaosPatronId | null;
+  enemyChaosPatron?: ChaosPatronId | null;
+  playerDarkRitualActive?: boolean;
+  enemyDarkRitualActive?: boolean;
+  playerVenatorLegacy?: HouseId | null;
+  enemyVenatorLegacy?: HouseId | null;
+  playerOutcastArchetype?: OutcastArchetypeId | null;
+  enemyOutcastArchetype?: OutcastArchetypeId | null;
+  campaignMode?: CampaignMode;
+  badzoneCondition?: BadzoneConditionId;
+  badzoneEventsEnabled?: boolean;
+  activeBadzoneEvent?: ActiveBadzoneEvent | null;
+  toxicGasClouds?: ToxicGasCloud[];
+  swarmHazards?: SwarmHazard[];
+  acidRainActive?: boolean;
+  quakeTriggerSeq?: number;
+  // New scenario state (Rescue Mission, Caravan Heist, King of the Spire, Border Dispute)
+  rescueCagePos?: { x: number; z: number; elevation: number } | null;
+  captiveFreed?: boolean;
+  captiveExtracted?: boolean;
+  spirePoints?: { player: number; enemy: number };
+  bountyKills?: { player: number; enemy: number };
   status: 'active' | 'victory' | 'defeat';
   endReason?: string;
   logs: CombatLogEntry[];
@@ -669,6 +1116,7 @@ export interface Territory {
   reputationBonus: number;
   boonTitle: string;
   boonDesc: string;
+  badzoneCondition?: BadzoneConditionId;
 }
 
 export interface RivalGang {
@@ -707,11 +1155,20 @@ export interface CampaignPlayerGang {
   meatStash?: number;
   bloodFeastReady?: boolean;
   squatAncestry?: SquatAncestryId;
+  guildAlliance?: GuildAllianceState | null;
+  hiredDramatis?: DramatisPersonaeId | null;
+  chaosPatron?: ChaosPatronId | null;
+  darkRitualActive?: boolean;
+  venatorLegacy?: HouseId | null;
+  outcastArchetype?: OutcastArchetypeId | null;
+  houseFavoursUsedCycle?: number;
+  dataCrystals?: number;
 }
 
 export interface CampaignState {
   id: string;
   mode?: PlayMode; // defaults to 'solo' for legacy saves
+  campaignMode?: CampaignMode; // defaults to 'dominion' for legacy saves
   players?: CampaignPlayerGang[]; // present in hot-seat campaigns (and synced for solo)
   activePlayerIndex?: number; // index into players[] for hot-seat turn rotation
   gangName: string;
@@ -732,6 +1189,15 @@ export interface CampaignState {
   meatStash?: number;
   bloodFeastReady?: boolean;
   squatAncestry?: SquatAncestryId;
+  guildAlliance?: GuildAllianceState | null;
+  hiredDramatis?: DramatisPersonaeId | null;
+  chaosPatron?: ChaosPatronId | null;
+  darkRitualActive?: boolean;
+  venatorLegacy?: HouseId | null;
+  outcastArchetype?: OutcastArchetypeId | null;
+  houseFavoursUsedCycle?: number;
+  dataCrystals?: number;
+  underhellsThreat?: number;
   territories: Territory[];
   rivals: RivalGang[];
   history: { cycle: number; summary: string; outcome: 'win' | 'loss' | 'event' }[];
@@ -745,6 +1211,9 @@ export interface PostBattleGangSummary {
   reputationDelta: number;
   capturedFighterName?: string;
   rescuedFighterName?: string;
+  subPlotSummary?: string;
+  guildTestSummary?: string;
+  factionNote?: string;
   fighterReports: {
     fighterId: string;
     name: string;
@@ -766,6 +1235,9 @@ export interface PostBattleReport {
   claimedByName?: string;
   creditsEarned: number;
   reputationDelta: number;
+  subPlotSummary?: string;
+  guildTestSummary?: string;
+  factionNote?: string;
   fighterReports: {
     fighterId: string;
     name: string;

@@ -1,4 +1,22 @@
-import { Fighter, FighterRole, HouseDefinition, HouseId } from '../types/game';
+import {
+  AbhumanLineageId,
+  BruteVariantId,
+  Fighter,
+  FighterRole,
+  FighterVariantId,
+  HouseDefinition,
+  HouseId,
+  OutcastArchetypeId,
+} from '../types/game';
+import {
+  applyAbhumanLineageStats,
+  applyBruteVariantStats,
+  BRUTE_VARIANTS,
+  FIGHTER_VARIANTS,
+  getAbhumanLineageCostDelta,
+  getDefaultBruteForHouse,
+  pickAbhumanName,
+} from './expansionContent';
 import { ARMOR_CATALOG, WEAPON_CATALOG } from './weapons';
 import { getDefaultSkillsForRole } from './skills';
 
@@ -489,6 +507,126 @@ export const HOUSES: Record<HouseId, HouseDefinition> = {
     },
     namePool: ['Vexor', 'Kallik', 'Syrak', 'Mordra', 'Nephys', 'Drak', 'Zelith', 'Chitin', 'Orvak', 'Yssra', 'Tarn'],
   },
+  chaos_helot: {
+    id: 'chaos_helot',
+    name: 'Chaos Helot Cult',
+    shortName: 'Chaos Helots',
+    epithet: 'Outlaw Devotees of the Ruinous Powers',
+    category: 'Outlaw Faction',
+    summary: 'Fanatical outlaw heretics performing Dark Rituals for Chaos Favours, led by a Cult Demagogue, psychic Cult Witch, and mutated Chaos Spawn.',
+    houseRuleName: 'Dark Ritual & Chaos Favour',
+    houseRuleDesc: 'Outlaw cultists who dedicate Dark Rituals to Khorne, Nurgle, Tzeentch, or Slaanesh—risking Chaos Spawn mutation.',
+    primaryColor: '#e11d48',
+    secondaryColor: '#f59e0b',
+    accentColor: '#fb7185',
+    armorHex: 0x3b0a14,
+    clothHex: 0x1c1917,
+    accentHex: 0xd97706,
+    skinHex: 0xbda199,
+    silhouette: 'chaos_helot',
+    defaultArmor: 'cult_robes',
+    signatureWeapons: ['chaos_ritual_blade', 'autogun', 'heavy_flamer', 'hand_flamer', 'mutated_claws'],
+    roleTitles: {
+      Leader: 'Cult Demagogue',
+      Champion: 'Cult Disciple',
+      Specialist: 'Cult Witch',
+      Ganger: 'Helot Cultist',
+      Prospect: 'Icon Bearer',
+      Juve: 'Acolyte Neophyte',
+      Brute: 'Chaos Spawn',
+    },
+    roleCosts: { Leader: 120, Champion: 85, Specialist: 90, Ganger: 45, Prospect: 50, Juve: 25, Brute: 185 },
+    baseStats: {
+      Leader: { m: 3, ws: 3, bs: 3, s: 3, t: 3, w: 2, i: 3, a: 2, ld: 5, cl: 5, sv: 6 },
+      Champion: { m: 3, ws: 3, bs: 3, s: 3, t: 3, w: 2, i: 3, a: 2, ld: 6, cl: 6, sv: 6 },
+      Specialist: { m: 3, ws: 4, bs: 3, s: 3, t: 3, w: 2, i: 3, a: 1, ld: 5, cl: 5, sv: 6 },
+      Ganger: { m: 3, ws: 4, bs: 4, s: 3, t: 3, w: 1, i: 4, a: 1, ld: 7, cl: 7, sv: 6 },
+      Prospect: { m: 3, ws: 4, bs: 4, s: 3, t: 3, w: 1, i: 3, a: 1, ld: 6, cl: 6, sv: 6 },
+      Juve: { m: 3, ws: 4, bs: 5, s: 3, t: 3, w: 1, i: 4, a: 1, ld: 8, cl: 7, sv: 7 },
+      Brute: { m: 3, ws: 3, bs: 6, s: 6, t: 5, w: 4, i: 4, a: 4, ld: 8, cl: 4, sv: 5 },
+    },
+    namePool: ['Malakor', 'Vexis', 'Mordrak', 'Sableth', 'Korvax', 'Zhar', 'Nyxara', 'Blight', 'Vorne', 'Kaelith'],
+  },
+  venators: {
+    id: 'venators',
+    name: 'Venator Bounty Hunters',
+    shortName: 'Venators',
+    epithet: 'Licensed Outland Killers & Guild Trackers',
+    category: 'Outlaw Faction',
+    summary: 'Hard-bitten bands of mismatched bounty hunters claiming House Legacies, custom weaponry, and rich Bounty Claims on rival Leaders.',
+    houseRuleName: 'House Legacy & Bounty Claim',
+    houseRuleDesc: 'Adopt a Clan House Legacy passive trait and earn +35 Cr Bounty Claims whenever you take enemy Officers Out of Action.',
+    primaryColor: '#f59e0b',
+    secondaryColor: '#38bdf8',
+    accentColor: '#fbbf24',
+    armorHex: 0x292524,
+    clothHex: 0x713f12,
+    accentHex: 0x38bdf8,
+    skinHex: 0xc99c7e,
+    silhouette: 'venator',
+    defaultArmor: 'bounty_coat',
+    signatureWeapons: ['venator_carbine', 'boltgun', 'sniper_long_las', 'dueling_saber', 'plasma_pistol'],
+    roleTitles: {
+      Leader: 'Hunt Leader',
+      Champion: 'Hunt Champion',
+      Specialist: 'Tracker-Sniper',
+      Ganger: 'Hunter',
+      Prospect: 'Bounty Scout',
+      Juve: 'Spotter',
+      Brute: 'Ogryn Bodyguard',
+    },
+    roleCosts: { Leader: 140, Champion: 110, Specialist: 85, Ganger: 65, Prospect: 60, Juve: 40, Brute: 205 },
+    baseStats: {
+      Leader: { m: 3, ws: 3, bs: 2, s: 3, t: 3, w: 3, i: 3, a: 3, ld: 5, cl: 5, sv: 5 },
+      Champion: { m: 3, ws: 3, bs: 3, s: 3, t: 3, w: 2, i: 3, a: 2, ld: 6, cl: 5, sv: 5 },
+      Specialist: { m: 3, ws: 4, bs: 2, s: 3, t: 3, w: 2, i: 3, a: 1, ld: 6, cl: 6, sv: 5 },
+      Ganger: { m: 3, ws: 4, bs: 3, s: 3, t: 3, w: 1, i: 3, a: 1, ld: 7, cl: 6, sv: 5 },
+      Prospect: { m: 4, ws: 4, bs: 3, s: 3, t: 3, w: 1, i: 3, a: 1, ld: 7, cl: 6, sv: 5 },
+      Juve: { m: 3, ws: 4, bs: 4, s: 3, t: 3, w: 1, i: 3, a: 1, ld: 8, cl: 7, sv: 6 },
+      Brute: { m: 3, ws: 3, bs: 5, s: 5, t: 5, w: 4, i: 4, a: 3, ld: 7, cl: 5, sv: 4 },
+    },
+    namePool: ['Vance', 'Jarek', 'Kora', 'Balthazar', 'Rook', 'Maren', 'Stryker', 'Dax', 'Riven', 'Locke'],
+  },
+  outcasts: {
+    id: 'outcasts',
+    name: 'Underhive Outcasts',
+    shortName: 'Outcasts',
+    epithet: 'Swarming Hive Scum & Elevated Renegades',
+    category: 'Outlaw Faction',
+    summary: 'Ragtag gangs of swarming Hive Scum rallied around a customizable Elevated Leader (Survivor, Gunslinger, Mastermind, or Rogue Wyrd).',
+    houseRuleName: 'Elevated Leader & Hive Scum Swarm',
+    houseRuleDesc: 'Choose an Elevated Leader Archetype and field cheap, expendable Hive Scum backed by ruthless Champions.',
+    primaryColor: '#a3e635',
+    secondaryColor: '#f59e0b',
+    accentColor: '#bef264',
+    armorHex: 0x363b2f,
+    clothHex: 0x57534e,
+    accentHex: 0xd97706,
+    skinHex: 0xc99f84,
+    silhouette: 'outcasts',
+    defaultArmor: 'flak',
+    signatureWeapons: ['autogun', 'sawn_off', 'stub_gun', 'laspistol', 'combat_shotgun'],
+    roleTitles: {
+      Leader: 'Outcast Leader',
+      Champion: 'Outcast Champion',
+      Specialist: 'Scum Specialist',
+      Ganger: 'Hive Scum',
+      Prospect: 'Underhive Runner',
+      Juve: 'Sump Rat',
+      Brute: 'Luther Ambot',
+    },
+    roleCosts: { Leader: 115, Champion: 80, Specialist: 50, Ganger: 30, Prospect: 35, Juve: 20, Brute: 210 },
+    baseStats: {
+      Leader: { m: 3, ws: 3, bs: 3, s: 3, t: 3, w: 3, i: 3, a: 2, ld: 5, cl: 5, sv: 6 },
+      Champion: { m: 3, ws: 3, bs: 3, s: 3, t: 3, w: 2, i: 3, a: 2, ld: 6, cl: 6, sv: 6 },
+      Specialist: { m: 3, ws: 4, bs: 3, s: 3, t: 3, w: 1, i: 3, a: 1, ld: 7, cl: 7, sv: 6 },
+      Ganger: { m: 3, ws: 4, bs: 4, s: 3, t: 3, w: 1, i: 4, a: 1, ld: 8, cl: 7, sv: 7 },
+      Prospect: { m: 4, ws: 4, bs: 4, s: 3, t: 3, w: 1, i: 3, a: 1, ld: 8, cl: 7, sv: 7 },
+      Juve: { m: 4, ws: 4, bs: 5, s: 3, t: 3, w: 1, i: 4, a: 1, ld: 8, cl: 8, sv: 7 },
+      Brute: { m: 2, ws: 3, bs: 5, s: 5, t: 5, w: 3, i: 4, a: 3, ld: 7, cl: 4, sv: 4 },
+    },
+    namePool: ['Rags', 'Skiv', 'Grifter', 'Cinder', 'Vex', 'Marrow', 'Patch', 'Knick', 'Sump-Jack', 'Bramble'],
+  },
 };
 
 export const HOUSE_LIST: HouseDefinition[] = Object.values(HOUSES);
@@ -500,34 +638,82 @@ export function createFighter(
   role: FighterRole,
   weaponIds: string[],
   customName?: string,
-  armorOverride?: string
+  armorOverride?: string,
+  abhumanLineage?: AbhumanLineageId,
+  bruteVariantId?: BruteVariantId,
+  outcastArchetype?: OutcastArchetypeId,
+  fighterVariantId?: FighterVariantId
 ): Fighter {
   const house = HOUSES[houseId];
-  const armorId = armorOverride || house.defaultArmor;
+  const variantDef = fighterVariantId ? FIGHTER_VARIANTS[fighterVariantId] : null;
+  const effectiveRole: FighterRole = variantDef ? variantDef.role : role;
+  const resolvedBruteVariant: BruteVariantId | undefined =
+    effectiveRole === 'Brute' ? bruteVariantId || getDefaultBruteForHouse(houseId) : undefined;
+  const bruteDef = resolvedBruteVariant ? BRUTE_VARIANTS[resolvedBruteVariant] : null;
+  const resolvedOutcastArchetype: OutcastArchetypeId | undefined =
+    houseId === 'outcasts' && effectiveRole === 'Leader' ? outcastArchetype || 'survivor' : undefined;
+
+  const finalWeapons = weaponIds.length > 0 ? weaponIds : variantDef ? [...variantDef.defaultWeapons] : [];
+  const armorId =
+    armorOverride ||
+    (variantDef ? variantDef.defaultArmor : bruteDef ? bruteDef.defaultArmor : house.defaultArmor);
   const armor = ARMOR_CATALOG[armorId] || ARMOR_CATALOG.flak;
-  const baseStats = { ...house.baseStats[role], sv: Math.min(house.baseStats[role].sv, armor.save) };
-  const weaponsCost = weaponIds.reduce((sum, wid) => sum + (WEAPON_CATALOG[wid]?.cost ?? 0), 0);
+  const effectiveLineage: AbhumanLineageId | undefined =
+    houseId === 'venators'
+      ? abhumanLineage || (effectiveRole === 'Brute' ? 'ogryn' : 'human')
+      : undefined;
+  const rawBase = variantDef
+    ? { ...variantDef.stats, sv: Math.min(variantDef.stats.sv, armor.save) }
+    : bruteDef
+    ? { ...applyBruteVariantStats(house.baseStats[effectiveRole], resolvedBruteVariant), sv: Math.min(bruteDef.stats.sv, armor.save) }
+    : { ...house.baseStats[effectiveRole], sv: Math.min(house.baseStats[effectiveRole].sv, armor.save) };
+  const baseStats = effectiveLineage
+    ? applyAbhumanLineageStats(rawBase, effectiveLineage, effectiveRole)
+    : rawBase;
+  if (resolvedOutcastArchetype === 'survivor') {
+    baseStats.w = Math.max(baseStats.w, 4);
+  }
+  const lineageCostDelta = effectiveLineage
+    ? getAbhumanLineageCostDelta(effectiveLineage, effectiveRole)
+    : 0;
+  const baseRoleCost = variantDef
+    ? variantDef.cost
+    : bruteDef
+    ? bruteDef.cost
+    : house.roleCosts[effectiveRole];
+  const weaponsCost = finalWeapons.reduce((sum, wid) => sum + (WEAPON_CATALOG[wid]?.cost ?? 0), 0);
   const name =
     customName ||
-    house.namePool[Math.floor(Math.random() * house.namePool.length)] +
-      ' ' +
-      house.roleTitles[role].split(' ')[0];
+    (variantDef
+      ? `${house.namePool[Math.floor(Math.random() * house.namePool.length)]} (${variantDef.shortName})`
+      : bruteDef
+      ? `${bruteDef.namePool[Math.floor(Math.random() * bruteDef.namePool.length)]} (${bruteDef.shortName})`
+      : effectiveLineage && effectiveLineage !== 'human'
+      ? `${pickAbhumanName(effectiveLineage)} ${house.roleTitles[effectiveRole].split(' ')[0]}`
+      : house.namePool[Math.floor(Math.random() * house.namePool.length)] +
+        ' ' +
+        house.roleTitles[effectiveRole].split(' ')[0]);
 
   return {
     id: `f_${houseId}_${Date.now()}_${fighterUidCounter++}`,
     name,
-    role,
+    role: effectiveRole,
     houseId,
-    cost: house.roleCosts[role] + weaponsCost + armor.cost,
+    cost: Math.max(15, baseRoleCost + lineageCostDelta + weaponsCost + armor.cost),
     stats: baseStats,
-    weapons: weaponIds,
+    weapons: finalWeapons,
     armorId,
-    xp: role === 'Leader' ? 2 : role === 'Champion' ? 1 : 0,
+    ...(variantDef?.defaultWargear?.length ? { wargear: [...variantDef.defaultWargear] } : {}),
+    ...(effectiveLineage ? { abhumanLineage: effectiveLineage } : {}),
+    ...(resolvedBruteVariant ? { bruteVariantId: resolvedBruteVariant } : {}),
+    ...(resolvedOutcastArchetype ? { outcastArchetype: resolvedOutcastArchetype } : {}),
+    ...(variantDef ? { fighterVariantId: variantDef.id } : {}),
+    xp: effectiveRole === 'Leader' ? 2 : effectiveRole === 'Champion' ? 1 : 0,
     advances: 0,
     kills: 0,
     injuries: [],
     inRecovery: false,
-    skills: getDefaultSkillsForRole(houseId, role),
+    skills: variantDef ? [...variantDef.defaultSkills] : getDefaultSkillsForRole(houseId, effectiveRole),
   };
 }
 
@@ -643,6 +829,33 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
         createFighter('genestealer', 'Ganger', ['combat_shotgun', 'fighting_knife'], pickName(4), 'hazard_suit'),
         createFighter('genestealer', 'Juve', ['stub_gun', 'fighting_knife'], pickName(5), 'flak'),
       ];
+    case 'chaos_helot':
+      return [
+        createFighter('chaos_helot', 'Leader', ['plasma_pistol', 'chaos_ritual_blade', 'smoke_grenade'], pickName(0), 'mesh'),
+        createFighter('chaos_helot', 'Champion', ['heavy_stubber', 'chaos_ritual_blade'], pickName(1), 'cult_robes'),
+        createFighter('chaos_helot', 'Specialist', ['laspistol', 'chaos_ritual_blade'], `${pickName(2)} Witch`, 'cult_robes'),
+        createFighter('chaos_helot', 'Ganger', ['autogun', 'fighting_knife'], pickName(3), 'cult_robes'),
+        createFighter('chaos_helot', 'Ganger', ['autogun', 'stub_gun'], pickName(4), 'cult_robes'),
+        createFighter('chaos_helot', 'Ganger', ['sawn_off', 'chaos_ritual_blade'], pickName(5), 'cult_robes'),
+      ];
+    case 'venators':
+      return [
+        createFighter('venators', 'Leader', ['boltgun', 'dueling_saber', 'frag_grenade'], 'Vance Locke', 'bounty_coat', 'human'),
+        createFighter('venators', 'Champion', ['plasma_pistol', 'chainsword'], 'Gorak Horn-Taker', 'bounty_coat', 'beastman'),
+        createFighter('venators', 'Specialist', ['sniper_long_las', 'stub_gun'], 'Pip Longshot', 'bounty_coat', 'ratling'),
+        createFighter('venators', 'Ganger', ['venator_carbine', 'fighting_knife'], 'Bram Iron-Beard', 'bounty_coat', 'squat'),
+        createFighter('venators', 'Ganger', ['combat_shotgun', 'fighting_knife'], 'Krag Slab-Shoulder', 'mesh', 'ogryn'),
+      ];
+    case 'outcasts':
+      return [
+        createFighter('outcasts', 'Leader', ['plasma_pistol', 'chainsword', 'frag_grenade'], 'Rags Iron-Jaw', 'mesh', undefined, undefined, 'survivor'),
+        createFighter('outcasts', 'Champion', ['combat_shotgun', 'fighting_knife'], pickName(1), 'flak'),
+        createFighter('outcasts', 'Champion', ['autogun', 'stub_gun'], pickName(2), 'flak'),
+        createFighter('outcasts', 'Ganger', ['autogun', 'fighting_knife'], pickName(3), 'none'),
+        createFighter('outcasts', 'Ganger', ['sawn_off', 'stub_gun'], pickName(4), 'none'),
+        createFighter('outcasts', 'Ganger', ['laspistol', 'fighting_knife'], pickName(5), 'none'),
+        createFighter('outcasts', 'Juve', ['stub_gun', 'fighting_knife'], pickName(6), 'none'),
+      ];
   }
 }
 
@@ -660,6 +873,9 @@ export function getDefaultGangName(houseId: HouseId): string {
     squats: 'Jardlan Claim-Prospectors',
     spyrers: 'House Helmawr Hunt-Cadre',
     genestealer: 'Cult of the Sunken Wyrm',
+    chaos_helot: 'Coven of the Eightfold Ash',
+    venators: 'Iron-Warrant Syndicate',
+    outcasts: 'The Sump-Rat Mob',
   };
   return map[houseId];
 }

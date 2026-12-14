@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ArenaBlueprint, SkirmishFighter, SkirmishState, SkirmishVfxEvent } from '../types/game';
 import {
+  animateConditionVisuals,
   animateMiniatureRig,
   applyMiniatureLodVisuals,
   createFighterMiniature,
@@ -532,6 +533,15 @@ export class NecromundaEngine {
   private smokeGroup = new THREE.Group();
   private smokeMeshes = new Map<string, THREE.Group>();
   private smokeInspectProxies = new Map<string, THREE.Mesh>();
+  private hazardsGroup = new THREE.Group();
+  private toxicGasMeshes = new Map<string, THREE.Group>();
+  private swarmMeshes = new Map<string, THREE.Group>();
+  private rescueCageGroup: THREE.Group | null = null;
+  private rescueCageBars: THREE.Mesh[] = [];
+  private rescueCageFreed = false;
+  private acidRainPoints: THREE.Points | null = null;
+  private acidRainActive = false;
+  private lastQuakeSeq = 0;
   private scarsList: THREE.Object3D[] = [];
   private showPlates = true;
   private activeVfx: ActiveVfxItem[] = [];
@@ -541,6 +551,19 @@ export class NecromundaEngine {
   private vfxFlashIntensity = 0;
   private shakeIntensity = 0;
   private hitStopTimer = 0;
+  private slowMoTimer = 0;
+  private slowMoDuration = 0.85;
+  private slowMoMinScale = 0.24;
+  private killCamOrbitTimer = 0;
+  private killCamOrbitSpeed = 0.42;
+  private reducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  private calloutStackMap = new Map<string, { lastAt: number; count: number }>();
+  private impactFlashTargets = new Map<
+    string,
+    { timer: number; maxTimer: number; saved: { mat: THREE.MeshStandardMaterial; colorHex: number; intensity: number }[] }
+  >();
   private fovPunch = 0;
   private readonly baseFov = 44;
   private ashMotes: THREE.Points | null = null;
@@ -693,6 +716,7 @@ export class NecromundaEngine {
       this.preActionCamPos = null;
       this.preActionCamTarget = null;
       this.cinematicReturnTimer = 0;
+      this.killCamOrbitTimer = 0;
     });
 
     // 5. High-Contrast Underhive Chiaroscuro Lighting Rig + Volumetric God-Ray Pools
@@ -789,8 +813,31 @@ export class NecromundaEngine {
     this.scene.add(this.previewGroup);
     this.scene.add(this.fightersGroup);
     this.scene.add(this.smokeGroup);
+    this.scene.add(this.hazardsGroup);
     this.scene.add(this.volumetricBeamsGroup);
     this.scene.add(this.vfxGroup);
+
+    // Pooled corrosive Acid Rain streak particle system (hidden unless acidRainActive)
+    const rainCount = this.isSoftwareGl ? 180 : 420;
+    const rainPositions = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      rainPositions[i * 3] = (Math.random() - 0.5) * (boardSpan + 12);
+      rainPositions[i * 3 + 1] = Math.random() * 14;
+      rainPositions[i * 3 + 2] = (Math.random() - 0.5) * (boardSpan + 12);
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+    const rainMat = new THREE.PointsMaterial({
+      color: 0xa3e635,
+      size: 0.22,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.acidRainPoints = new THREE.Points(rainGeo, rainMat);
+    this.acidRainPoints.visible = false;
+    this.scene.add(this.acidRainPoints);
 
     // Pre-warm shaders on GPU
     if (!this.isSoftwareGl) {
@@ -1040,13 +1087,23 @@ export class NecromundaEngine {
   }
 
   public setPitchBlack(enabled: boolean) {
-    this.setEnvironmentLighting(enabled, this.ashStormActive);
+    this.setEnvironmentLighting(enabled, this.ashStormActive, this.acidRainActive);
   }
 
-  public setEnvironmentLighting(pitchBlack: boolean, ashStorm: boolean) {
-    if (this.pitchBlackActive === pitchBlack && this.ashStormActive === ashStorm) return;
+  public setEnvironmentLighting(pitchBlack: boolean, ashStorm: boolean, acidRain = false) {
+    if (
+      this.pitchBlackActive === pitchBlack &&
+      this.ashStormActive === ashStorm &&
+      this.acidRainActive === acidRain
+    ) {
+      return;
+    }
     this.pitchBlackActive = pitchBlack;
     this.ashStormActive = ashStorm;
+    this.acidRainActive = acidRain;
+    if (this.acidRainPoints) {
+      this.acidRainPoints.visible = acidRain;
+    }
     this.refreshTargetAtmosphereColors();
   }
 
@@ -1054,6 +1111,9 @@ export class NecromundaEngine {
     if (this.ashStormActive) {
       this.bgColorTarget.setHex(0x422b16);
       this.fogColorTarget.setHex(0x52361c);
+    } else if (this.acidRainActive) {
+      this.bgColorTarget.setHex(0x162619);
+      this.fogColorTarget.setHex(0x1e3521);
     } else if (this.pitchBlackActive) {
       // Deep slate-indigo rather than dead black so silhouettes stay readable
       this.bgColorTarget.setHex(0x0b101b);
@@ -1393,6 +1453,189 @@ export class NecromundaEngine {
       this.smokeGroup.add(grp);
       this.smokeMeshes.set(cloud.id, grp);
     });
+
+    // 5. Sync Badzone 3D Toxic Sump Gas Clouds
+    const gasList = state.toxicGasClouds || [];
+    const activeGasIds = new Set(gasList.map((g) => g.id));
+    this.toxicGasMeshes.forEach((grp, id) => {
+      if (!activeGasIds.has(id)) {
+        this.hazardsGroup.remove(grp);
+        grp.traverse((o) => {
+          if (o instanceof THREE.Sprite) o.material.dispose();
+          else if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+            else o.material.dispose();
+          }
+        });
+        this.toxicGasMeshes.delete(id);
+      }
+    });
+    gasList.forEach((gas) => {
+      const targetPos = tileToWorld(gas.x, gas.z, gas.elevation, this.arena);
+      const existing = this.toxicGasMeshes.get(gas.id);
+      if (existing) {
+        existing.userData.targetPos = targetPos;
+        return;
+      }
+      const grp = new THREE.Group();
+      grp.position.copy(targetPos);
+      grp.userData.targetPos = targetPos;
+
+      const gasTints = [0x4ade80, 0x22c55e, 0x84cc16, 0x16a34a];
+      const specs: [number, number, number, number][] = [
+        [0, 0.72, 0, 2.25],
+        [-0.7, 0.62, 0.55, 1.85],
+        [0.75, 0.68, -0.45, 1.9],
+        [0.35, 1.25, 0.4, 1.65],
+        [-0.45, 1.15, -0.48, 1.7],
+        [0, 0.36, 0.68, 1.55],
+      ];
+      specs.forEach(([px, py, pz, sc], i) => {
+        const mat = new THREE.SpriteMaterial({
+          map: this.volSmokeTex,
+          color: gasTints[i % gasTints.length],
+          transparent: true,
+          opacity: 0.52,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const sp = new THREE.Sprite(mat);
+        sp.position.set(px, py, pz);
+        sp.scale.set(sc, sc, 1);
+        sp.userData = { baseY: py, phase: i * 1.1 };
+        grp.add(sp);
+      });
+
+      const floorRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.85, 1.35, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0x4ade80,
+          transparent: true,
+          opacity: 0.35,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      floorRing.rotation.x = -Math.PI / 2;
+      floorRing.position.y = 0.06;
+      grp.add(floorRing);
+
+      this.hazardsGroup.add(grp);
+      this.toxicGasMeshes.set(gas.id, grp);
+    });
+
+    // 6. Sync Badzone 3D Ripperjack Swarms
+    const swarmList = state.swarmHazards || [];
+    const activeSwarmIds = new Set(swarmList.map((s) => s.id));
+    this.swarmMeshes.forEach((grp, id) => {
+      if (!activeSwarmIds.has(id)) {
+        this.hazardsGroup.remove(grp);
+        grp.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+            else o.material.dispose();
+          }
+        });
+        this.swarmMeshes.delete(id);
+      }
+    });
+    swarmList.forEach((sw) => {
+      const targetPos = tileToWorld(sw.x, sw.z, sw.elevation, this.arena);
+      const existing = this.swarmMeshes.get(sw.id);
+      if (existing) {
+        existing.userData.targetPos = targetPos;
+        return;
+      }
+      const grp = new THREE.Group();
+      grp.position.copy(targetPos);
+      grp.userData.targetPos = targetPos;
+
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: 0x2e1018,
+        roughness: 0.5,
+        metalness: 0.2,
+      });
+      const eyeMat = new THREE.MeshStandardMaterial({
+        color: 0xef4444,
+        emissive: 0xdc2626,
+        emissiveIntensity: 2.0,
+      });
+      for (let i = 0; i < 6; i++) {
+        const bat = new THREE.Group();
+        const wingL = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 4), bodyMat);
+        wingL.rotation.z = Math.PI / 2;
+        wingL.position.x = -0.14;
+        const wingR = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 4), bodyMat);
+        wingR.rotation.z = -Math.PI / 2;
+        wingR.position.x = 0.14;
+        const core = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), eyeMat);
+        bat.add(wingL, wingR, core);
+        bat.userData = {
+          orbitRadius: 0.38 + (i % 3) * 0.22,
+          orbitHeight: 0.85 + (i % 4) * 0.28,
+          phase: (i / 6) * Math.PI * 2,
+          speed: 3.4 + (i % 3) * 0.9,
+        };
+        grp.add(bat);
+      }
+      this.hazardsGroup.add(grp);
+      this.swarmMeshes.set(sw.id, grp);
+    });
+
+    // 7. Sync Rescue Mission 3D Holding Cage
+    if (state.rescueCagePos) {
+      if (!this.rescueCageGroup) {
+        const cage = new THREE.Group();
+        const pos = tileToWorld(
+          state.rescueCagePos.x,
+          state.rescueCagePos.z,
+          state.rescueCagePos.elevation,
+          this.arena
+        );
+        cage.position.copy(pos);
+        const barMat = new THREE.MeshStandardMaterial({
+          color: 0x334155,
+          metalness: 0.82,
+          roughness: 0.35,
+        });
+        const frameMat = new THREE.MeshStandardMaterial({
+          color: 0xf59e0b,
+          emissive: 0xd97706,
+          emissiveIntensity: 0.65,
+          metalness: 0.6,
+          roughness: 0.4,
+        });
+        const baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.05, 8, 24), frameMat);
+        baseRing.rotation.x = Math.PI / 2;
+        baseRing.position.y = 0.08;
+        const topRing = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.05, 8, 24), frameMat);
+        topRing.rotation.x = Math.PI / 2;
+        topRing.position.y = 1.65;
+        cage.add(baseRing, topRing);
+
+        this.rescueCageBars = [];
+        for (let b = 0; b < 8; b++) {
+          const ang = (b / 8) * Math.PI * 2;
+          const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.58, 8), barMat);
+          bar.position.set(Math.cos(ang) * 0.74, 0.86, Math.sin(ang) * 0.74);
+          cage.add(bar);
+          this.rescueCageBars.push(bar);
+        }
+        this.hazardsGroup.add(cage);
+        this.rescueCageGroup = cage;
+      }
+      this.rescueCageFreed = Boolean(state.captiveFreed);
+    }
+
+    // 8. Trigger Hive Quake camera trauma on new quake sequence
+    const quakeSeq = state.quakeTriggerSeq || 0;
+    if (quakeSeq > this.lastQuakeSeq) {
+      this.lastQuakeSeq = quakeSeq;
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.58);
+      this.fovPunch = 1.65;
+    }
   }
 
   private fighterWorldPos(
@@ -1472,15 +1715,23 @@ export class NecromundaEngine {
     this.fighterWorldPos(f.x, f.z, f.elevation, handle.targetPos, f.id);
     handle.targetFacing = f.facing;
 
-    // Selection ring, Aim reticle, and persistent Blaze flames
+    // Selection ring, Aim reticle, persistent Blaze flames & 3D condition indicators (Pinned / Seriously Injured / Concussed)
     handle.selectRing.visible = f.id === selectedFighterId;
     handle.aimRing.visible = Boolean(f.aimed && f.condition === 'standing');
     handle.fireGroup.visible = Boolean(f.onFire);
+    handle.conditionVisuals.pinnedGroup.visible = f.condition === 'pinned';
+    handle.conditionVisuals.injuredGroup.visible = f.condition === 'seriously_injured';
+    handle.conditionVisuals.stunGroup.visible = Boolean(
+      f.concussed && f.condition !== 'seriously_injured'
+    );
 
-    // Status ring color: Ready vs Activated vs Seriously Injured vs On Fire
+    // Status ring color: Seriously Injured vs Pinned vs On Fire vs Activated vs Ready
     if (f.condition === 'seriously_injured') {
-      handle.statusRingMat.color.setHex(0xdc2626);
-      handle.statusRingMat.opacity = 0.9;
+      handle.statusRingMat.color.setHex(0xef4444);
+      handle.statusRingMat.opacity = 0.92;
+    } else if (f.condition === 'pinned') {
+      handle.statusRingMat.color.setHex(0xfacc15);
+      handle.statusRingMat.opacity = 0.92;
     } else if (f.onFire) {
       handle.statusRingMat.color.setHex(0xf97316);
       handle.statusRingMat.opacity = 0.95;
@@ -1495,16 +1746,30 @@ export class NecromundaEngine {
       handle.statusRingMat.opacity = 0.85;
     }
 
-    // Pinned or Seriously Injured smoothly tilts miniature prone in tick()
-    const targetTilt =
-      f.condition === 'seriously_injured'
-        ? Math.PI * 0.46
-        : f.condition === 'pinned'
-        ? Math.PI * 0.34
-        : 0;
-    const targetPivotY = f.condition === 'standing' ? 0.11 : 0.22;
-    handle.targetTilt = targetTilt;
-    handle.targetPivotY = targetPivotY;
+    // Distinct grounded postures: Pinned = low face-down cover dive; Seriously Injured = flat supine unconscious sprawl
+    // Non-humanoid Brutes drive their bespoke creature hunker/collapse inside animateCustomRig instead of bipedal X-pitch.
+    const isNonHumanoid = Boolean(handle.customRig?.isNonHumanoid);
+    if (isNonHumanoid) {
+      handle.targetTilt = 0;
+      handle.targetPivotY = 0.11;
+      handle.targetPivotZ = 0;
+      handle.targetRoll = 0;
+    } else if (f.condition === 'seriously_injured') {
+      handle.targetTilt = -Math.PI * 0.47;
+      handle.targetPivotY = 0.21;
+      handle.targetPivotZ = 0.48;
+      handle.targetRoll = 0.22;
+    } else if (f.condition === 'pinned') {
+      handle.targetTilt = Math.PI * 0.32;
+      handle.targetPivotY = 0.26;
+      handle.targetPivotZ = -0.3;
+      handle.targetRoll = 0;
+    } else {
+      handle.targetTilt = 0;
+      handle.targetPivotY = 0.11;
+      handle.targetPivotZ = 0;
+      handle.targetRoll = 0;
+    }
 
     // Update wound pips & cached world-space overhead plate
     handle.woundPips.forEach((pip, idx) => {
@@ -1533,6 +1798,10 @@ export class NecromundaEngine {
     next.targetFacing = old.targetFacing;
     next.targetTilt = old.targetTilt;
     next.targetPivotY = old.targetPivotY;
+    next.targetPivotZ = old.targetPivotZ;
+    next.targetRoll = old.targetRoll;
+    next.currentPivotZ = old.currentPivotZ;
+    next.currentRoll = old.currentRoll;
     next.bobPhase = old.bobPhase;
     next.recoilTimer = old.recoilTimer;
     next.lungeTimer = old.lungeTimer;
@@ -1569,6 +1838,9 @@ export class NecromundaEngine {
       next.aimRing.visible = false;
       next.statusRing.visible = false;
       next.statusPlate.visible = false;
+      next.conditionVisuals.pinnedGroup.visible = false;
+      next.conditionVisuals.injuredGroup.visible = false;
+      next.conditionVisuals.stunGroup.visible = false;
       next.woundPips.forEach((pip) => {
         pip.visible = false;
       });
@@ -1619,12 +1891,17 @@ export class NecromundaEngine {
           if (handle.combatAction.kind !== 'ooa_collapse') {
             triggerMiniatureCombatAction(handle, 'ooa_collapse', { intensity: 1.15 });
           }
-          handle.targetTilt = Math.PI * 0.48;
-          handle.targetPivotY = 0.24;
+          handle.targetTilt = handle.customRig?.isNonHumanoid ? 0 : -Math.PI * 0.48;
+          handle.targetPivotY = handle.customRig?.isNonHumanoid ? 0.11 : 0.22;
+          handle.targetPivotZ = handle.customRig?.isNonHumanoid ? 0 : 0.48;
+          handle.targetRoll = handle.customRig?.isNonHumanoid ? 0 : 0.25;
           handle.selectRing.visible = false;
           handle.aimRing.visible = false;
           handle.statusRing.visible = false;
           handle.statusPlate.visible = false;
+          handle.conditionVisuals.pinnedGroup.visible = false;
+          handle.conditionVisuals.injuredGroup.visible = false;
+          handle.conditionVisuals.stunGroup.visible = false;
           handle.woundPips.forEach((pip) => {
             pip.visible = false;
           });
@@ -2547,6 +2824,20 @@ export class NecromundaEngine {
       compact?: boolean;
     }
   ) {
+    // Anti-overlap per-cell vertical stacking so simultaneous tabletop callouts never collide
+    const stackKey = `${Math.round(pos.x * 0.7)},${Math.round(pos.z * 0.7)}`;
+    const nowSec = this.clock.getElapsedTime();
+    const prevStack = this.calloutStackMap.get(stackKey);
+    let stackSlot = 0;
+    if (prevStack && nowSec - prevStack.lastAt < 1.15) {
+      stackSlot = Math.min(4, prevStack.count);
+      this.calloutStackMap.set(stackKey, { lastAt: nowSec, count: stackSlot + 1 });
+    } else {
+      this.calloutStackMap.set(stackKey, { lastAt: nowSec, count: 1 });
+    }
+    const autoStackY = stackSlot * 0.44;
+    const autoStackX = stackSlot === 0 ? 0 : (stackSlot % 2 === 1 ? 0.28 : -0.28);
+
     const tex = createFloatingCalloutTexture(label, subLabel, color, isBig);
     const mat = new THREE.SpriteMaterial({
       map: tex,
@@ -2557,26 +2848,62 @@ export class NecromundaEngine {
     });
     const sprite = new THREE.Sprite(mat);
     sprite.position.set(
-      pos.x + (opts?.offsetX ?? 0),
-      pos.y + 1.32 + (opts?.offsetY ?? 0),
+      pos.x + (opts?.offsetX ?? autoStackX),
+      pos.y + 1.32 + (opts?.offsetY ?? 0) + autoStackY,
       pos.z + (opts?.offsetZ ?? 0)
     );
-    const scaleW = opts?.compact ? 1.85 : isBig ? 2.95 : 2.35;
+    const scaleW = opts?.compact ? 1.9 : isBig ? 3.1 : 2.4;
     const scaleH = scaleW * (192 / 512);
-    sprite.scale.set(scaleW * 0.4, scaleH * 0.4, 1);
-    sprite.renderOrder = opts?.compact ? 52 : 50;
-    const dur = opts?.compact ? 1.15 : isBig ? 1.55 : 1.25;
+    sprite.scale.set(scaleW * 0.36, scaleH * 0.36, 1);
+    sprite.renderOrder = (opts?.compact ? 52 : 50) + stackSlot;
+    const dur = opts?.compact ? 1.25 : isBig ? 1.75 : 1.35;
     this.addVfxMesh(sprite, {
       life: dur,
       maxLife: dur,
       delay: opts?.delay,
-      velocity: new THREE.Vector3(0, isBig ? 1.9 : 1.55, 0),
-      drag: 2.1,
+      velocity: new THREE.Vector3(0, isBig ? 1.85 : 1.52, 0),
+      drag: 2.0,
       isSprite: true,
       isCallout: true,
       baseWidth: scaleW,
       baseHeight: scaleH,
     });
+  }
+
+  private triggerImpactRimFlash(fighterId: string, colorHex: number, duration: number) {
+    const mini = this.miniatures.get(fighterId);
+    if (!mini) return;
+    // Restore any active flash first so original emissive values are never corrupted
+    const existing = this.impactFlashTargets.get(fighterId);
+    if (existing) {
+      for (const s of existing.saved) {
+        s.mat.emissive.setHex(s.colorHex);
+        s.mat.emissiveIntensity = s.intensity;
+      }
+      this.impactFlashTargets.delete(fighterId);
+    }
+    const saved: { mat: THREE.MeshStandardMaterial; colorHex: number; intensity: number }[] = [];
+    const seen = new Set<THREE.MeshStandardMaterial>();
+    mini.group.traverse((obj) => {
+      const m = (obj as THREE.Mesh).material;
+      if (!m) return;
+      const mats = Array.isArray(m) ? m : [m];
+      for (const mat of mats) {
+        if (mat instanceof THREE.MeshStandardMaterial && !seen.has(mat)) {
+          seen.add(mat);
+          saved.push({
+            mat,
+            colorHex: mat.emissive.getHex(),
+            intensity: mat.emissiveIntensity,
+          });
+          mat.emissive.setHex(colorHex);
+          mat.emissiveIntensity = 1.65;
+        }
+      }
+    });
+    if (saved.length > 0) {
+      this.impactFlashTargets.set(fighterId, { timer: duration, maxTimer: duration, saved });
+    }
   }
 
   public spawnVfx(
@@ -2671,8 +2998,10 @@ export class NecromundaEngine {
           tgt.flinchDir.copy(_vec3Dir);
           tgt.flinchTimer = 0.28;
           tgt.ooaCollapseTimer = Math.max(tgt.ooaCollapseTimer, 0.65);
-          tgt.targetTilt = Math.PI * 0.48;
-          tgt.targetPivotY = 0.24;
+          tgt.targetTilt = tgt.customRig?.isNonHumanoid ? 0 : -Math.PI * 0.48;
+          tgt.targetPivotY = tgt.customRig?.isNonHumanoid ? 0.11 : 0.22;
+          tgt.targetPivotZ = tgt.customRig?.isNonHumanoid ? 0 : 0.48;
+          tgt.targetRoll = tgt.customRig?.isNonHumanoid ? 0 : 0.25;
           triggerMiniatureCombatAction(tgt, 'ooa_collapse', {
             intensity: 1.2,
             localHitX,
@@ -2704,17 +3033,43 @@ export class NecromundaEngine {
     this.vfxFlashMax = isOoa || isBlast ? 0.42 : 0.26;
     this.vfxFlashLife = this.vfxFlashMax;
 
+    const fast = this.animSpeed === 2;
+    const dramaOk = !this.reducedMotion;
     if (isOoa) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.36);
-      this.hitStopTimer = Math.max(this.hitStopTimer, 0.065);
-      this.fovPunch = Math.min(this.fovPunch, -1.75);
+      this.shakeIntensity = Math.max(this.shakeIntensity, dramaOk ? 0.46 : 0.16);
+      if (dramaOk) {
+        this.hitStopTimer = Math.max(this.hitStopTimer, fast ? 0.065 : 0.115);
+        this.slowMoDuration = fast ? 0.38 : 0.85;
+        this.slowMoTimer = Math.max(this.slowMoTimer, this.slowMoDuration);
+        this.slowMoMinScale = fast ? 0.42 : 0.24;
+        this.fovPunch = Math.min(this.fovPunch, fast ? -2.1 : -3.2);
+        if (this.cinematicCamEnabled && !opts?.skipCamera) {
+          this.killCamOrbitTimer = fast ? 0.72 : 1.55;
+          this.killCamOrbitSpeed = (Math.random() < 0.5 ? 1 : -1) * (fast ? 0.34 : 0.46);
+        }
+      }
+      if (ev.targetId) {
+        this.triggerImpactRimFlash(ev.targetId, 0xffedd5, 0.26);
+      }
+      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.25, 4.4, 0.55);
     } else if (isBlast || ev.isCrit) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.23);
-      this.hitStopTimer = Math.max(this.hitStopTimer, 0.038);
-      this.fovPunch = Math.min(this.fovPunch, -1.05);
+      this.shakeIntensity = Math.max(this.shakeIntensity, dramaOk ? 0.28 : 0.12);
+      if (dramaOk) {
+        this.hitStopTimer = Math.max(this.hitStopTimer, fast ? 0.035 : 0.065);
+        this.slowMoDuration = fast ? 0.2 : 0.42;
+        this.slowMoTimer = Math.max(this.slowMoTimer, this.slowMoDuration);
+        this.slowMoMinScale = fast ? 0.55 : 0.38;
+        this.fovPunch = Math.min(this.fovPunch, -1.85);
+      }
+      if (ev.targetId && !isMiss) {
+        this.triggerImpactRimFlash(ev.targetId, ev.color, 0.18);
+      }
     } else if (!isMiss) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.1);
-      this.fovPunch = Math.min(this.fovPunch, -0.45);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.11);
+      this.fovPunch = Math.min(this.fovPunch, -0.5);
+      if (ev.targetId && !ev.isSaved) {
+        this.triggerImpactRimFlash(ev.targetId, 0xffffff, 0.12);
+      }
     }
 
     // --- 1. WEAPON-SPECIFIC PROJECTILE / BEAM / CONE / MELEE ARC ---
@@ -3501,32 +3856,83 @@ export class NecromundaEngine {
       );
     }
 
-    // Staggered secondary status & reward callouts so key rules pop clearly in 3D space
-    let secondaryDelay = 0.22;
+    // Staggered secondary status & reward callouts so key tabletop rules pop clearly in 3D space
+    let secondaryDelay = 0.2;
+    if (ev.isFirstBlood) {
+      this.spawnFloatingCallout(_vec3B, 'FIRST BLOOD!', 'OPENING KILL', 0xfbbf24, true, {
+        delay: 0.14,
+        offsetY: 0.42,
+      });
+      secondaryDelay += 0.16;
+    }
     if (isOoa && ev.attackerId && ev.attackerId !== ev.targetId) {
       this.spawnFloatingCallout(_vec3A, '+2 XP', 'TAKEDOWN', 0xfbbf24, false, {
-        delay: 0.26,
+        delay: 0.24,
+        offsetY: 0.22,
+        compact: true,
+      });
+    }
+    if (ev.isOverwatch && ev.attackerId) {
+      this.spawnFloatingCallout(_vec3A, 'OVERWATCH!', 'SNAP-FIRE', 0x38bdf8, false, {
+        delay: 0.05,
+        offsetY: 0.32,
+        compact: true,
+      });
+    }
+    if (ev.isWyrd && ev.attackerId) {
+      this.spawnFloatingCallout(_vec3A, 'WYRD SURGE!', ev.weaponName?.toUpperCase(), 0xc084fc, false, {
+        delay: 0.06,
+        offsetY: 0.32,
+        compact: true,
+      });
+    }
+    if (ev.isHighGround && !isMiss && !isOoa) {
+      this.spawnFloatingCallout(_vec3A, 'HIGH GROUND', '+1 TO HIT', 0x7dd3fc, false, {
+        delay: 0.16,
         offsetY: 0.25,
         compact: true,
       });
     }
+    if (ev.isSeriouslyInjured && !isOoa) {
+      this.spawnFloatingCallout(_vec3B, 'SERIOUSLY INJURED', 'CRAWL ONLY', 0xef4444, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    } else if (ev.isFleshWound && !isOoa) {
+      this.spawnFloatingCallout(_vec3B, 'FLESH WOUND', '-1 TOUGHNESS', 0xfb7185, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isPinned && (!ev.label || !ev.label.toUpperCase().includes('PIN'))) {
+      this.spawnFloatingCallout(_vec3B, 'PINNED!', 'STAND UP 1 AP', 0xf59e0b, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isSaved && (!ev.label || !ev.label.toUpperCase().includes('SAVED'))) {
+      this.spawnFloatingCallout(_vec3B, 'ARMOR SAVED!', 'DEFLECTED', 0x38bdf8, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
     if (ev.isBlaze && (!ev.label || !ev.label.toUpperCase().includes('BLAZE'))) {
       this.spawnFloatingCallout(_vec3B, 'BLAZE!', 'ON FIRE', 0xf97316, false, {
         delay: secondaryDelay,
-        offsetX: 0.42,
-        offsetY: 0.2,
         compact: true,
       });
-      secondaryDelay += 0.18;
+      secondaryDelay += 0.16;
     }
     if (ev.isKnockback && (!ev.label || !ev.label.toUpperCase().includes('KNOCK'))) {
       this.spawnFloatingCallout(_vec3B, 'KNOCKBACK!', 'PUSHED 1"', 0x38bdf8, false, {
         delay: secondaryDelay,
-        offsetX: -0.42,
-        offsetY: 0.18,
         compact: true,
       });
-      secondaryDelay += 0.18;
+      secondaryDelay += 0.16;
     }
     if (ev.isJammed) {
       this.spawnFloatingCallout(_vec3A, 'OUT OF AMMO!', 'RELOAD', 0xef4444, false, {
@@ -3892,6 +4298,20 @@ export class NecromundaEngine {
       }
     }
 
+    // Smooth orbiting kill-cam sweep during slow-mo OOA drama (uses real delta, zero GC)
+    if (this.killCamOrbitTimer > 0) {
+      this.killCamOrbitTimer = Math.max(0, this.killCamOrbitTimer - delta);
+      if (!this.cameraLerpPos) {
+        const angle = this.killCamOrbitSpeed * delta;
+        const cosA = Math.cos(angle);
+        const sinA = Math.sin(angle);
+        const ox = this.camera.position.x - this.controls.target.x;
+        const oz = this.camera.position.z - this.controls.target.z;
+        this.camera.position.x = this.controls.target.x + ox * cosA - oz * sinA;
+        this.camera.position.z = this.controls.target.z + ox * sinA + oz * cosA;
+      }
+    }
+
     this.controls.update();
 
     // Subtle camera impact shake & micro FOV punch on blasts, crits, and Out-Of-Action hits
@@ -3908,7 +4328,7 @@ export class NecromundaEngine {
     }
 
     if (Math.abs(this.fovPunch) > 0.012) {
-      this.fovPunch *= Math.exp(-8.5 * delta);
+      this.fovPunch *= Math.exp(-6.8 * delta);
       this.camera.fov = this.baseFov + this.fovPunch;
       this.camera.updateProjectionMatrix();
     } else if (this.camera.fov !== this.baseFov) {
@@ -3917,11 +4337,36 @@ export class NecromundaEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    // Brief tactile hit-stop on dramatic crits/OOA impacts
+    // Two-stage cinematic time dilation: Stage 1 crisp Hit-Stop -> Stage 2 Slow-Mo ease-out
     let simDelta = delta;
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - delta);
-      simDelta = delta * 0.14;
+      simDelta = delta * 0.04;
+    } else if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - delta);
+      const progress = 1 - this.slowMoTimer / Math.max(0.01, this.slowMoDuration);
+      const smoothEase = progress * progress * (3 - 2 * progress);
+      const timeScale = this.slowMoMinScale + (1 - this.slowMoMinScale) * smoothEase;
+      simDelta = delta * timeScale;
+    }
+
+    // Update impact rim-flash decay on struck miniatures
+    if (this.impactFlashTargets.size > 0) {
+      this.impactFlashTargets.forEach((entry, fId) => {
+        entry.timer -= delta;
+        if (entry.timer <= 0) {
+          for (const s of entry.saved) {
+            s.mat.emissive.setHex(s.colorHex);
+            s.mat.emissiveIntensity = s.intensity;
+          }
+          this.impactFlashTargets.delete(fId);
+        } else {
+          const frac = entry.timer / Math.max(0.01, entry.maxTimer);
+          for (const s of entry.saved) {
+            s.mat.emissiveIntensity = s.intensity + (1.65 - s.intensity) * frac;
+          }
+        }
+      });
     }
 
     // Dynamic pooled muzzle/impact flash light decay
@@ -4171,16 +4616,17 @@ export class NecromundaEngine {
         pivotOffsetX += Math.sin(elapsed * 48) * 0.065 * jolt;
         pivotOffsetZ -= jolt * 0.14;
       }
-      m.bodyPivot.position.x = pivotOffsetX;
-      m.bodyPivot.position.z = pivotOffsetZ;
-      m.bodyPivot.rotation.z = strideRollZ;
-
-      // Smoothly damp prone / standing posture transition
+      // Smoothly damp prone / supine unconscious / standing posture transition
       const postureAlpha = 1 - Math.exp(-10.5 * simDelta);
       m.bodyPivot.rotation.x += (m.targetTilt - m.bodyPivot.rotation.x) * postureAlpha;
-      const isStanding = m.targetTilt < 0.1;
+      m.currentPivotZ += (m.targetPivotZ - m.currentPivotZ) * postureAlpha;
+      m.currentRoll += (m.targetRoll - m.currentRoll) * postureAlpha;
+      const isStanding = m.lastCondition === 'standing';
       const desiredPivotY = m.targetPivotY + (isStanding ? strideBobY : 0);
+      m.bodyPivot.position.x = pivotOffsetX;
       m.bodyPivot.position.y += (desiredPivotY - m.bodyPivot.position.y) * Math.min(1, postureAlpha * 1.4);
+      m.bodyPivot.position.z = m.currentPivotZ + pivotOffsetZ;
+      m.bodyPivot.rotation.z = m.currentRoll + (isStanding ? strideRollZ : 0);
 
       // Smooth angular facing + angular velocity for reactive cape/coat sweep
       let diff = m.targetFacing - m.group.rotation.y;
@@ -4266,6 +4712,9 @@ export class NecromundaEngine {
       // Articulated walk stride, idle breathing, aim stance, combat choreography & flowing cloth dynamics
       animateMiniatureRig(m, elapsed, simDelta, isMoving, isStanding, lookYawOffset, this.motionInputScratch);
 
+      // Animate 3D Pinned / Seriously Injured / Concussed indicators
+      animateConditionVisuals(m, elapsed);
+
       // Selection ring spin + gentle breathing scale & Aim reticle spin
       if (m.selectRing.visible) {
         m.selectRing.rotation.z = elapsed * 1.6;
@@ -4328,6 +4777,64 @@ export class NecromundaEngine {
         }
       }
     });
+
+    // Animate Badzone 3D Toxic Sump Gas Clouds, Ripperjack Swarms, Acid Rain & Rescue Cage
+    const driftAlpha = 1 - Math.exp(-4.5 * delta);
+    this.toxicGasMeshes.forEach((grp) => {
+      const target = grp.userData.targetPos as THREE.Vector3 | undefined;
+      if (target) grp.position.lerp(target, driftAlpha);
+      grp.rotation.y += delta * 0.35;
+      for (let i = 0; i < grp.children.length; i++) {
+        const ch = grp.children[i];
+        if (ch instanceof THREE.Sprite) {
+          const by = ch.userData.baseY as number | undefined;
+          const ph = ch.userData.phase as number | undefined;
+          if (by !== undefined && ph !== undefined) {
+            ch.position.y = by + Math.sin(elapsed * 1.4 + ph) * 0.12;
+          }
+        }
+      }
+    });
+
+    this.swarmMeshes.forEach((grp) => {
+      const target = grp.userData.targetPos as THREE.Vector3 | undefined;
+      if (target) grp.position.lerp(target, driftAlpha);
+      for (let i = 0; i < grp.children.length; i++) {
+        const bat = grp.children[i];
+        const r = (bat.userData.orbitRadius as number) || 0.5;
+        const h = (bat.userData.orbitHeight as number) || 1.0;
+        const ph = (bat.userData.phase as number) || 0;
+        const sp = (bat.userData.speed as number) || 3.5;
+        const a = elapsed * sp + ph;
+        bat.position.set(Math.cos(a) * r, h + Math.sin(a * 2.1) * 0.16, Math.sin(a) * r);
+        bat.rotation.y = -a;
+      }
+    });
+
+    if (this.rescueCageGroup && this.rescueCageBars.length > 0) {
+      const targetScaleY = this.rescueCageFreed ? 0.05 : 1;
+      const targetY = this.rescueCageFreed ? 1.62 : 0.86;
+      const cageAlpha = 1 - Math.exp(-6 * delta);
+      for (let i = 0; i < this.rescueCageBars.length; i++) {
+        const bar = this.rescueCageBars[i];
+        bar.scale.y += (targetScaleY - bar.scale.y) * cageAlpha;
+        bar.position.y += (targetY - bar.position.y) * cageAlpha;
+      }
+    }
+
+    if (this.acidRainPoints && this.acidRainPoints.visible) {
+      const posAttr = this.acidRainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      for (let i = 0; i < arr.length; i += 3) {
+        arr[i + 1] -= delta * 14.5;
+        arr[i] += delta * 1.6;
+        if (arr[i + 1] < 0.2) {
+          arr[i + 1] = 13.5 + Math.random() * 2.5;
+          arr[i] -= 1.6 * (13.5 / 14.5);
+        }
+      }
+      posAttr.needsUpdate = true;
+    }
 
     // Objective beacon hover & rotate
     this.terrain.objectiveBeacons.forEach((b, idx) => {
@@ -4407,18 +4914,19 @@ export class NecromundaEngine {
       sm.opacity = fadeIn * (1 - t) * 0.36;
     }
 
-    // Update all active 3D combat VFX (volumetric plumes, beams, tracers, sparks, shockwaves, floating sprites)
+    // Update all active 3D combat VFX (particles & shockwaves obey slow-mo simDelta; callouts stay snappy)
     for (let i = this.activeVfx.length - 1; i >= 0; i--) {
       const fx = this.activeVfx[i];
+      const fxDelta = fx.isCallout ? Math.max(simDelta, delta * 0.85) : simDelta;
       if (fx.delay && fx.delay > 0) {
-        fx.delay -= delta;
+        fx.delay -= fxDelta;
         if (fx.delay <= 0) {
           fx.obj.visible = true;
         }
         continue;
       }
 
-      fx.life -= delta;
+      fx.life -= fxDelta;
       if (fx.life <= 0) {
         this.vfxGroup.remove(fx.obj);
         this.disposeVfxObject(fx.obj, Boolean(fx.sharedTex));
@@ -4427,12 +4935,12 @@ export class NecromundaEngine {
         const t = fx.life / fx.maxLife;
         const ageFrac = 1 - t;
         if (fx.velocity) {
-          fx.obj.position.addScaledVector(fx.velocity, delta);
+          fx.obj.position.addScaledVector(fx.velocity, fxDelta);
           if (fx.drag) {
-            fx.velocity.multiplyScalar(Math.exp(-fx.drag * delta));
+            fx.velocity.multiplyScalar(Math.exp(-fx.drag * fxDelta));
           }
           if (fx.gravity) {
-            fx.velocity.y -= fx.gravity * delta;
+            fx.velocity.y -= fx.gravity * fxDelta;
           }
         }
         if (fx.isVolumetric) {
@@ -4441,7 +4949,7 @@ export class NecromundaEngine {
           fx.obj.scale.set(s, s, 1);
           const sprMat = (fx.obj as THREE.Sprite).material as THREE.SpriteMaterial;
           if (fx.spinRate) {
-            sprMat.rotation += fx.spinRate * delta;
+            sprMat.rotation += fx.spinRate * fxDelta;
           }
           const fi = fx.fadeInFrac ?? 0.14;
           const fadeIn = ageFrac < fi ? ageFrac / fi : 1;
@@ -4453,17 +4961,19 @@ export class NecromundaEngine {
             fx.obj.scale.setScalar(s);
           }
           if (fx.spinSpeed && fx.spinAxis) {
-            fx.obj.rotation[fx.spinAxis] += fx.spinSpeed * delta;
+            fx.obj.rotation[fx.spinAxis] += fx.spinSpeed * fxDelta;
           }
           if (fx.isSprite) {
             const sprMat = (fx.obj as THREE.Sprite).material as THREE.SpriteMaterial;
             if (fx.isCallout && fx.baseWidth && fx.baseHeight) {
-              // Crisp pop-in overshoot spring (0.4 -> 1.18 -> 1.0) over first 15% of lifetime
+              // Spring-elastic pop-in overshoot (0.36 -> 1.22 -> 0.96 -> 1.0) over first 18%
               let pop = 1;
               if (ageFrac < 0.08) {
-                pop = 0.45 + (ageFrac / 0.08) * 0.73;
-              } else if (ageFrac < 0.16) {
-                pop = 1.18 - ((ageFrac - 0.08) / 0.08) * 0.18;
+                pop = 0.36 + (ageFrac / 0.08) * 0.86;
+              } else if (ageFrac < 0.14) {
+                pop = 1.22 - ((ageFrac - 0.08) / 0.06) * 0.26;
+              } else if (ageFrac < 0.19) {
+                pop = 0.96 + ((ageFrac - 0.14) / 0.05) * 0.04;
               }
               fx.obj.scale.set(fx.baseWidth * pop, fx.baseHeight * pop, 1);
             }
@@ -4539,6 +5049,28 @@ export class NecromundaEngine {
     });
     this.smokeMeshes.clear();
     this.smokeInspectProxies.clear();
+
+    this.hazardsGroup.traverse((o) => {
+      if (o instanceof THREE.Sprite) {
+        o.material.dispose();
+      } else if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+        else o.material.dispose();
+      }
+    });
+    this.hazardsGroup.clear();
+    this.toxicGasMeshes.clear();
+    this.swarmMeshes.clear();
+    this.rescueCageGroup = null;
+    this.rescueCageBars = [];
+
+    if (this.acidRainPoints) {
+      this.acidRainPoints.geometry.dispose();
+      (this.acidRainPoints.material as THREE.Material).dispose();
+      this.scene.remove(this.acidRainPoints);
+      this.acidRainPoints = null;
+    }
 
     this.scarsList.forEach((scar) => {
       scar.traverse((o) => {

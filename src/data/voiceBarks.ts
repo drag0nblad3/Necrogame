@@ -27,6 +27,9 @@ export const HOUSE_VOICE_PROFILES: Record<HouseId, HouseVoiceProfile> = {
   squats: { pitch: 0.78, rate: 0.97 },
   spyrers: { pitch: 1.08, rate: 1.06 },
   genestealer: { pitch: 0.86, rate: 1.03 },
+  chaos_helot: { pitch: 0.74, rate: 1.05 },
+  venators: { pitch: 0.9, rate: 0.99 },
+  outcasts: { pitch: 0.95, rate: 1.07 },
 };
 
 const HOUSE_BARKS: Record<HouseId, Record<VoiceBarkTrigger, string[]>> = {
@@ -424,6 +427,105 @@ const HOUSE_BARKS: Record<HouseId, Record<VoiceBarkTrigger, string[]>> = {
     blast: [
       'Mining explosives detonated!',
       'Bring the whole dome down!',
+    ],
+  },
+  chaos_helot: {
+    activate: [
+      'The Dark Gods watch this dome!',
+      'Chant the litany of ruin — advance!',
+      'Blood and ash for the Patron!',
+    ],
+    crit: [
+      'Warp-fire guides the blow!',
+      'Feel the mark of Chaos!',
+      'Torn open for the Dark Powers!',
+    ],
+    ooa: [
+      'Another soul offered on the grating!',
+      'The ritual feeds on their ruin!',
+      'Claimed by the Eightfold Path!',
+    ],
+    jam: [
+      'Cursed iron! Smite them with steel!',
+      'Breech choked — keep chanting!',
+    ],
+    overwatch: [
+      'Watching the killing lane in the Patron’s name.',
+      'Step into sight and burn!',
+    ],
+    bottle: [
+      'Back to the hidden shrine! The coven endures!',
+      'Fade into the under-sump — the ritual is not finished!',
+    ],
+    blast: [
+      'Let warp-flame swallow the walkways!',
+      'Shatter the false Emperor’s steel!',
+    ],
+  },
+  venators: {
+    activate: [
+      'Contract active. Eyes sharp, hunters.',
+      'We get paid per head — move out.',
+      'Guild warrant locked. Advancing.',
+    ],
+    crit: [
+      'Dead or alive — mostly dead!',
+      'Clean bounty shot!',
+      'That’s worth fifty credits right there!',
+    ],
+    ooa: [
+      'Bagged and tagged. Next target.',
+      'Guild pays double for officers!',
+      'Warrant fulfilled.',
+    ],
+    jam: [
+      'Damn cheap ammo! Clearing jam!',
+      'Dry chamber — cover my flank!',
+    ],
+    overwatch: [
+      'Sights locked on the choke point.',
+      'First bounty that steps out gets collected.',
+    ],
+    bottle: [
+      'Not worth dying for this payout — pull out!',
+      'Cut losses, hunters! Live to collect tomorrow!',
+    ],
+    blast: [
+      'Breach charge blew clean!',
+      'Flush them out of cover!',
+    ],
+  },
+  outcasts: {
+    activate: [
+      'Move it, scum! The boss is watching!',
+      'No House owns us — take the dome!',
+      'Scrap iron and cheap slugs — let’s roll!',
+    ],
+    crit: [
+      'Hah! Eat rusty lead, high-born!',
+      'Right between the plates!',
+      'Nobody laughs at sump-rats now!',
+    ],
+    ooa: [
+      'Strip their boots and grab the gun!',
+      'Another shiny House ganger in the dirt!',
+      'Outcasts rule these gutters!',
+    ],
+    jam: [
+      'Stinkin’ bootleg mag jammed! Slap it clear!',
+      'Dry click! Toss me another clip!',
+    ],
+    overwatch: [
+      'Watching the alley — first fool drops.',
+      'Hold the choke, mob! Nobody passes!',
+    ],
+    bottle: [
+      'Scatter into the vents! Live to rob another cycle!',
+      'Too hot here — leg it, crew!',
+    ],
+    blast: [
+      'Light the scrap-bomb! Boom!',
+      'Blow their fancy cover to bits!',
     ],
   },
 };

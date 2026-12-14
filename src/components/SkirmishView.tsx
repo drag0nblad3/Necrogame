@@ -62,6 +62,7 @@ import {
   LEGENDARY_NAMES,
   WARGEAR_CATALOG,
   WEAPON_ATTACHMENTS,
+  WYRD_DISCIPLINE_LABELS,
   WYRD_POWERS,
 } from '../data/wargear';
 import { soundFX } from '../engine/audio';
@@ -78,7 +79,15 @@ import {
   saveModelDetailPref,
 } from '../engine/sculptedGeometry';
 import {
+  ABHUMAN_LINEAGES,
+  BRUTE_VARIANTS,
+  FIGHTER_VARIANTS,
+  OUTCAST_ARCHETYPES,
+  SUB_PLOTS,
+} from '../data/expansionContent';
+import {
   canAttackGenerator,
+  canFreeCaptive,
   canSummonAshStorm,
   canThrowSmoke,
   canUseOverwatch,
@@ -96,6 +105,7 @@ import {
   executeDouseFire,
   executeEndActivation,
   executeFight,
+  executeFreeCaptive,
   executeInteractObjective,
   executeMove,
   executeOverwatch,
@@ -112,6 +122,7 @@ import {
   executeWyrdPower,
   getAdjacentDoors,
   getAssistRecoveryTargets,
+  getAvailableTacticsCards,
   getChargeTargets,
   getCoupDeGraceTargets,
   getEnemyThreatTiles,
@@ -150,6 +161,7 @@ import {
   SkirmishFighter,
   SkirmishState,
   TacticsCardId,
+  WyrdDisciplineId,
   WyrdPowerId,
 } from '../types/game';
 import { AppNavMenuButton } from './AppNavMenu';
@@ -353,14 +365,41 @@ export function SkirmishView({
   const [hoverTile, setHoverTile] = useState<{ x: number; z: number } | null>(null);
   const [handoffPending, setHandoffPending] = useState<boolean>(false);
   const [skipHandoffPopups, setSkipHandoffPopups] = useState<boolean>(false);
-  const [turnBanner, setTurnBanner] = useState<{
+  type CinematicBannerTone = 'player' | 'enemy' | 'round' | 'bottle' | 'hazard' | 'gold' | 'wyrd';
+  interface CinematicBannerItem {
     id: number;
     eyebrow: string;
     title: string;
+    subtitle?: string;
     houseId: HouseId;
-    tone: 'player' | 'enemy';
+    secondaryHouseId?: HouseId;
+    tone: CinematicBannerTone;
+    wide?: boolean;
+    durationMs: number;
+  }
+  const [activeBanner, setActiveBanner] = useState<CinematicBannerItem | null>(null);
+  const bannerQueueRef = useRef<CinematicBannerItem[]>([]);
+  const bannerTimerRef = useRef<number | null>(null);
+  const bannerSeqRef = useRef<number>(1);
+  const [cinemaImpact, setCinemaImpact] = useState<{
+    id: number;
+    tone: 'ooa' | 'crit';
+    letterbox: boolean;
   } | null>(null);
+  const cinemaTimerRef = useRef<number | null>(null);
+  const [killCaption, setKillCaption] = useState<{
+    id: number;
+    killerName: string;
+    victimName: string;
+    weaponName: string;
+    killerHouseId: HouseId;
+    victimHouseId: HouseId;
+    isFirstBlood?: boolean;
+    isExecution?: boolean;
+  } | null>(null);
+  const killCaptionTimerRef = useRef<number | null>(null);
   const [endViewTab, setEndViewTab] = useState<'honours' | 'ledger'>('honours');
+  const [wyrdDisciplineTab, setWyrdDisciplineTab] = useState<WyrdDisciplineId | 'all'>('all');
   const battleAwards = useMemo(
     () => (state.status !== 'active' ? computeBattleAwards(state) : []),
     [state]
@@ -371,6 +410,7 @@ export function SkirmishView({
   const stateRef = useRef<SkirmishState>(state);
   const pendingMoveTileRef = useRef<{ x: number; z: number } | null>(pendingMoveTile);
   const cinematicCamRef = useRef<boolean>(cinematicCam);
+  const aiSpeedRef = useRef<1 | 2>(aiSpeed);
   const voxBarksOnRef = useRef<boolean>(voxBarksOn);
   const lastBarkTimeRef = useRef<number>(0);
   const lastBarkLineRef = useRef<string | undefined>(undefined);
@@ -379,8 +419,59 @@ export function SkirmishView({
   const prevEnemyBottledRef = useRef<boolean>(initialState.enemyBottled);
   const prevActiveTeamRef = useRef<'player' | 'enemy'>(initialState.activeTeam);
   const prevBannerKeyRef = useRef<string>(`${initialState.phase}:${initialState.round}:${initialState.activeTeam}`);
+  const prevRoundAnnouncedRef = useRef<number>(initialState.phase === 'battle' ? initialState.round : 0);
+  const prevSubPlotDoneRef = useRef<boolean>(Boolean(initialState.playerSubPlot?.completed));
+  const prevAshStormRef = useRef<number>(initialState.ashStormRounds || 0);
   const aiLastActorIdRef = useRef<string | null>(null);
   const aiTurnRecordKeyRef = useRef<string>('');
+
+  aiSpeedRef.current = aiSpeed;
+
+  const pumpBannerQueue = useCallback(() => {
+    if (bannerTimerRef.current !== null) return;
+    const next = bannerQueueRef.current.shift();
+    if (!next) {
+      setActiveBanner(null);
+      return;
+    }
+    setActiveBanner(next);
+    bannerTimerRef.current = window.setTimeout(() => {
+      bannerTimerRef.current = null;
+      if (bannerQueueRef.current.length > 0) {
+        pumpBannerQueue();
+      } else {
+        setActiveBanner(null);
+      }
+    }, next.durationMs);
+  }, []);
+
+  const enqueueBanner = useCallback(
+    (item: Omit<CinematicBannerItem, 'id'>, priority = false) => {
+      const full: CinematicBannerItem = {
+        ...item,
+        id: Date.now() * 100 + (bannerSeqRef.current++ % 100),
+      };
+      if (priority) {
+        bannerQueueRef.current.unshift(full);
+      } else {
+        // Keep queue fresh & bounded so rapid events never pile up stale banners
+        if (bannerQueueRef.current.length >= 3) {
+          bannerQueueRef.current.shift();
+        }
+        bannerQueueRef.current.push(full);
+      }
+      pumpBannerQueue();
+    },
+    [pumpBannerQueue]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current);
+      if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
+      if (killCaptionTimerRef.current !== null) window.clearTimeout(killCaptionTimerRef.current);
+    };
+  }, []);
 
   const triggerVoxBark = useCallback(
     (
@@ -691,8 +782,34 @@ export function SkirmishView({
     if (!isPlayerControl || !selectedFighter || selectedFighter.condition !== 'standing' || selectedFighter.broken) {
       return [];
     }
-    return getFighterWyrdPowers(selectedFighter);
-  }, [isPlayerControl, selectedFighter]);
+    return getFighterWyrdPowers(selectedFighter, state);
+  }, [isPlayerControl, selectedFighter, state]);
+
+  const wyrdDisciplines = useMemo(() => {
+    const seen = new Set<WyrdDisciplineId>();
+    const list: WyrdDisciplineId[] = [];
+    for (const pid of wyrdPowers) {
+      const disc = WYRD_POWERS[pid]?.discipline;
+      if (disc && !seen.has(disc)) {
+        seen.add(disc);
+        list.push(disc);
+      }
+    }
+    return list;
+  }, [wyrdPowers]);
+
+  const activeWyrdDiscipline: WyrdDisciplineId | 'all' = useMemo(() => {
+    if (wyrdPowers.length <= 6 || wyrdDisciplines.length <= 1) return 'all';
+    if (wyrdDisciplineTab !== 'all' && wyrdDisciplines.includes(wyrdDisciplineTab)) {
+      return wyrdDisciplineTab;
+    }
+    return wyrdDisciplines[0];
+  }, [wyrdPowers.length, wyrdDisciplines, wyrdDisciplineTab]);
+
+  const visibleWyrdPowers = useMemo(() => {
+    if (activeWyrdDiscipline === 'all') return wyrdPowers;
+    return wyrdPowers.filter((pid) => WYRD_POWERS[pid]?.discipline === activeWyrdDiscipline);
+  }, [wyrdPowers, activeWyrdDiscipline]);
 
   const canAshStormNow = useMemo(() => {
     if (!isPlayerControl || !selectedFighter) return false;
@@ -1177,7 +1294,11 @@ export function SkirmishView({
     if (!engine) return;
     engine.syncFighters(state.fighters, state.selectedFighterId);
     engine.syncWorldProps(state);
-    engine.setEnvironmentLighting(Boolean(state.pitchBlack), (state.ashStormRounds || 0) > 0);
+    engine.setEnvironmentLighting(
+      Boolean(state.pitchBlack),
+      (state.ashStormRounds || 0) > 0,
+      Boolean(state.acidRainActive)
+    );
 
     const highlights: HighlightTileSpec[] = [];
     // Base layer: optional Global Enemy Threat & Overwatch killzones
@@ -1367,7 +1488,59 @@ export function SkirmishView({
 
       if (ev.type === 'ooa') {
         soundFX.playHit(true);
+        soundFX.playSlowMoKill();
         if (attacker) triggerVoxBark(attacker, 'ooa', true);
+
+        const fast = aiSpeedRef.current === 2;
+        const impactId = Date.now();
+        setCinemaImpact({
+          id: impactId,
+          tone: 'ooa',
+          letterbox: cinematicCamRef.current,
+        });
+        if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
+        cinemaTimerRef.current = window.setTimeout(
+          () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
+          fast ? 720 : 1380
+        );
+
+        const targetFighter = ev.targetId
+          ? stateRef.current.fighters.find((f) => f.id === ev.targetId)
+          : undefined;
+        const killerLabel = ev.killerName || attacker?.name || 'Underhive Fighter';
+        const victimLabel = ev.victimName || targetFighter?.name || 'Target';
+        const wepLabel = ev.weaponName || 'Lethal Strike';
+        const capId = impactId + 1;
+        setKillCaption({
+          id: capId,
+          killerName: killerLabel,
+          victimName: victimLabel,
+          weaponName: wepLabel,
+          killerHouseId: attacker?.houseId || stateRef.current.playerHouseId,
+          victimHouseId: targetFighter?.houseId || stateRef.current.enemyHouseId,
+          isFirstBlood: ev.isFirstBlood,
+          isExecution: ev.isExecution,
+        });
+        if (killCaptionTimerRef.current !== null) window.clearTimeout(killCaptionTimerRef.current);
+        killCaptionTimerRef.current = window.setTimeout(
+          () => setKillCaption((curr) => (curr && curr.id === capId ? null : curr)),
+          fast ? 1450 : 2000
+        );
+
+        if (ev.isFirstBlood) {
+          enqueueBanner(
+            {
+              eyebrow: 'First Blood Drawn',
+              title: `${killerLabel} Eliminated ${victimLabel}`,
+              subtitle: `${wepLabel} · +2 XP Takedown`,
+              houseId: attacker?.houseId || stateRef.current.playerHouseId,
+              tone: 'gold',
+              wide: true,
+              durationMs: 2000,
+            },
+            true
+          );
+        }
       } else if (ev.isMiss || ev.type === 'miss') {
         soundFX.playRicochet();
         if (ev.isJammed && attacker) {
@@ -1375,21 +1548,49 @@ export function SkirmishView({
         }
       } else if (ev.type === 'explosion' || ev.isBlast) {
         soundFX.playHit(false);
+        soundFX.playCritSting();
+        const impactId = Date.now();
+        setCinemaImpact({ id: impactId, tone: 'crit', letterbox: false });
+        if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
+        cinemaTimerRef.current = window.setTimeout(
+          () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
+          540
+        );
         if (attacker) triggerVoxBark(attacker, 'blast');
       } else if (ev.isCrit) {
         soundFX.playHit(false);
+        soundFX.playCritSting();
+        const impactId = Date.now();
+        setCinemaImpact({ id: impactId, tone: 'crit', letterbox: false });
+        if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
+        cinemaTimerRef.current = window.setTimeout(
+          () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
+          500
+        );
         if (attacker) triggerVoxBark(attacker, 'crit');
       } else if (ev.isJammed && attacker) {
         triggerVoxBark(attacker, 'jam', true);
       }
     }
-  }, [state.lastVfx, triggerVoxBark]);
+  }, [state.lastVfx, triggerVoxBark, enqueueBanner]);
 
-  // Bottle-Out klaxon alarm & vox panic callout
+  // Bottle-Out klaxon alarm, vox panic callout & dramatic crimson banner
   useEffect(() => {
     if (state.playerBottled && !prevPlayerBottledRef.current) {
       prevPlayerBottledRef.current = true;
       soundFX.playBottleAlarm();
+      enqueueBanner(
+        {
+          eyebrow: 'Morale Shattered',
+          title: `${state.playerGangName} Bottled Out`,
+          subtitle: 'Fighters must pass Cool checks each round or flee the sector',
+          houseId: state.playerHouseId,
+          tone: 'bottle',
+          wide: true,
+          durationMs: 2050,
+        },
+        true
+      );
       const speaker =
         stateRef.current.fighters.find(
           (f) => f.team === 'player' && f.condition !== 'out_of_action' && f.role === 'Leader'
@@ -1403,6 +1604,18 @@ export function SkirmishView({
     if (state.enemyBottled && !prevEnemyBottledRef.current) {
       prevEnemyBottledRef.current = true;
       soundFX.playBottleAlarm();
+      enqueueBanner(
+        {
+          eyebrow: 'Enemy Morale Broken',
+          title: `${state.enemyGangName} Bottled Out`,
+          subtitle: 'Rival fighters are breaking ranks under Cool pressure',
+          houseId: state.enemyHouseId,
+          tone: 'bottle',
+          wide: true,
+          durationMs: 2050,
+        },
+        true
+      );
       const speaker =
         stateRef.current.fighters.find(
           (f) => f.team === 'enemy' && f.condition !== 'out_of_action' && f.role === 'Leader'
@@ -1413,7 +1626,50 @@ export function SkirmishView({
         stateRef.current.fighters.find((f) => f.team === 'enemy');
       if (speaker) triggerVoxBark(speaker, 'bottle', true);
     }
-  }, [state.playerBottled, state.enemyBottled, triggerVoxBark]);
+  }, [
+    state.playerBottled,
+    state.enemyBottled,
+    state.playerGangName,
+    state.enemyGangName,
+    state.playerHouseId,
+    state.enemyHouseId,
+    triggerVoxBark,
+    enqueueBanner,
+  ]);
+
+  // Sub-Plot Completion & Ash Storm Hazard Banners
+  useEffect(() => {
+    const done = Boolean(state.playerSubPlot?.completed);
+    if (done && !prevSubPlotDoneRef.current && state.playerSubPlot) {
+      prevSubPlotDoneRef.current = true;
+      const plotDef = SUB_PLOTS[state.playerSubPlot.id];
+      enqueueBanner({
+        eyebrow: 'Sub-Plot Achieved',
+        title: plotDef?.name || 'Secret Agenda Complete',
+        subtitle: plotDef ? `+${plotDef.rewardCredits} Cr · +${plotDef.rewardRep} Rep bonus unlocked` : undefined,
+        houseId: state.playerHouseId,
+        tone: 'gold',
+        wide: true,
+        durationMs: 2000,
+      });
+    }
+  }, [state.playerSubPlot, state.playerHouseId, enqueueBanner]);
+
+  useEffect(() => {
+    const rounds = state.ashStormRounds || 0;
+    if (rounds > 0 && prevAshStormRef.current === 0) {
+      enqueueBanner({
+        eyebrow: 'Sector Hazard Shift',
+        title: 'Choking Ash Storm Engulfs Dome',
+        subtitle: `${rounds} rounds · 12" visibility cap · -1 to Ranged Hit`,
+        houseId: state.activeTeam === 'player' ? state.playerHouseId : state.enemyHouseId,
+        tone: 'hazard',
+        wide: true,
+        durationMs: 2000,
+      });
+    }
+    prevAshStormRef.current = rounds;
+  }, [state.ashStormRounds, state.activeTeam, state.playerHouseId, state.enemyHouseId, enqueueBanner]);
 
   // Victory / Defeat fanfare
   useEffect(() => {
@@ -1424,12 +1680,42 @@ export function SkirmishView({
     }
   }, [state.status]);
 
-  // Non-blocking Round & Turn Callout Banner + Turn Horn
+  // Dramatic Round Start / Priority Banner + Turn Transition Stingers
   useEffect(() => {
     if (state.status !== 'active' || state.phase !== 'battle' || handoffPending) return;
     const key = `${state.phase}:${state.round}:${state.activeTeam}`;
     if (key === prevBannerKeyRef.current) return;
     prevBannerKeyRef.current = key;
+
+    const isNewRound = state.round !== prevRoundAnnouncedRef.current;
+    if (isNewRound) {
+      prevRoundAnnouncedRef.current = state.round;
+      const prioIsPlayer = state.priorityTeam === 'player';
+      const prioGang = prioIsPlayer ? state.playerGangName : state.enemyGangName;
+      const prioHouse = prioIsPlayer ? state.playerHouseId : state.enemyHouseId;
+      const otherHouse = prioIsPlayer ? state.enemyHouseId : state.playerHouseId;
+      const hazardBits = [
+        state.pitchBlack ? 'Pitch Black (12" Vis)' : null,
+        (state.ashStormRounds || 0) > 0 ? 'Ash Storm (-1 Hit)' : null,
+        state.badzoneCondition ? `Badzone: ${state.badzoneCondition.replace(/_/g, ' ')}` : null,
+      ].filter(Boolean);
+
+      soundFX.playPriorityFanfare(prioIsPlayer);
+      enqueueBanner({
+        eyebrow: `Round ${state.round} of ${state.maxRounds} · Priority Roll`,
+        title: `${prioGang} Seizes Priority`,
+        subtitle:
+          hazardBits.length > 0
+            ? hazardBits.join(' · ')
+            : `${BOOK_MISSIONS[state.arena.missionId]?.name || 'Underhive Skirmish'} · ${state.territoryName}`,
+        houseId: prioHouse,
+        secondaryHouseId: otherHouse,
+        tone: 'round',
+        wide: true,
+        durationMs: 2050,
+      });
+      return;
+    }
 
     const isPlayer = state.activeTeam === 'player';
     const gangName = isPlayer ? state.playerGangName : state.enemyGangName;
@@ -1438,35 +1724,37 @@ export function SkirmishView({
     const title = isHotSeat
       ? `${isPlayer ? 'Player 1' : 'Player 2'} · ${gangName}`
       : isPlayer
-      ? `Your Turn · ${gangName}`
-      : `Rival Turn · ${gangName}`;
+      ? `Your Activation · ${gangName}`
+      : `Rival Activation · ${gangName}`;
 
     soundFX.playTurnHorn(isPlayer);
-    const bannerId = Date.now();
-    setTurnBanner({
-      id: bannerId,
+    enqueueBanner({
       eyebrow,
       title,
       houseId,
       tone: isPlayer ? 'player' : 'enemy',
+      wide: false,
+      durationMs: 1450,
     });
-
-    const timer = window.setTimeout(() => {
-      setTurnBanner((curr) => (curr && curr.id === bannerId ? null : curr));
-    }, 1500);
-    return () => window.clearTimeout(timer);
   }, [
     state.status,
     state.phase,
     state.round,
     state.maxRounds,
     state.activeTeam,
+    state.priorityTeam,
     state.playerGangName,
     state.enemyGangName,
     state.playerHouseId,
     state.enemyHouseId,
+    state.pitchBlack,
+    state.ashStormRounds,
+    state.badzoneCondition,
+    state.arena.missionId,
+    state.territoryName,
     isHotSeat,
     handoffPending,
+    enqueueBanner,
   ]);
 
   // --- WATCHABLE ACTION-AWARE RIVAL AI TURN DIRECTOR (SOLO MODE) ---
@@ -1952,6 +2240,14 @@ export function SkirmishView({
     setState((s) => executeInteractObjective(s, selectedFighter.id));
   };
 
+  const handleFreeCaptive = () => {
+    if (!selectedFighter) return;
+    soundFX.playClick();
+    setPendingTargetId(null);
+    setMoveUndoState(null);
+    setState((s) => executeFreeCaptive(s, selectedFighter.id));
+  };
+
   const handleAttackGenerator = () => {
     if (!selectedFighter) return;
     soundFX.playWeapon(selectedWeapon?.visualType || 'bolter');
@@ -2427,6 +2723,55 @@ export function SkirmishView({
                   </LongPressRule>
                 </>
               )}
+              {state.acidRainActive && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <LongPressRule
+                    reminder={getStatusReminder('acid_rain')}
+                    className="text-[#a3e635] underline decoration-dotted cursor-help"
+                  >
+                    Acid Rain (-1 Sv)
+                  </LongPressRule>
+                </>
+              )}
+              {state.arena.missionId === 'king_of_the_spire' && state.spirePoints && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#38bdf8] font-semibold">
+                    Spire {state.spirePoints.player}–{state.spirePoints.enemy}/3
+                  </span>
+                </>
+              )}
+              {state.playerSubPlot && SUB_PLOTS[state.playerSubPlot.id] && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={
+                      state.playerSubPlot.completed
+                        ? 'text-[#4ade80] font-semibold'
+                        : 'text-[#fde68a]'
+                    }
+                    title={SUB_PLOTS[state.playerSubPlot.id].summary}
+                  >
+                    {SUB_PLOTS[state.playerSubPlot.id].name} (
+                    {state.playerSubPlot.completed
+                      ? 'Done'
+                      : `${state.playerSubPlot.progress}/${state.playerSubPlot.target}`}
+                    )
+                  </span>
+                </>
+              )}
+              {state.activeBadzoneEvent && state.activeBadzoneEvent.id !== 'calm' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className="text-[#fb923c]"
+                    title={state.activeBadzoneEvent.summary}
+                  >
+                    2D6={state.activeBadzoneEvent.roll}: {state.activeBadzoneEvent.name}
+                  </span>
+                </>
+              )}
               {activeTeamHouseId === 'cawdor' && state.cawdorFaithDice && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -2585,32 +2930,124 @@ export function SkirmishView({
         </div>
       </header>
 
-      {/* Brief Non-Blocking Round & Turn Callout Banner */}
-      {turnBanner && !handoffPending && (
+      {/* Non-Blocking Widescreen Letterbox Framing & Impact Vignette During Slow-Mo Kills */}
+      <div
+        aria-hidden="true"
+        className={`cinema-letterbox-bar pointer-events-none fixed top-0 left-0 right-0 z-[25] h-7 sm:h-9 bg-[#07090c] origin-top ${
+          cinemaImpact?.letterbox ? 'scale-y-100 opacity-92' : 'scale-y-0 opacity-0'
+        }`}
+      />
+      <div
+        aria-hidden="true"
+        className={`cinema-letterbox-bar pointer-events-none fixed bottom-0 left-0 right-0 z-[25] h-7 sm:h-9 bg-[#07090c] origin-bottom ${
+          cinemaImpact?.letterbox ? 'scale-y-100 opacity-92' : 'scale-y-0 opacity-0'
+        }`}
+      />
+      {cinemaImpact && (
         <div
-          key={turnBanner.id}
-          className="animate-turn-banner pointer-events-none fixed top-[106px] left-1/2 z-30 max-w-[90vw]"
+          key={`vig-${cinemaImpact.id}`}
+          aria-hidden="true"
+          className="animate-impact-vignette pointer-events-none fixed inset-0 z-[24]"
+          style={{
+            background:
+              cinemaImpact.tone === 'ooa'
+                ? 'radial-gradient(circle at center, rgba(0,0,0,0) 48%, rgba(220,38,38,0.42) 100%)'
+                : 'radial-gradient(circle at center, rgba(0,0,0,0) 56%, rgba(232,155,45,0.28) 100%)',
+          }}
+        />
+      )}
+
+      {/* Sleek Non-Blocking Bottom-Center Execution Caption During Slow-Mo Kills */}
+      {killCaption && !handoffPending && (
+        <div
+          key={`killcap-${killCaption.id}`}
+          className="animate-kill-caption pointer-events-none fixed bottom-[132px] sm:bottom-[142px] left-1/2 z-30 max-w-[92vw]"
+        >
+          <div className="px-4 py-2 rounded-xl bg-[#0c1015]/96 border border-[#ef4444]/80 flex items-center gap-3 shadow-2xl">
+            <HouseCrest houseId={killCaption.killerHouseId} size={24} className="shrink-0" />
+            <div className="min-w-0 text-center">
+              <div className="text-[10px] font-mono-tabular font-bold uppercase tracking-[0.14em] text-[#fca5a5]">
+                {killCaption.isFirstBlood
+                  ? 'First Blood · Out of Action'
+                  : killCaption.isExecution
+                  ? 'Coup de Grâce · Out of Action'
+                  : 'Fighter Eliminated'}
+              </div>
+              <div className="font-display text-xs sm:text-sm font-bold text-white whitespace-nowrap truncate">
+                <span>{killCaption.killerName}</span>
+                <span className="text-[#ef4444] mx-1.5">✕</span>
+                <span className="text-[#cbd5e1]">{killCaption.victimName}</span>
+                <span className="text-[#64748b] mx-1.5">·</span>
+                <span className="text-[#e89b2d] font-mono-tabular text-[11px] font-semibold">
+                  {killCaption.weaponName}
+                </span>
+              </div>
+            </div>
+            <HouseCrest houseId={killCaption.victimHouseId} size={24} className="shrink-0 opacity-75" />
+          </div>
+        </div>
+      )}
+
+      {/* Queued Non-Blocking Cinematic Round, Priority, Bottle & Event Banner */}
+      {activeBanner && !handoffPending && (
+        <div
+          key={activeBanner.id}
+          className={`${
+            activeBanner.wide ? 'animate-round-banner' : 'animate-turn-banner'
+          } pointer-events-none fixed top-[94px] sm:top-[102px] left-1/2 z-30 max-w-[92vw]`}
         >
           <div
-            className={`px-4 py-2 rounded-xl bg-[#0e1319]/96 border flex items-center gap-3 shadow-2xl ${
-              turnBanner.tone === 'player'
+            className={`${
+              activeBanner.wide ? 'px-5 py-2.5 min-w-[min(420px,88vw)]' : 'px-4 py-2'
+            } rounded-xl bg-[#0d1218]/96 border flex items-center justify-between gap-3.5 shadow-2xl ${
+              activeBanner.tone === 'bottle'
+                ? 'border-[#ef4444]'
+                : activeBanner.tone === 'gold' || activeBanner.tone === 'round'
+                ? 'border-[#e89b2d]'
+                : activeBanner.tone === 'hazard'
+                ? 'border-[#22d3ee]'
+                : activeBanner.tone === 'wyrd'
+                ? 'border-[#a855f7]'
+                : activeBanner.tone === 'player'
                 ? 'border-[#e89b2d]'
                 : 'border-[#ef4444]'
             }`}
           >
-            <HouseCrest houseId={turnBanner.houseId} size={30} className="shrink-0" />
-            <div className="min-w-0">
+            <HouseCrest houseId={activeBanner.houseId} size={activeBanner.wide ? 34 : 30} className="shrink-0" />
+            <div className={`min-w-0 ${activeBanner.wide ? 'flex-1 text-center' : ''}`}>
               <div
                 className={`text-[10px] font-mono-tabular font-bold uppercase tracking-[0.14em] ${
-                  turnBanner.tone === 'player' ? 'text-[#e89b2d]' : 'text-[#f87171]'
+                  activeBanner.tone === 'bottle' || activeBanner.tone === 'enemy'
+                    ? 'text-[#f87171]'
+                    : activeBanner.tone === 'hazard'
+                    ? 'text-[#22d3ee]'
+                    : activeBanner.tone === 'wyrd'
+                    ? 'text-[#c084fc]'
+                    : 'text-[#e89b2d]'
                 }`}
               >
-                {turnBanner.eyebrow}
+                {activeBanner.eyebrow}
               </div>
-              <div className="font-display text-sm sm:text-base font-bold text-white truncate">
-                {turnBanner.title}
+              <div
+                className={`font-display ${
+                  activeBanner.wide ? 'text-base sm:text-lg' : 'text-sm sm:text-base'
+                } font-bold text-white truncate`}
+              >
+                {activeBanner.title}
               </div>
+              {activeBanner.subtitle && (
+                <div className="text-[11px] text-[#94a3b8] truncate mt-0.5">
+                  {activeBanner.subtitle}
+                </div>
+              )}
             </div>
+            {activeBanner.secondaryHouseId && (
+              <HouseCrest
+                houseId={activeBanner.secondaryHouseId}
+                size={30}
+                className="shrink-0 opacity-80"
+              />
+            )}
           </div>
         </div>
       )}
@@ -3545,7 +3982,23 @@ export function SkirmishView({
                           <Info className="w-3.5 h-3.5" />
                         </button>
                         <span className="text-[11px] text-[#94a3b8] truncate hidden sm:inline">
-                          {HOUSES[selectedFighter.houseId].roleTitles[selectedFighter.role]}
+                          {selectedFighter.role === 'Brute' && selectedFighter.bruteVariantId && BRUTE_VARIANTS[selectedFighter.bruteVariantId]
+                            ? BRUTE_VARIANTS[selectedFighter.bruteVariantId].shortName
+                            : selectedFighter.fighterVariantId && FIGHTER_VARIANTS[selectedFighter.fighterVariantId]
+                            ? FIGHTER_VARIANTS[selectedFighter.fighterVariantId].shortName
+                            : (
+                              <>
+                                {selectedFighter.abhumanLineage && selectedFighter.abhumanLineage !== 'human'
+                                  ? `${ABHUMAN_LINEAGES[selectedFighter.abhumanLineage].shortLabel} · `
+                                  : ''}
+                                {HOUSES[selectedFighter.houseId].roleTitles[selectedFighter.role]}
+                                {selectedFighter.role === 'Leader' &&
+                                selectedFighter.outcastArchetype &&
+                                OUTCAST_ARCHETYPES[selectedFighter.outcastArchetype]
+                                  ? ` · ${OUTCAST_ARCHETYPES[selectedFighter.outcastArchetype].shortLabel}`
+                                  : ''}
+                              </>
+                            )}
                         </span>
                         {selectedFighter.team === state.activeTeam ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular whitespace-nowrap shrink-0">
@@ -3662,6 +4115,110 @@ export function SkirmishView({
                             className="text-[#c084fc] font-semibold ml-1.5 cursor-help"
                           >
                             · SHROUD
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.darkShieldActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('dark_shield')}
+                            className="text-[#a855f7] font-semibold ml-1.5 cursor-help"
+                          >
+                            · DOME
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.ironArmActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('iron_arm')}
+                            className="text-[#4ade80] font-semibold ml-1.5 cursor-help"
+                          >
+                            · IRON ARM
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.quickenedActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('quickened')}
+                            className="text-[#38bdf8] font-semibold ml-1.5 cursor-help"
+                          >
+                            · QUICKENED
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.arachnosisActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('arachnosis')}
+                            className="text-[#4ade80] font-semibold ml-1.5 cursor-help"
+                          >
+                            · ARACHNOSIS
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.hammerhandActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('hammerhand')}
+                            className="text-[#f472b6] font-semibold ml-1.5 cursor-help"
+                          >
+                            · HAMMERHAND
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.fireShieldActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('fire_shield')}
+                            className="text-[#fb923c] font-semibold ml-1.5 cursor-help"
+                          >
+                            · FIRE SHIELD
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.levitatingActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('levitating')}
+                            className="text-[#60a5fa] font-semibold ml-1.5 cursor-help"
+                          >
+                            · LEVITATING
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.overchargeActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('overcharge')}
+                            className="text-[#22d3ee] font-semibold ml-1.5 cursor-help"
+                          >
+                            · OVERCHARGE
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.scramblerActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('scrambler')}
+                            className="text-[#22d3ee] font-semibold ml-1.5 cursor-help"
+                          >
+                            · SCRAMBLER
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.telemetryActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('telemetry')}
+                            className="text-[#22d3ee] font-semibold ml-1.5 cursor-help"
+                          >
+                            · TELEMETRY
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.unbreakableMirrorActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('unbreakable_mirror')}
+                            className="text-[#c084fc] font-semibold ml-1.5 cursor-help"
+                          >
+                            · MIRROR
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.warpStrengthActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('warp_strength')}
+                            className="text-[#e879f9] font-semibold ml-1.5 cursor-help"
+                          >
+                            · WARP STR
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.chronoSlowed && (
+                          <LongPressRule
+                            reminder={getStatusReminder('chrono_slowed')}
+                            className="text-[#f59e0b] font-semibold ml-1.5 cursor-help"
+                          >
+                            · SLOWED
                           </LongPressRule>
                         )}
                         {selectedFighter.disarmed && (
@@ -4041,17 +4598,26 @@ export function SkirmishView({
               </div>
             ) : (
               <>
-                {/* STRICT UNDERDOG-ONLY TACTICS CARDS STRIP (ONLY shown to lower-rated underdog gang!) */}
-                {isHumanTurn &&
-                  state.underdogTeam === state.activeTeam &&
-                  state.underdogCards.length > 0 && (
+                {/* HOUSE SIGNATURE & UNDERDOG TACTICS CARDS STRIP */}
+                {(() => {
+                  const availableCards = isHumanTurn
+                    ? getAvailableTacticsCards(state, state.activeTeam)
+                    : [];
+                  if (availableCards.length === 0) return null;
+                  const isUnderdog = state.underdogTeam === state.activeTeam && state.underdogCards.length > 0;
+                  return (
                     <div className="px-2.5 py-1.5 rounded-lg bg-[#1d1810] border border-[#78350f] flex items-center gap-2 overflow-x-auto">
                       <span className="text-[10px] font-semibold text-[#fbbf24] whitespace-nowrap shrink-0 flex items-center gap-1">
                         <Sparkles className="w-3 h-3" />
-                        <span>Underdog Cards (-{state.underdogRatingDiff} Cr):</span>
+                        <span>
+                          {isUnderdog
+                            ? `Tactics & Underdog (-${state.underdogRatingDiff} Cr):`
+                            : 'House Tactics:'}
+                        </span>
                       </span>
-                      {state.underdogCards.map((cid) => {
+                      {availableCards.map((cid) => {
                         const card = UNDERDOG_TACTICS_CARDS[cid];
+                        if (!card) return null;
                         const armed = state.actionMode === 'card_enemy' && state.pendingCardId === cid;
                         return (
                           <LongPressRule
@@ -4064,6 +4630,8 @@ export function SkirmishView({
                               className={`px-2.5 py-1 rounded text-[11px] font-semibold whitespace-nowrap border transition-colors ${
                                 armed
                                   ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                                  : card.houseId
+                                  ? 'bg-[#212b38] hover:bg-[#2c3a4c] border-[#38bdf8] text-[#e0f2fe]'
                                   : 'bg-[#2a2114] hover:bg-[#3a2d1a] border-[#92400e] text-[#fde68a]'
                               }`}
                             >
@@ -4073,7 +4641,8 @@ export function SkirmishView({
                         );
                       })}
                     </div>
-                  )}
+                  );
+                })()}
 
                 {/* Row 2: Weapon Selector & Contextual Quick Targets */}
                 {isPlayerControl && selectedFighter && (
@@ -4180,6 +4749,7 @@ export function SkirmishView({
                     coupTargets.length > 0 ||
                     adjacentDoors.length > 0 ||
                     interactableObjective ||
+                    canFreeCaptive(state, selectedFighter) ||
                     canAttackCoreNow ||
                     canSmokeNow) && (
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -4252,20 +4822,45 @@ export function SkirmishView({
                           </button>
                         </LongPressRule>
                       )}
-                      {wyrdPowers.map((pid) => {
+                      {wyrdPowers.length > 6 && wyrdDisciplines.length > 1 && (
+                        <div className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#130a24] border border-[#6b21a8] shrink-0">
+                          {wyrdDisciplines.map((discId) => {
+                            const disc = WYRD_DISCIPLINE_LABELS[discId];
+                            const selected = activeWyrdDiscipline === discId;
+                            return (
+                              <button
+                                key={discId}
+                                type="button"
+                                onClick={() => setWyrdDisciplineTab(discId)}
+                                title={disc.name}
+                                className={`min-h-[28px] px-2 rounded text-[10px] font-bold whitespace-nowrap transition-colors ${
+                                  selected
+                                    ? 'bg-[#a855f7] text-white'
+                                    : 'text-[#d8b4fe] hover:text-white'
+                                }`}
+                              >
+                                {disc.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {visibleWyrdPowers.map((pid) => {
                         const power = WYRD_POWERS[pid];
+                        const disc = WYRD_DISCIPLINE_LABELS[power.discipline];
                         const armed = state.actionMode === 'wyrd' && state.pendingWyrdPower === pid;
                         return (
                           <LongPressRule key={pid} reminder={getWyrdPowerReminder(pid)} className="shrink-0">
                             <button
                               onClick={() => handleWyrdPower(pid)}
+                              title={`${disc.name} · ${power.summary}`}
                               className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap border ${
                                 armed
                                   ? 'bg-[#a855f7] border-white text-white'
                                   : 'bg-[#2e1065] hover:bg-[#4c1d95] border-[#a855f7] text-[#e9d5ff]'
                               }`}
                             >
-                              <Wand2 className="w-3.5 h-3.5" />
+                              <Wand2 className="w-3.5 h-3.5" style={{ color: armed ? '#ffffff' : disc.color }} />
                               <span>{power.name.replace(' (Wyrd)', '')} · 1</span>
                             </button>
                           </LongPressRule>
@@ -4288,6 +4883,15 @@ export function SkirmishView({
                         >
                           <Zap className="w-3.5 h-3.5" />
                           <span>Attack Core · 1</span>
+                        </button>
+                      )}
+                      {canFreeCaptive(state, selectedFighter) && (
+                        <button
+                          onClick={handleFreeCaptive}
+                          className="min-h-[34px] px-2.5 rounded-md bg-[#14532d] hover:bg-[#166534] border border-[#4ade80] text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Free Captive · 1</span>
                         </button>
                       )}
                       {interactableObjective && (
