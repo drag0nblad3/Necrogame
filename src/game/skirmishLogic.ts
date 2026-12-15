@@ -26,12 +26,15 @@ import {
   BadzoneConditionId,
   BattleKillEvent,
   BionicId,
+  BoobyTrap,
+  BoobyTrapType,
   CampaignMode,
   ChaosPatronId,
   CombatLogEntry,
   FaithActId,
   Fighter,
   FighterBattleStats,
+  GravitonZone,
   GuildAllianceId,
   HouseId,
   OutcastArchetypeId,
@@ -161,7 +164,131 @@ export function hasWargear(fighter: SkirmishFighter, id: WargearId): boolean {
 }
 
 export function hasAttachment(fighter: SkirmishFighter, id: WeaponAttachmentId): boolean {
+  if (fighter.depletedLimitedAttachments?.includes(id)) return false;
   return Boolean(fighter.attachments && fighter.attachments.includes(id));
+}
+
+export const LIMITED_AMMO_ATTACHMENTS: WeaponAttachmentId[] = [
+  'dumdum_rounds',
+  'hotshot_las_pack',
+  'executioner_ammo',
+  'inferno_ammo',
+  'rad_rounds',
+];
+
+export function getWeaponMode(fighter: SkirmishFighter, weaponId: string): 'primary' | 'alt' {
+  return fighter.weaponModes?.[weaponId] === 'alt' ? 'alt' : 'primary';
+}
+
+export function getEffectiveWeapon(fighter: SkirmishFighter, weapon: Weapon): Weapon {
+  if (weapon.altProfile && fighter.weaponModes?.[weapon.id] === 'alt') {
+    const alt = weapon.altProfile;
+    return {
+      ...weapon,
+      name: `${weapon.name} (${alt.label})`,
+      shortRange: alt.shortRange,
+      longRange: alt.longRange,
+      accShort: alt.accShort,
+      accLong: alt.accLong,
+      strength: alt.strength,
+      ap: alt.ap,
+      damage: alt.damage,
+      ammo: alt.ammo,
+      traits: alt.traits,
+      visualType: alt.visualType ?? weapon.visualType,
+    };
+  }
+  return weapon;
+}
+
+export function getWeaponProfileKey(weapon: Weapon, mode: 'primary' | 'alt'): string {
+  return weapon.traits.includes('Combi') && mode === 'alt' ? `${weapon.id}::alt` : weapon.id;
+}
+
+export function isWeaponProfileSpent(
+  fighter: SkirmishFighter,
+  weapon: Weapon,
+  modeOverride?: 'primary' | 'alt'
+): boolean {
+  const mode = modeOverride ?? getWeaponMode(fighter, weapon.id);
+  const key = mode === 'alt' ? `${weapon.id}::alt` : weapon.id;
+  return Boolean(fighter.spentSingleShotIds?.includes(key));
+}
+
+export function isWeaponProfileOutOfAmmo(
+  fighter: SkirmishFighter,
+  weapon: Weapon,
+  modeOverride?: 'primary' | 'alt'
+): boolean {
+  const mode = modeOverride ?? getWeaponMode(fighter, weapon.id);
+  const key = getWeaponProfileKey(weapon, mode);
+  return fighter.outOfAmmoIds.includes(key);
+}
+
+export function getFighterMeleeWeapons(fighter: SkirmishFighter): Weapon[] {
+  return fighter.weapons.filter((w) => {
+    if (w.category === 'Melee') return true;
+    if (w.traits.includes('Sidearm')) {
+      return !isWeaponProfileSpent(fighter, w, 'primary') && !isWeaponProfileOutOfAmmo(fighter, w, 'primary');
+    }
+    return false;
+  });
+}
+
+export function setFighterWeaponMode(
+  state: SkirmishState,
+  fighterId: string,
+  weaponId: string,
+  mode: 'primary' | 'alt'
+): SkirmishState {
+  return {
+    ...state,
+    fighters: state.fighters.map((f) =>
+      f.id === fighterId
+        ? {
+            ...f,
+            selectedWeaponId: weaponId,
+            weaponModes: { ...(f.weaponModes || {}), [weaponId]: mode },
+          }
+        : f
+    ),
+  };
+}
+
+export function setFighterMeleeWeapon(
+  state: SkirmishState,
+  fighterId: string,
+  weaponId: string
+): SkirmishState {
+  return {
+    ...state,
+    fighters: state.fighters.map((f) =>
+      f.id === fighterId
+        ? {
+            ...f,
+            selectedMeleeWeaponId: weaponId,
+          }
+        : f
+    ),
+  };
+}
+
+export function setFighterMeleeMode(
+  state: SkirmishState,
+  fighterId: string,
+  mode: 'single' | 'split'
+): SkirmishState {
+  return {
+    ...state,
+    fighters: state.fighters.map((f) =>
+      f.id === fighterId
+        ? {
+            ...f,
+            meleeAttackMode: mode,
+          }
+        : f
+    ),
+  };
 }
 
 export function hasBionic(fighter: SkirmishFighter, id: BionicId): boolean {
@@ -519,6 +646,8 @@ export function createSkirmishState(params: {
   campaignMode?: CampaignMode;
   playerDomeRunner?: boolean;
   enemyDomeRunner?: boolean;
+  selectedCrewIds?: string[];
+  stealthMode?: boolean;
 }): SkirmishState {
   const playMode = params.playMode || 'solo';
   const inferredSize =
@@ -529,8 +658,18 @@ export function createSkirmishState(params: {
 
   const eligiblePlayer = params.playerRoster.filter((f) => !f.inRecovery);
   const fullPlayerPool = eligiblePlayer.length > 0 ? eligiblePlayer : params.playerRoster;
-  const deployPlayer = fullPlayerPool.slice(0, deployCap);
-  const playerReinforcements = fullPlayerPool.slice(deployCap, deployCap + 2);
+  let deployPlayer: Fighter[];
+  let playerReinforcements: Fighter[];
+  if (params.selectedCrewIds && params.selectedCrewIds.length > 0) {
+    const pickedSet = new Set(params.selectedCrewIds);
+    const chosen = fullPlayerPool.filter((f) => pickedSet.has(f.id)).slice(0, deployCap);
+    const rest = fullPlayerPool.filter((f) => !chosen.some((c) => c.id === f.id));
+    deployPlayer = chosen.length > 0 ? chosen : fullPlayerPool.slice(0, deployCap);
+    playerReinforcements = rest.slice(0, 2);
+  } else {
+    deployPlayer = fullPlayerPool.slice(0, deployCap);
+    playerReinforcements = fullPlayerPool.slice(deployCap, deployCap + 2);
+  }
 
   const eligibleEnemy = params.enemyRoster.filter((f) => !f.inRecovery);
   const fullEnemyPool = eligibleEnemy.length > 0 ? eligibleEnemy : params.enemyRoster;
@@ -538,6 +677,14 @@ export function createSkirmishState(params: {
     playMode === 'hotseat' ? deployCap : Math.min(deployCap, Math.max(4, deployPlayer.length));
   const deployEnemy = fullEnemyPool.slice(0, enemyInitialCap);
   const enemyReinforcements = fullEnemyPool.slice(enemyInitialCap, enemyInitialCap + 2);
+
+  const isInfiltrationMission =
+    params.arena.missionId === 'sneak_attack' ||
+    params.arena.missionId === 'rescue_mission' ||
+    params.arena.missionId === 'sabotage';
+  const stealthMode =
+    playMode === 'solo' &&
+    (params.stealthMode !== undefined ? params.stealthMode : isInfiltrationMission);
 
   const playerSlots = findDeploymentSlots(params.arena, 'player', deployPlayer.length);
   const enemySlots = findDeploymentSlots(params.arena, 'enemy', deployEnemy.length);
@@ -554,8 +701,8 @@ export function createSkirmishState(params: {
         guildAlliance: params.playerGuildAlliance,
       })
     ),
-    ...deployEnemy.map((f, i) =>
-      toSkirmishFighter(f, 'enemy', enemySlots[i].x, enemySlots[i].z, enemySlots[i].elevation, i, {
+    ...deployEnemy.map((f, i) => {
+      const unit = toSkirmishFighter(f, 'enemy', enemySlots[i].x, enemySlots[i].z, enemySlots[i].elevation, i, {
         bloodFeast: params.enemyBloodFeast,
         ancestry: params.enemyAncestry,
         chaosPatron: params.enemyChaosPatron,
@@ -563,15 +710,27 @@ export function createSkirmishState(params: {
         venatorLegacy: params.enemyVenatorLegacy,
         outcastArchetype: params.enemyOutcastArchetype,
         guildAlliance: params.enemyGuildAlliance,
-      })
-    ),
+      });
+      if (stealthMode) {
+        unit.isSentry = true;
+        // Sentries patrol with varied directional arcs facing toward the sector interior
+        const sentryAngles = [0, 0.55, -0.55, Math.PI * 0.45, -Math.PI * 0.45];
+        unit.facing = sentryAngles[i % sentryAngles.length];
+      }
+      return unit;
+    }),
   ];
 
-  // Interactive Zone Mortalis Blast Doors: start CLOSED in Zone Mortalis, OPEN in Sector Mechanicus
+  // Interactive Zone Mortalis Blast Doors: start CLOSED in Zone Mortalis (T5, W4, 4+ Save), OPEN in Sector Mechanicus
   const doorStates: Record<string, boolean> = {};
+  const doorHp: Record<string, number> = {};
+  const doorLocked: Record<string, boolean> = {};
+  const doorBreached: Record<string, boolean> = {};
   for (const t of params.arena.tiles) {
     if (t.propType === 'doorway') {
-      doorStates[`${t.x},${t.z}`] = params.arena.boardStyle === 'zone_mortalis';
+      const key = `${t.x},${t.z}`;
+      doorStates[key] = params.arena.boardStyle === 'zone_mortalis';
+      doorHp[key] = 4;
     }
   }
 
@@ -739,6 +898,16 @@ export function createSkirmishState(params: {
     });
   }
 
+  if (stealthMode) {
+    initLogs.unshift({
+      id: 'log_stealth_init',
+      round: 1,
+      team: 'system',
+      headline: `Stealth Infiltration Active — ${deployEnemy.length} Enemy Sentries on Patrol`,
+      detail: 'Avoid amber Sentry Vision Cones and loud weapons (unless fitted with a Gunshroud). Raising the Alarm wakes all defenders!',
+    });
+  }
+
   return {
     arena: params.arena,
     playMode,
@@ -766,6 +935,11 @@ export function createSkirmishState(params: {
     playerObjectivesHeld: 0,
     enemyObjectivesHeld: 0,
     doorStates,
+    doorHp,
+    doorLocked,
+    doorBreached,
+    boobyTraps: [],
+    trapsRemainingToPlace: { player: 2, enemy: 2 },
     lootedTiles: [],
     lootExtracted: { player: 0, enemy: 0 },
     escapedFighters: { player: 0, enemy: 0 },
@@ -833,6 +1007,8 @@ export function createSkirmishState(params: {
     captiveExtracted: false,
     spirePoints: { player: 0, enemy: 0 },
     bountyKills: { player: 0, enemy: 0 },
+    stealthMode,
+    alarmRaised: false,
     status: 'active',
     logs: initLogs,
     killFeed: [],
@@ -930,9 +1106,63 @@ export function confirmDeployment(state: SkirmishState): SkirmishState {
       ? HOUSE_ACTIVE_RULES[state.playerHouseId]
       : HOUSE_ACTIVE_RULES[state.enemyHouseId];
 
+  // Auto-place remaining AI defender Booby Traps on mid-board choke points
+  const nextTraps: BoobyTrap[] = [...(state.boobyTraps || [])];
+  let enemyTrapsLeft = state.trapsRemainingToPlace?.enemy ?? 0;
+  if (enemyTrapsLeft > 0) {
+    const midMinZ = Math.floor(state.arena.depth * 0.25);
+    const midMaxZ = Math.floor(state.arena.depth * 0.72);
+    const candidates = state.arena.tiles.filter((t) => {
+      if (t.type === 'blocked' || t.type === 'sump' || t.propType === 'doorway' || t.objective) return false;
+      if (t.z <= 1 || t.z >= state.arena.depth - 2) return false;
+      if (t.z < midMinZ || t.z > midMaxZ) return false;
+      if (isTileOccupied(state.fighters, t.x, t.z)) return false;
+      if (nextTraps.some((tr) => tr.x === t.x && tr.z === t.z)) return false;
+      return true;
+    });
+    // Prefer chokepoint tiles near walls or doorways
+    candidates.sort((a, b) => {
+      const score = (tile: ArenaTile) => {
+        let s = 0;
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        for (const [dx, dz] of dirs) {
+          const nb = getTile(state.arena, tile.x + dx, tile.z + dz);
+          if (!nb || nb.type === 'blocked') s += 2;
+          if (nb?.propType === 'doorway') s += 4;
+        }
+        return s + Math.random() * 1.5;
+      };
+      return score(b) - score(a);
+    });
+    const trapTypes: BoobyTrapType[] = ['frag', 'gas', 'melta'];
+    for (const tile of candidates) {
+      if (enemyTrapsLeft <= 0) break;
+      if (nextTraps.some((tr) => tr.ownerTeam === 'enemy' && tileDistance(tr.x, tr.z, tile.x, tile.z) < 2.5)) {
+        continue;
+      }
+      const chosenType = trapTypes[Math.floor(Math.random() * trapTypes.length)];
+      nextTraps.push({
+        id: `trap_enemy_${tile.x}_${tile.z}_${enemyTrapsLeft}`,
+        ownerTeam: 'enemy',
+        type: chosenType,
+        x: tile.x,
+        z: tile.z,
+        elevation: getEffectiveTileElevation(state, tile),
+        revealed: false,
+        triggered: false,
+      });
+      enemyTrapsLeft--;
+    }
+  }
+
   return {
     ...state,
     phase: 'battle',
+    boobyTraps: nextTraps,
+    trapsRemainingToPlace: {
+      player: state.trapsRemainingToPlace?.player ?? 0,
+      enemy: 0,
+    },
     selectedFighterId: firstActive?.id ?? state.selectedFighterId,
     actionMode: 'select',
     logs: appendLog(state, {
@@ -999,6 +1229,10 @@ export function getReachableTiles(
   fighter: SkirmishFighter,
   extraSteps = 0
 ): ReachableTile[] {
+  // Webbed fighters are cocooned in monofilament silk and cannot move until they break free
+  if (fighter.webbed) {
+    return [];
+  }
   // Engaged fighters cannot perform a normal Move — must Fight, Coup de Grâce, or Retreat!
   if (fighter.condition === 'standing' && isEngaged(state, fighter)) {
     return [];
@@ -1240,7 +1474,12 @@ export function getReachableTiles(
       }
 
       const baseStep = isDiag ? diagCost : orthoCost;
-      const stepCost = elevDiff >= 1 && !viaStairs && !hasGrapple ? baseStep + 1.0 : baseStep;
+      const inGravitonWell = (state.gravitonZones || []).some(
+        (g) => Math.hypot(g.x - nx, g.z - nz) <= 1.25 && Math.abs(g.elevation - nextElev) <= 1
+      );
+      const stepCost =
+        (elevDiff >= 1 && !viaStairs && !hasGrapple ? baseStep + 1.0 : baseStep) *
+        (inGravitonWell ? 2.0 : 1.0);
       const newCost = currCost + stepCost;
       if (newCost > maxSteps + 0.04) continue;
 
@@ -1339,6 +1578,40 @@ export interface ShotEvaluation {
   blockerPoint?: { x: number; z: number; elevation: number };
   splashVictimIds: string[];
   activeBonuses: string[];
+  strayRiskFighterName?: string;
+  isGraviton?: boolean;
+}
+
+function findLineOfFireStrayCandidate(
+  state: SkirmishState,
+  attacker: SkirmishFighter,
+  target: SkirmishFighter
+): SkirmishFighter | null {
+  const dx = target.x - attacker.x;
+  const dz = target.z - attacker.z;
+  const segLenSq = dx * dx + dz * dz;
+  if (segLenSq < 1.5) return null;
+
+  let best: SkirmishFighter | null = null;
+  let bestT = 2;
+  for (const f of state.fighters) {
+    if (f.id === attacker.id || f.id === target.id || f.condition === 'out_of_action') continue;
+    const t = ((f.x - attacker.x) * dx + (f.z - attacker.z) * dz) / segLenSq;
+    if (t <= 0.12 || t >= 0.94) continue;
+    if (tileDistance(attacker.x, attacker.z, f.x, f.z) <= 1.15) continue;
+    if (tileDistance(target.x, target.z, f.x, f.z) <= 0.45) continue;
+    const projX = attacker.x + t * dx;
+    const projZ = attacker.z + t * dz;
+    const perpDist = Math.hypot(f.x - projX, f.z - projZ);
+    if (perpDist > 0.65) continue;
+    const rayElev = attacker.elevation + t * (target.elevation - attacker.elevation);
+    if (Math.abs(f.elevation - rayElev) > 1.05) continue;
+    if (t < bestT) {
+      bestT = t;
+      best = f;
+    }
+  }
+  return best;
 }
 
 function isRayBlocked(
@@ -1723,10 +1996,12 @@ export function evaluateShot(
   state: SkirmishState,
   attacker: SkirmishFighter,
   target: SkirmishFighter,
-  weapon: Weapon
+  rawWeapon: Weapon
 ): ShotEvaluation {
+  const weapon = getEffectiveWeapon(attacker, rawWeapon);
   const isGas = weapon.traits.includes('Gas');
   const isToxin = weapon.traits.includes('Toxin');
+  const isGraviton = weapon.traits.includes('Graviton Pulse');
   const isTemplate = weapon.traits.includes('Template');
   const isBlast = weapon.traits.includes('Blast');
   const targetAncestry = target.team === 'player' ? state.playerAncestry : state.enemyAncestry;
@@ -1779,10 +2054,11 @@ export function evaluateShot(
   const cawdorWrathBonus = attacker.blessedWrath ? 1 : 0;
   const ironArmTBonus = target.ironArmActive ? 1 : 0;
   const effectiveTWithBuff = effectiveT + ironArmTBonus;
-  const woundNeed =
-    isToxin || isGas
-      ? Math.max(2, Math.max(3, effectiveTWithBuff) - escherToxinBonus - cawdorWrathBonus)
-      : Math.max(2, woundTargetRoll(effectiveStr, effectiveTWithBuff) - cawdorWrathBonus);
+  const woundNeed = isGraviton
+    ? Math.max(2, Math.min(6, target.stats.s))
+    : isToxin || isGas
+    ? Math.max(2, Math.max(3, effectiveTWithBuff) - escherToxinBonus - cawdorWrathBonus)
+    : Math.max(2, woundTargetRoll(effectiveStr, effectiveTWithBuff) - cawdorWrathBonus);
 
   const targetTile = getTile(state.arena, target.x, target.z);
   const inCoverTile = targetTile?.cover === 'half' || targetTile?.cover === 'full';
@@ -1813,23 +2089,24 @@ export function evaluateShot(
     !hasSkill(target, 'wastes_born_in_the_saddle')
       ? 1
       : 0;
-  let saveNeed = isGas
-    ? 7
-    : Math.max(
-        2,
-        target.stats.sv -
-          effectiveAp -
-          nomadCoverSaveBonus -
-          ratlingCoverSaveBonus -
-          ironmanBlastSaveBonus -
-          frontalShieldBonus -
-          darkShieldBonus -
-          fireShieldBonus -
-          mirrorSaveBonus -
-          ablativeBonus -
-          tzeentchWardBonus +
-          acidRainPenalty
-      );
+  let saveNeed =
+    isGas || isGraviton
+      ? 7
+      : Math.max(
+          2,
+          target.stats.sv -
+            effectiveAp -
+            nomadCoverSaveBonus -
+            ratlingCoverSaveBonus -
+            ironmanBlastSaveBonus -
+            frontalShieldBonus -
+            darkShieldBonus -
+            fireShieldBonus -
+            mirrorSaveBonus -
+            ablativeBonus -
+            tzeentchWardBonus +
+            acidRainPenalty
+        );
   if (!isGas && (hasWargear(target, 'conversion_field') || hasWargear(target, 'displacer_field'))) {
     saveNeed = Math.min(saveNeed, 4);
   } else if (!isGas && (hasWargear(target, 'refractor_field') || target.bruteVariantId === 'arachni_rig')) {
@@ -1887,7 +2164,10 @@ export function evaluateShot(
   if (weapon.traits.includes('Smoke')) {
     return emptyFailure('Smoke Grenade — use Throw Smoke action', dist);
   }
-  if (attacker.outOfAmmoIds.includes(weapon.id)) {
+  if (isWeaponProfileSpent(attacker, rawWeapon)) {
+    return emptyFailure('Single Shot expended for this skirmish', dist);
+  }
+  if (isWeaponProfileOutOfAmmo(attacker, rawWeapon)) {
     return emptyFailure(
       weapon.traits.includes('Scarce')
         ? 'Out of ammo (Scarce — cannot reload)'
@@ -2339,6 +2619,16 @@ export function evaluateShot(
   if (weapon.traits.includes('Melta') && rangeBand === 'Short') {
     activeBonuses.push('Melta Auto-OOA');
   }
+  if (isGraviton) {
+    activeBonuses.push(`Graviton Pulse (vs S${target.stats.s} · Grav Well)`);
+  }
+  if (weapon.traits.includes('Silent')) {
+    activeBonuses.push('Silent (No Alarm)');
+  }
+  const strayCandidate = findLineOfFireStrayCandidate(state, attacker, target);
+  if (strayCandidate) {
+    activeBonuses.push(`Stray Risk: ${strayCandidate.name}`);
+  }
 
   const totalMod = rangeMod + coverPenalty + highGroundBonus + aimBonus + houseMod;
   const needed = Math.min(6, Math.max(2, attacker.stats.bs - totalMod));
@@ -2364,6 +2654,8 @@ export function evaluateShot(
     saveNeed,
     splashVictimIds,
     activeBonuses,
+    strayRiskFighterName: strayCandidate?.name,
+    isGraviton: isGraviton || undefined,
   };
 }
 
@@ -2820,7 +3112,43 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
     let currentWounds = f.currentWounds;
     let onFire = Boolean(f.onFire);
     let broken = Boolean(f.broken);
+    let webbed = Boolean(f.webbed);
+    let blind = Boolean(f.blind);
+    let insane = Boolean(f.insane);
     const wasConcussed = Boolean(f.concussed) && f.houseId !== 'goliath';
+
+    if (blind) {
+      blind = false;
+      blazeNotes.push(`${f.name}'s vision cleared from Flash`);
+    }
+
+    if (webbed) {
+      const solventBonus = hasWargear(f, 'web_solvent') ? 2 : 0;
+      const strBonus = f.stats.s >= 4 ? 1 : 0;
+      const webRoll = d6() + solventBonus + strBonus;
+      if (webRoll >= 6) {
+        webbed = false;
+        condition = 'pinned';
+        blazeNotes.push(`${f.name} tore free from Webbing!`);
+      } else if (webRoll <= 1 && solventBonus === 0) {
+        webbed = false;
+        condition = 'out_of_action';
+        currentWounds = 0;
+        blazeNotes.push(`${f.name} suffocated in Web cocoon (OOA)!`);
+      } else {
+        blazeNotes.push(`${f.name} remained trapped in Webbing (${webRoll}/6+)`);
+      }
+    }
+
+    if (insane && condition !== 'out_of_action') {
+      const coolBonus = f.houseId === 'orlock' ? 2 : 0;
+      if (twoD6() + coolBonus >= f.stats.cl) {
+        insane = false;
+        moraleNotes.push(`${f.name} recovered from Insanity!`);
+      } else {
+        moraleNotes.push(`${f.name} remained Insane`);
+      }
+    }
 
     if (onFire) {
       const extRoll = d6();
@@ -2944,7 +3272,7 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
     }
 
     const baseAp =
-      condition === 'seriously_injured'
+      condition === 'seriously_injured' || webbed
         ? 1
         : wasConcussed && !hasBionic(f, 'cranial_cyber') && !hasSkill(f, 'iron_jaw') && !hasWargear(f, 'web_solvent')
         ? 1
@@ -2956,6 +3284,9 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
       fleshWounds,
       onFire,
       broken,
+      webbed,
+      blind,
+      insane,
       assistedRecovery: false,
       disarmed: false,
       revealedThisRound: false,
@@ -3317,6 +3648,10 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
         : 0,
   };
 
+  const remainingGraviton: GravitonZone[] = (next.gravitonZones || [])
+    .map((g) => ({ ...g, roundsLeft: g.roundsLeft - 1 }))
+    .filter((g) => g.roundsLeft > 0);
+
   return {
     ...next,
     round: nextRound,
@@ -3337,6 +3672,7 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
     fighters: refreshedFighters,
     reinforcements: nextReinforcements,
     smokeClouds: remainingSmoke,
+    gravitonZones: remainingGraviton,
     cawdorFaithDice: nextCawdorFaithDice,
     ashStormRounds: nextAshStormRounds,
     groupActivationChain: null,
@@ -3476,8 +3812,47 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
     }
   }
 
-  const facing = Math.atan2(destX - fighter.x, destZ - fighter.z);
-  const remaining = fighter.actionsRemaining - 1;
+  // Check enemy Booby Traps along movement path (reveal within 2 tiles, trigger within 1 tile!)
+  let actualDestX = destX;
+  let actualDestZ = destZ;
+  let triggeredTrap: BoobyTrap | null = null;
+  let nextTraps = state.boobyTraps ? state.boobyTraps.map((t) => ({ ...t })) : [];
+  const newlySpottedTrapNames: string[] = [];
+
+  if (nextTraps.length > 0 && !isCrawl) {
+    const waypoints: { x: number; z: number }[] =
+      chosenReach?.path && chosenReach.path.length > 0
+        ? chosenReach.path
+        : [
+            { x: fighter.x, z: fighter.z },
+            { x: (fighter.x + destX) * 0.5, z: (fighter.z + destZ) * 0.5 },
+            { x: destX, z: destZ },
+          ];
+    for (const wp of waypoints) {
+      const wpTile = getTile(state.arena, wp.x, wp.z);
+      const wpElev = wpTile ? getEffectiveTileElevation(state, wpTile) : fighter.elevation;
+      for (const tr of nextTraps) {
+        if (tr.triggered || tr.ownerTeam === fighter.team) continue;
+        if (Math.abs(tr.elevation - wpElev) > 0) continue;
+        const distToTrap = tileDistance(wp.x, wp.z, tr.x, tr.z);
+        if (distToTrap <= 2.15 && !tr.revealed) {
+          tr.revealed = true;
+          newlySpottedTrapNames.push(`${tr.type.toUpperCase()} Trap at (${tr.x},${tr.z})`);
+        }
+        if (distToTrap <= 1.05 && !triggeredTrap) {
+          triggeredTrap = tr;
+          actualDestX = wp.x;
+          actualDestZ = wp.z;
+          break;
+        }
+      }
+      if (triggeredTrap) break;
+    }
+  }
+
+  const finalDestTile = getTile(state.arena, actualDestX, actualDestZ) || destTile;
+  const facing = Math.atan2(actualDestX - fighter.x, actualDestZ - fighter.z);
+  const remaining = triggeredTrap ? 0 : fighter.actionsRemaining - 1;
 
   // Check Looters & Caravan Heist extraction at home edge
   let extractedLoot = false;
@@ -3485,8 +3860,9 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
   let lootExtracted = { ...state.lootExtracted };
   let lootBonusCredits = { ...state.lootBonusCredits };
   const reachedHomeEdge =
-    fighter.team === 'player' ? destZ >= state.arena.depth - 2.25 : destZ <= 1.25;
+    fighter.team === 'player' ? actualDestZ >= state.arena.depth - 2.25 : actualDestZ <= 1.25;
   if (
+    !triggeredTrap &&
     (state.arena.missionId === 'looters' || state.arena.missionId === 'caravan_heist') &&
     fighter.carryingLoot &&
     reachedHomeEdge
@@ -3497,6 +3873,7 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
   }
   // Check Rescue Mission captive extraction at player home edge!
   if (
+    !triggeredTrap &&
     state.arena.missionId === 'rescue_mission' &&
     fighter.isCaptive &&
     fighter.captiveFreed &&
@@ -3509,7 +3886,7 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
   // Check Ambush breakout across far north edge (row 0) for player
   let escapedAmbush = false;
   let escapedFighters = { ...state.escapedFighters };
-  if (state.arena.missionId === 'ambush' && fighter.team === 'player' && destZ <= 0.35) {
+  if (!triggeredTrap && state.arena.missionId === 'ambush' && fighter.team === 'player' && actualDestZ <= 0.35) {
     escapedAmbush = true;
     escapedFighters.player += 1;
     lootBonusCredits.player += 25;
@@ -3517,15 +3894,16 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
 
   // Check Fragile Rusted Catwalk collapse when stepping onto a fragile elevated gantry tile!
   let nextCollapsed = state.collapsedTiles || [];
-  let destElev = getEffectiveTileElevation(state, destTile);
+  let destElev = getEffectiveTileElevation(state, finalDestTile);
   let collapsedNote = '';
   let collapseWounds = fighter.currentWounds;
   let collapseCond = escapedAmbush ? ('out_of_action' as const) : fighter.condition;
   let collapseVfx: SkirmishVfxEvent | null = null;
-  const tileKey = `${destTile.x},${destTile.z}`;
+  const tileKey = `${finalDestTile.x},${finalDestTile.z}`;
   if (
     !escapedAmbush &&
-    destTile.fragile &&
+    !triggeredTrap &&
+    finalDestTile.fragile &&
     destElev > 0 &&
     !nextCollapsed.includes(tileKey) &&
     d6() === 1
@@ -3544,8 +3922,8 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
     collapseVfx = {
       id: `vfx_collapse_${Date.now()}`,
       type: collapseCond === 'out_of_action' ? 'ooa' : 'explosion',
-      from: { x: destX, y: drop, z: destZ },
-      to: { x: destX, y: 0, z: destZ },
+      from: { x: actualDestX, y: drop, z: actualDestZ },
+      to: { x: actualDestX, y: 0, z: actualDestZ },
       color: 0xf97316,
       label: 'CATWALK COLLAPSED!',
       subLabel: initSave ? 'PINNED AT L0' : '-1W FALL DMG',
@@ -3556,15 +3934,15 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
     f.id === fighterId
       ? {
           ...f,
-          x: destX,
-          z: destZ,
+          x: actualDestX,
+          z: actualDestZ,
           elevation: destElev,
           facing,
           currentWounds: collapseWounds,
           carryingLoot: extractedLoot ? false : f.carryingLoot,
           condition: collapseCond,
-          actionsRemaining: escapedAmbush || collapsedNote ? 0 : remaining,
-          activated: escapedAmbush || Boolean(collapsedNote) || remaining <= 0,
+          actionsRemaining: escapedAmbush || collapsedNote || triggeredTrap ? 0 : remaining,
+          activated: escapedAmbush || Boolean(collapsedNote) || Boolean(triggeredTrap) || remaining <= 0,
           xpEarnedThisBattle: f.xpEarnedThisBattle + (extractedLoot || escapedAmbush ? 2 : 0),
         }
       : f
@@ -3584,10 +3962,15 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
     : escapedAmbush
     ? ' — BROKE OUT OF AMBUSH (+25 Cr)!'
     : '';
+  const trapSpotNote =
+    newlySpottedTrapNames.length > 0 && !triggeredTrap
+      ? ` Spotted hidden enemy ${newlySpottedTrapNames.join(', ')}!`
+      : '';
 
   let next: SkirmishState = {
     ...state,
     fighters,
+    boobyTraps: nextTraps,
     collapsedTiles: nextCollapsed,
     lootExtracted,
     escapedFighters,
@@ -3598,13 +3981,19 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
     logs: appendLog(state, {
       round: state.round,
       team: fighter.team,
-      headline: `${fighter.name} ${isCrawl ? 'crawled' : 'moved'}${elevNote}${collapsedNote ? ' · CATWALK COLLAPSED!' : extractedCaptive ? ' · CAPTIVE RESCUED!' : extractedLoot ? ' · LOOT EXTRACTED!' : escapedAmbush ? ' · ESCAPED!' : ''}`,
-      detail: `Repositioned to sector (${toX}, ${toZ}) at elevation L${destElev}.${missionNote}${collapsedNote}`,
+      headline: `${fighter.name} ${isCrawl ? 'crawled' : 'moved'}${elevNote}${collapsedNote ? ' · CATWALK COLLAPSED!' : extractedCaptive ? ' · CAPTIVE RESCUED!' : extractedLoot ? ' · LOOT EXTRACTED!' : escapedAmbush ? ' · ESCAPED!' : trapSpotNote ? ' · TRAP SPOTTED!' : ''}`,
+      detail: `Repositioned to sector (${actualDestX}, ${actualDestZ}) at elevation L${destElev}.${missionNote}${collapsedNote}${trapSpotNote}`,
     }),
   };
 
-  if (!escapedAmbush && !isCrawl && !collapsedNote) {
+  if (triggeredTrap) {
+    next = detonateBoobyTrap(next, triggeredTrap.id, fighterId);
+  }
+  if (!escapedAmbush && !isCrawl && !collapsedNote && !triggeredTrap) {
     next = triggerOverwatchReactions(next, fighterId);
+  }
+  if (next.stealthMode && !next.alarmRaised && fighter.team === 'player') {
+    next = checkSentrySpotting(next, fighterId);
   }
 
   return advanceTurnIfNeeded(next);
@@ -3775,11 +4164,11 @@ export function getCoupDeGraceTargets(
   state: SkirmishState,
   attacker: SkirmishFighter
 ): SkirmishFighter[] {
-  if (attacker.condition !== 'standing' || attacker.actionsRemaining < 1) return [];
+  if (attacker.condition !== 'standing' || attacker.actionsRemaining < 1 || attacker.webbed) return [];
   return state.fighters.filter(
     (f) =>
       f.team !== attacker.team &&
-      f.condition === 'seriously_injured' &&
+      (f.condition === 'seriously_injured' || (Boolean(f.webbed) && f.condition !== 'out_of_action')) &&
       Math.abs(f.elevation - attacker.elevation) === 0 &&
       tileDistance(f.x, f.z, attacker.x, attacker.z) <= INTERACT_RANGE
   );
@@ -3792,14 +4181,20 @@ export function executeCoupDeGrace(
 ): SkirmishState {
   const attacker = state.fighters.find((f) => f.id === attackerId);
   const target = state.fighters.find((f) => f.id === targetId);
-  if (!attacker || !target || target.condition !== 'seriously_injured' || attacker.actionsRemaining < 1) {
+  if (
+    !attacker ||
+    !target ||
+    (target.condition !== 'seriously_injured' && !target.webbed) ||
+    target.condition === 'out_of_action' ||
+    attacker.actionsRemaining < 1
+  ) {
     return state;
   }
 
   const remaining = attacker.actionsRemaining - 1;
   const spyrerHeal = attacker.houseId === 'spyrers' ? 1 : 0;
 
-  const fighters = state.fighters.map((f) => {
+  const baseFighters = state.fighters.map((f) => {
     if (f.id === attackerId) {
       return {
         ...f,
@@ -3818,10 +4213,19 @@ export function executeCoupDeGrace(
         currentWounds: 0,
         condition: 'out_of_action' as const,
         onFire: false,
+        webbed: false,
       };
     }
     return f;
   });
+
+  const baseLogs = appendLog(state, {
+    round: state.round,
+    team: attacker.team,
+    headline: `${attacker.name} delivered Coup de Grâce to ${target.name}!`,
+    detail: `${target.name} ${target.webbed ? '(Webbed) ' : ''}taken Out of Action (+2 XP).${spyrerHeal ? ' Hunting Rig regenerated +1W!' : ''}`,
+  });
+  const nerveRes = applyNerveTests(state, baseFighters, [target], baseLogs);
 
   const vfx: SkirmishVfxEvent = {
     id: `vfx_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -3832,9 +4236,10 @@ export function executeCoupDeGrace(
     to: { x: target.x, y: target.elevation, z: target.z },
     color: 0xf43f5e,
     label: 'COUP DE GRÂCE!',
-    subLabel: spyrerHeal ? 'RIG REGEN +1W' : 'OUT OF ACTION',
+    subLabel: spyrerHeal ? 'RIG REGEN +1W' : nerveRes.anyFailed ? 'OOA · NERVE FAILED!' : 'OUT OF ACTION',
     isCrit: true,
     isExecution: true,
+    isNerveFail: nerveRes.anyFailed || undefined,
     isFirstBlood: (state.killFeed?.length || 0) === 0,
     weaponName: 'Coup de Grâce',
     killerName: attacker.name,
@@ -3843,7 +4248,7 @@ export function executeCoupDeGrace(
 
   return advanceTurnIfNeeded({
     ...state,
-    fighters,
+    fighters: nerveRes.fighters,
     actionMode: 'select',
     lastVfx: vfx,
     killFeed: appendKillEvents(state, [
@@ -3861,11 +4266,392 @@ export function executeCoupDeGrace(
         method: 'coup_de_grace',
       },
     ]),
+    logs: nerveRes.logs,
+  });
+}
+
+// --- NERVE TESTS, STEALTH SENTRY ALARM, WEB STRUGGLE & INSANITY ---
+
+function applyNerveTests(
+  state: SkirmishState,
+  fighters: SkirmishFighter[],
+  fallenFighters: SkirmishFighter[],
+  logs: CombatLogEntry[]
+): { fighters: SkirmishFighter[]; logs: CombatLogEntry[]; anyFailed: boolean } {
+  if (fallenFighters.length === 0) return { fighters, logs, anyFailed: false };
+  const brokenIds = new Set<string>();
+  const failedNames: string[] = [];
+  let workingLogs = logs;
+
+  for (const fallen of fallenFighters) {
+    for (const ally of fighters) {
+      if (
+        ally.id === fallen.id ||
+        ally.team !== fallen.team ||
+        ally.condition !== 'standing' ||
+        ally.broken ||
+        brokenIds.has(ally.id) ||
+        ally.isSentry
+      ) {
+        continue;
+      }
+      if (tileDistance(ally.x, ally.z, fallen.x, fallen.z) > 1.55) continue;
+
+      const moraleImmune =
+        ally.legendaryName === 'too_pretty' ||
+        Boolean(ally.blessedDevotion) ||
+        hasWargear(ally, 'frenzon_collar') ||
+        hasBionic(ally, 'lobo_chip') ||
+        ally.bruteVariantId === 'chaos_spawn_brute' ||
+        ally.bruteVariantId === 'outcast_mutated_ogryn' ||
+        ally.chemElixir === 'icrotic_slime';
+      if (moraleImmune) continue;
+
+      const leaderNearby = fighters.some(
+        (l) =>
+          l.team === ally.team &&
+          l.role === 'Leader' &&
+          l.condition === 'standing' &&
+          !l.broken &&
+          tileDistance(l.x, l.z, ally.x, ally.z) <= 2.5
+      );
+      const inspNearby = fighters.some(
+        (l) =>
+          l.team === ally.team &&
+          l.condition === 'standing' &&
+          !l.broken &&
+          hasSkill(l, 'inspirational') &&
+          tileDistance(l.x, l.z, ally.x, ally.z) <= 3.15
+      );
+      const coolBonus =
+        (ally.houseId === 'orlock' ? 2 : 0) + (leaderNearby ? 1 : 0) + (inspNearby ? 2 : 0);
+      const roll = twoD6() + coolBonus;
+      if (roll < ally.stats.cl) {
+        brokenIds.add(ally.id);
+        failedNames.push(`${ally.name} (Cl ${roll}/${ally.stats.cl}+)`);
+      }
+    }
+  }
+
+  if (brokenIds.size === 0) {
+    return { fighters, logs, anyFailed: false };
+  }
+
+  const nextFighters = fighters.map((f) =>
+    brokenIds.has(f.id) ? { ...f, broken: true, onOverwatch: false } : f
+  );
+  workingLogs = [
+    {
+      id: `log_nerve_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      round: state.round,
+      team: 'system' as const,
+      headline: `Nerve Test Failed — ${brokenIds.size} Fighter${brokenIds.size > 1 ? 's' : ''} Broken!`,
+      detail: `Witnessing an ally fall within 3" broke morale: ${failedNames.join(', ')}.`,
+    },
+    ...workingLogs,
+  ].slice(0, 60);
+
+  return { fighters: nextFighters, logs: workingLogs, anyFailed: true };
+}
+
+function raiseStealthAlarm(
+  state: SkirmishState,
+  reason: string,
+  origin?: { x: number; y: number; z: number }
+): SkirmishState {
+  if (!state.stealthMode || state.alarmRaised) return state;
+  const wokenFighters = state.fighters.map((f) =>
+    f.isSentry ? { ...f, isSentry: false } : f
+  );
+  const alarmVfx: SkirmishVfxEvent = state.lastVfx
+    ? {
+        ...state.lastVfx,
+        isAlarm: true,
+        subLabel: [state.lastVfx.subLabel, 'ALARM RAISED!'].filter(Boolean).join(' · '),
+      }
+    : {
+        id: `vfx_alarm_${Date.now()}`,
+        type: 'explosion',
+        from: origin || { x: state.arena.width / 2, y: 0, z: state.arena.depth / 2 },
+        to: origin || { x: state.arena.width / 2, y: 0, z: state.arena.depth / 2 },
+        color: 0xef4444,
+        label: 'ALARM RAISED!',
+        subLabel: reason.toUpperCase(),
+        isAlarm: true,
+      };
+  return {
+    ...state,
+    alarmRaised: true,
+    alarmRound: state.round,
+    alarmReason: reason,
+    fighters: wokenFighters,
+    lastVfx: alarmVfx,
     logs: appendLog(state, {
       round: state.round,
-      team: attacker.team,
-      headline: `${attacker.name} delivered Coup de Grâce to ${target.name}!`,
-      detail: `${target.name} taken Out of Action (+2 XP).${spyrerHeal ? ' Hunting Rig regenerated +1W!' : ''}`,
+      team: 'system',
+      headline: `ALARM RAISED! (${reason})`,
+      detail: 'Klaxons scream across the sector — all enemy Sentries are alerted and entering full combat!',
+    }),
+  };
+}
+
+function checkSentrySpotting(state: SkirmishState, focusFighterId?: string): SkirmishState {
+  if (!state.stealthMode || state.alarmRaised) return state;
+  const sentries = state.fighters.filter(
+    (f) => f.team === 'enemy' && f.isSentry && f.condition === 'standing' && !f.blind && !f.webbed
+  );
+  if (sentries.length === 0) return state;
+
+  const targets = state.fighters.filter(
+    (f) =>
+      f.team === 'player' &&
+      f.condition !== 'out_of_action' &&
+      !f.isCaptive &&
+      (!focusFighterId || f.id === focusFighterId)
+  );
+
+  for (const sentry of sentries) {
+    for (const intruder of targets) {
+      const dist = tileDistance(sentry.x, sentry.z, intruder.x, intruder.z);
+      const maxSpotRange =
+        state.pitchBlack || hasWargear(intruder, 'cameleoline_cloak') ? 2.6 : 4.2;
+      if (dist > maxSpotRange) continue;
+      const seesThroughSmoke =
+        sentry.houseId === 'nomads' ||
+        hasWargear(sentry, 'photo_goggles') ||
+        hasAttachment(sentry, 'infra_sight');
+      if (
+        isRayBlocked(
+          state,
+          sentry.x,
+          sentry.z,
+          sentry.elevation,
+          intruder.x,
+          intruder.z,
+          intruder.elevation,
+          seesThroughSmoke
+        ).blocked
+      ) {
+        continue;
+      }
+
+      // Within 1.55 tiles (3") = automatic proximity hearing/spotting; otherwise must be within 90° vision cone!
+      const inCloseProximity = dist <= 1.55;
+      const angleToIntruder = Math.atan2(intruder.x - sentry.x, intruder.z - sentry.z);
+      let diff = angleToIntruder - sentry.facing;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      const inVisionCone = Math.abs(diff) <= Math.PI * 0.30; // ~108° generous tabletop front cone
+
+      if (inCloseProximity || inVisionCone) {
+        return raiseStealthAlarm(
+          state,
+          `${sentry.name} spotted ${intruder.name}!`,
+          { x: sentry.x, y: sentry.elevation, z: sentry.z }
+        );
+      }
+    }
+  }
+  return state;
+}
+
+export function executeWebStruggle(state: SkirmishState, fighterId: string): SkirmishState {
+  const fighter = state.fighters.find((f) => f.id === fighterId);
+  if (!fighter || !fighter.webbed || fighter.actionsRemaining <= 0 || fighter.activated) return state;
+
+  const solventBonus = hasWargear(fighter, 'web_solvent') ? 2 : 0;
+  const strBonus = fighter.stats.s >= 4 ? 1 : 0;
+  const roll = d6() + solventBonus + strBonus;
+  const freed = roll >= 5;
+
+  const fighters = state.fighters.map((f) =>
+    f.id === fighterId
+      ? {
+          ...f,
+          webbed: !freed,
+          condition: freed ? ('pinned' as const) : f.condition,
+          actionsRemaining: 0,
+          activated: true,
+        }
+      : f
+  );
+
+  return advanceTurnIfNeeded({
+    ...state,
+    fighters,
+    actionMode: 'select',
+    lastVfx: {
+      id: `vfx_web_esc_${Date.now()}`,
+      type: 'shot',
+      attackerId: fighter.id,
+      targetId: fighter.id,
+      from: { x: fighter.x, y: fighter.elevation, z: fighter.z },
+      to: { x: fighter.x, y: fighter.elevation, z: fighter.z },
+      color: freed ? 0x38bdf8 : 0x94a3b8,
+      label: freed ? 'WEB BROKEN!' : 'STILL WEBBED',
+      subLabel: `ROLL ${roll}/5+${solventBonus ? ' (SOLVENT +2)' : ''}`,
+      isWeb: !freed,
+    },
+    logs: appendLog(state, {
+      round: state.round,
+      team: fighter.team,
+      headline: freed
+        ? `${fighter.name} tore free from Webbing!`
+        : `${fighter.name} struggled against Webbing`,
+      detail: freed
+        ? `Rolled ${roll} (need 5+)${solventBonus ? ' using Web Solvent' : ''} — freed from silk cocoon (now Pinned).`
+        : `Rolled ${roll} (need 5+) — still ensnared in monofilament silk.`,
+    }),
+  });
+}
+
+export function executeInsanityCheck(state: SkirmishState, fighterId: string): SkirmishState {
+  const fighter = state.fighters.find((f) => f.id === fighterId);
+  if (!fighter || !fighter.insane || fighter.activated || fighter.condition === 'out_of_action') return state;
+
+  const roll = d6();
+  // 1-2: Moment of Clarity — overcomes Insanity and takes turn normally!
+  if (roll <= 2) {
+    const fighters = state.fighters.map((f) =>
+      f.id === fighterId ? { ...f, insane: false } : f
+    );
+    return {
+      ...state,
+      fighters,
+      lastVfx: {
+        id: `vfx_insane_lucid_${Date.now()}`,
+        type: 'shot',
+        attackerId: fighter.id,
+        targetId: fighter.id,
+        from: { x: fighter.x, y: fighter.elevation, z: fighter.z },
+        to: { x: fighter.x, y: fighter.elevation, z: fighter.z },
+        color: 0xa855f7,
+        label: 'LUCID MOMENT',
+        subLabel: `INSANITY D6=${roll} · ACTS NORMALLY`,
+      },
+      logs: appendLog(state, {
+        round: state.round,
+        team: fighter.team,
+        headline: `${fighter.name} snapped out of Insanity! (D6: ${roll})`,
+        detail: 'Moment of lucidity — fighter clears Insanity and may act normally this activation.',
+      }),
+    };
+  }
+
+  // 3-4: Violent Frenzy — shoots or swings blindly at the nearest visible fighter (friend or foe!)
+  if (roll <= 4) {
+    const everyone = state.fighters
+      .filter((other) => other.id !== fighter.id && other.condition !== 'out_of_action')
+      .sort(
+        (a, b) =>
+          tileDistance(fighter.x, fighter.z, a.x, a.z) - tileDistance(fighter.x, fighter.z, b.x, b.z)
+      );
+    const victim = everyone.find(
+      (other) =>
+        !isRayBlocked(
+          state,
+          fighter.x,
+          fighter.z,
+          fighter.elevation,
+          other.x,
+          other.z,
+          other.elevation,
+          false
+        ).blocked
+    );
+    if (victim) {
+      const dist = tileDistance(fighter.x, fighter.z, victim.x, victim.z);
+      const effT = Math.max(1, victim.stats.t - victim.fleshWounds);
+      const hit = d6() >= 4;
+      let vWounds = victim.currentWounds;
+      let vCond = victim.condition;
+      if (hit) {
+        if (vCond === 'standing') vCond = 'pinned';
+        if (d6() >= woundTargetRoll(Math.max(3, fighter.stats.s), effT) && (victim.stats.sv > 6 || d6() < victim.stats.sv)) {
+          vWounds = Math.max(0, vWounds - 1);
+          if (vWounds === 0) vCond = d6() >= 5 ? 'out_of_action' : 'seriously_injured';
+        }
+      }
+      const fighters = state.fighters.map((f) => {
+        if (f.id === fighterId) {
+          return {
+            ...f,
+            facing: Math.atan2(victim.x - fighter.x, victim.z - fighter.z),
+            actionsRemaining: 0,
+            activated: true,
+          };
+        }
+        if (f.id === victim.id) {
+          return { ...f, currentWounds: vWounds, condition: vCond };
+        }
+        return f;
+      });
+      return advanceTurnIfNeeded({
+        ...state,
+        fighters,
+        actionMode: 'select',
+        lastVfx: {
+          id: `vfx_insane_frenzy_${Date.now()}`,
+          type: dist <= 1.6 ? 'melee' : 'shot',
+          attackerId: fighter.id,
+          targetId: victim.id,
+          from: { x: fighter.x, y: fighter.elevation, z: fighter.z },
+          to: { x: victim.x, y: victim.elevation, z: victim.z },
+          color: 0xd946ef,
+          label: hit ? 'MAD FRENZY HIT!' : 'MAD FRENZY!',
+          subLabel: `INSANITY D6=${roll} · STRUCK ${victim.name.toUpperCase()}`,
+          isInsane: true,
+        },
+        logs: appendLog(state, {
+          round: state.round,
+          team: fighter.team,
+          headline: `${fighter.name} lashed out in Insane Frenzy! (D6: ${roll})`,
+          detail: `Attacked nearest fighter ${victim.name} (${victim.team === fighter.team ? 'FRIENDLY FIRE!' : 'enemy'}) — ${hit ? 'hit landed!' : 'wild attack missed.'}`,
+        }),
+      });
+    }
+  }
+
+  // 5-6 (or no target in frenzy): Babbling Retreat — stumbles up to 2 tiles away randomly
+  const tiles = getReachableTiles(state, fighter).filter((t) => {
+    const destTile = getTile(state.arena, t.x, t.z);
+    const destElev = destTile ? getEffectiveTileElevation(state, destTile) : fighter.elevation;
+    return tileDistance(fighter.x, fighter.z, t.x, t.z) <= 2.3 && destElev === fighter.elevation;
+  });
+  const chosen = tiles.length > 0 ? tiles[Math.floor(Math.random() * tiles.length)] : null;
+  const fighters = state.fighters.map((f) =>
+    f.id === fighterId
+      ? {
+          ...f,
+          x: chosen ? chosen.x : f.x,
+          z: chosen ? chosen.z : f.z,
+          facing: chosen ? Math.atan2(chosen.x - f.x, chosen.z - f.z) : f.facing,
+          actionsRemaining: 0,
+          activated: true,
+        }
+      : f
+  );
+  return advanceTurnIfNeeded({
+    ...state,
+    fighters,
+    actionMode: 'select',
+    lastVfx: {
+      id: `vfx_insane_retreat_${Date.now()}`,
+      type: 'miss',
+      attackerId: fighter.id,
+      targetId: fighter.id,
+      from: { x: fighter.x, y: fighter.elevation, z: fighter.z },
+      to: { x: chosen ? chosen.x : fighter.x, y: fighter.elevation, z: chosen ? chosen.z : fighter.z },
+      color: 0xc026d3,
+      label: 'INSANE!',
+      subLabel: `D6=${roll} · BABBLING RETREAT`,
+      isInsane: true,
+    },
+    logs: appendLog(state, {
+      round: state.round,
+      team: fighter.team,
+      headline: `${fighter.name} stumbled away babbling! (Insanity D6: ${roll})`,
+      detail: 'Overwhelmed by hallucinations — wandered randomly and lost the rest of the activation.',
     }),
   });
 }
@@ -3875,16 +4661,26 @@ export function executeCoupDeGrace(
 export function getAdjacentDoors(
   state: SkirmishState,
   fighter: SkirmishFighter
-): { x: number; z: number; isClosed: boolean }[] {
+): { x: number; z: number; isClosed: boolean; isLocked: boolean; isBreached: boolean; hp: number }[] {
   if (fighter.condition !== 'standing' || fighter.actionsRemaining < 1) return [];
-  const doors: { x: number; z: number; isClosed: boolean }[] = [];
+  const doors: { x: number; z: number; isClosed: boolean; isLocked: boolean; isBreached: boolean; hp: number }[] = [];
   for (const t of state.arena.tiles) {
     if (
       t.propType === 'doorway' &&
       t.elevation === fighter.elevation &&
       tileDistance(t.x, t.z, fighter.x, fighter.z) <= INTERACT_RANGE
     ) {
-      doors.push({ x: t.x, z: t.z, isClosed: isDoorClosed(state, t.x, t.z) });
+      const key = `${t.x},${t.z}`;
+      const isBreached = Boolean(state.doorBreached?.[key]);
+      if (isBreached) continue;
+      doors.push({
+        x: t.x,
+        z: t.z,
+        isClosed: isDoorClosed(state, t.x, t.z),
+        isLocked: Boolean(state.doorLocked?.[key]),
+        isBreached,
+        hp: state.doorHp?.[key] ?? 4,
+      });
     }
   }
   return doors;
@@ -3901,7 +4697,10 @@ export function executeToggleDoor(
   const ix = Math.round(doorX);
   const iz = Math.round(doorZ);
   const key = `${ix},${iz}`;
+  if (state.doorBreached?.[key]) return state;
   const wasClosed = Boolean(state.doorStates[key]);
+  // Mag-locked doors cannot be opened normally — must Hack or Breach!
+  if (wasClosed && state.doorLocked?.[key]) return state;
   // Cannot seal a door if someone is standing inside the doorway
   if (!wasClosed && isTileOccupied(state.fighters, ix, iz)) return state;
 
@@ -3928,7 +4727,579 @@ export function executeToggleDoor(
       headline: `${fighter.name} ${wasClosed ? 'opened' : 'sealed'} Blast Door`,
       detail: wasClosed
         ? 'Hydraulic bulkhead unsealed — corridor & sightline open.'
-        : 'Bulkhead locked — blocks movement and Line of Sight.',
+        : 'Bulkhead sealed — blocks movement and Line of Sight.',
+    }),
+  });
+}
+
+export function executeLockDoor(
+  state: SkirmishState,
+  fighterId: string,
+  doorX: number,
+  doorZ: number
+): SkirmishState {
+  const fighter = state.fighters.find((f) => f.id === fighterId);
+  if (!fighter || fighter.actionsRemaining < 1 || fighter.activated) return state;
+  const ix = Math.round(doorX);
+  const iz = Math.round(doorZ);
+  const key = `${ix},${iz}`;
+  if (state.doorBreached?.[key]) return state;
+  if (!state.doorStates[key] && isTileOccupied(state.fighters, ix, iz)) return state;
+
+  const remaining = fighter.actionsRemaining - 1;
+  const fighters = state.fighters.map((f) =>
+    f.id === fighterId
+      ? {
+          ...f,
+          facing: Math.atan2(ix - fighter.x, iz - fighter.z),
+          actionsRemaining: remaining,
+          activated: remaining <= 0,
+        }
+      : f
+  );
+
+  return advanceTurnIfNeeded({
+    ...state,
+    doorStates: { ...state.doorStates, [key]: true },
+    doorLocked: { ...(state.doorLocked || {}), [key]: true },
+    fighters,
+    actionMode: 'select',
+    logs: appendLog(state, {
+      round: state.round,
+      team: fighter.team,
+      headline: `${fighter.name} Mag-Locked Blast Door`,
+      detail: 'Terminal deadbolts engaged — enemies must Hack (Intelligence) or Breach (T5 W4 4+ Sv) to pass.',
+    }),
+  });
+}
+
+export function executeHackDoor(
+  state: SkirmishState,
+  fighterId: string,
+  doorX: number,
+  doorZ: number
+): SkirmishState {
+  const fighter = state.fighters.find((f) => f.id === fighterId);
+  if (!fighter || fighter.actionsRemaining < 1 || fighter.activated) return state;
+  const ix = Math.round(doorX);
+  const iz = Math.round(doorZ);
+  const key = `${ix},${iz}`;
+  if (state.doorBreached?.[key] || !state.doorLocked?.[key]) return state;
+
+  const bonus =
+    (fighter.houseId === 'vansaar' ? 1 : 0) +
+    (hasSkill(fighter, 'tech_weaponsmith') || hasSkill(fighter, 'munitioneer') ? 1 : 0) +
+    (fighter.exoticBeast === 'cyber_arachnid' ? 1 : 0);
+  const roll = d6();
+  const success = roll + bonus >= fighter.stats.i;
+  const remaining = fighter.actionsRemaining - 1;
+
+  const fighters = state.fighters.map((f) =>
+    f.id === fighterId
+      ? {
+          ...f,
+          facing: Math.atan2(ix - fighter.x, iz - fighter.z),
+          actionsRemaining: remaining,
+          activated: remaining <= 0,
+          xpEarnedThisBattle: f.xpEarnedThisBattle + (success ? 1 : 0),
+        }
+      : f
+  );
+
+  return advanceTurnIfNeeded({
+    ...state,
+    doorStates: success ? { ...state.doorStates, [key]: false } : state.doorStates,
+    doorLocked: success ? { ...(state.doorLocked || {}), [key]: false } : state.doorLocked,
+    fighters,
+    actionMode: 'select',
+    logs: appendLog(state, {
+      round: state.round,
+      team: fighter.team,
+      headline: success
+        ? `${fighter.name} hacked open the Mag-Locked Door!`
+        : `${fighter.name} failed to hack the Bulkhead Terminal`,
+      detail: success
+        ? `Intelligence test passed (${roll}${bonus > 0 ? `+${bonus}` : ''} vs I${fighter.stats.i}+) — bulkhead unlocked and unsealed (+1 XP)!`
+        : `Intelligence test failed (${roll}${bonus > 0 ? `+${bonus}` : ''} vs I${fighter.stats.i}+) — terminal sparked, deadbolts held.`,
+    }),
+  });
+}
+
+export function getBreachableDoors(
+  state: SkirmishState,
+  fighter: SkirmishFighter,
+  rawWeapon?: Weapon
+): { x: number; z: number; hp: number; isLocked: boolean; dist: number; mode: 'shoot' | 'melee' }[] {
+  if (fighter.condition !== 'standing' || fighter.actionsRemaining < 1 || fighter.activated) return [];
+  const baseWeapon =
+    rawWeapon || fighter.weapons.find((w) => w.id === fighter.selectedWeaponId) || fighter.weapons[0];
+  const effWeapon = baseWeapon ? getEffectiveWeapon(fighter, baseWeapon) : null;
+  const canShootWeapon =
+    Boolean(baseWeapon && effWeapon) &&
+    effWeapon!.category !== 'Melee' &&
+    !effWeapon!.traits.includes('Smoke') &&
+    !isWeaponProfileSpent(fighter, baseWeapon!) &&
+    !isWeaponProfileOutOfAmmo(fighter, baseWeapon!) &&
+    fighter.actionsRemaining >= getShootApCost(fighter, effWeapon!) &&
+    !isEngaged(state, fighter);
+
+  const results: { x: number; z: number; hp: number; isLocked: boolean; dist: number; mode: 'shoot' | 'melee' }[] = [];
+  for (const t of state.arena.tiles) {
+    if (t.propType !== 'doorway') continue;
+    const key = `${t.x},${t.z}`;
+    if (!isDoorClosed(state, t.x, t.z) || state.doorBreached?.[key]) continue;
+    const dist = tileDistance(fighter.x, fighter.z, t.x, t.z);
+    const hp = state.doorHp?.[key] ?? 4;
+    const isLocked = Boolean(state.doorLocked?.[key]);
+    if (dist <= INTERACT_RANGE && t.elevation === fighter.elevation) {
+      results.push({ x: t.x, z: t.z, hp, isLocked, dist, mode: canShootWeapon ? 'shoot' : 'melee' });
+    } else if (canShootWeapon && effWeapon && dist <= effWeapon.longRange + 0.35) {
+      // Check LOS up to 0.55 tiles before the door itself
+      const dx = t.x - fighter.x;
+      const dz = t.z - fighter.z;
+      const len = Math.max(0.01, Math.hypot(dx, dz));
+      const probeX = t.x - (dx / len) * 0.55;
+      const probeZ = t.z - (dz / len) * 0.55;
+      const ray = isRayBlocked(state, fighter.x, fighter.z, fighter.elevation, probeX, probeZ, t.elevation, true);
+      if (!ray.blocked) {
+        results.push({ x: t.x, z: t.z, hp, isLocked, dist, mode: 'shoot' });
+      }
+    }
+  }
+  return results.sort((a, b) => a.dist - b.dist);
+}
+
+export function executeBreachDoor(
+  state: SkirmishState,
+  attackerId: string,
+  doorX: number,
+  doorZ: number,
+  viaMelee = false
+): SkirmishState {
+  const attacker = state.fighters.find((f) => f.id === attackerId);
+  if (!attacker || attacker.condition !== 'standing' || attacker.actionsRemaining < 1 || attacker.activated) {
+    return state;
+  }
+  const ix = Math.round(doorX);
+  const iz = Math.round(doorZ);
+  const key = `${ix},${iz}`;
+  const doorTile = getTile(state.arena, ix, iz);
+  if (!doorTile || doorTile.propType !== 'doorway' || !isDoorClosed(state, ix, iz) || state.doorBreached?.[key]) {
+    return state;
+  }
+
+  const rawWeapon =
+    attacker.weapons.find((w) => w.id === attacker.selectedWeaponId) || attacker.weapons[0];
+  const activeMode = rawWeapon ? getWeaponMode(attacker, rawWeapon.id) : 'primary';
+  const effWeapon = viaMelee
+    ? getBestMeleeWeapon(attacker)
+    : rawWeapon
+    ? getEffectiveWeapon(attacker, rawWeapon)
+    : getBestMeleeWeapon(attacker);
+  const apCost = viaMelee ? 1 : getShootApCost(attacker, effWeapon);
+  if (attacker.actionsRemaining < apCost) return state;
+
+  const dist = tileDistance(attacker.x, attacker.z, ix, iz);
+  const isAdjacent = dist <= INTERACT_RANGE;
+  const isTemplate = !viaMelee && effWeapon.traits.includes('Template');
+  const isSingleShot = !viaMelee && effWeapon.traits.includes('Single Shot');
+  const singleShotKey = activeMode === 'alt' ? `${rawWeapon.id}::alt` : rawWeapon.id;
+
+  // Bulkheads are stationary targets: auto-hit adjacent/Template, otherwise 3+ to hit
+  const hitRoll = isAdjacent || isTemplate ? 6 : d6();
+  const scoredHit = isAdjacent || isTemplate || hitRoll >= 3;
+  const curHp = state.doorHp?.[key] ?? 4;
+  let newHp = curHp;
+  let dmgDealt = 0;
+  let breached = false;
+
+  if (scoredHit) {
+    const str = viaMelee ? Math.max(attacker.stats.s, effWeapon.strength) : effWeapon.strength;
+    const woundNeed = woundTargetRoll(str, 5); // Bulkhead Toughness 5
+    if (d6() >= woundNeed) {
+      const svNeed = Math.max(2, 4 - effWeapon.ap); // Bulkhead 4+ Armor Save
+      if (svNeed > 6 || d6() < svNeed) {
+        const meltaBonus = effWeapon.traits.includes('Melta') && dist <= effWeapon.shortRange + 0.5 ? 2 : 0;
+        dmgDealt = Math.max(1, effWeapon.damage) + meltaBonus;
+        newHp = Math.max(0, curHp - dmgDealt);
+        if (newHp <= 0) breached = true;
+      }
+    }
+  }
+
+  const remaining = Math.max(0, attacker.actionsRemaining - apCost);
+  const facing = Math.atan2(ix - attacker.x, iz - attacker.z);
+  const fighters = state.fighters.map((f) =>
+    f.id === attackerId
+      ? {
+          ...f,
+          facing,
+          aimed: false,
+          actionsRemaining: remaining,
+          activated: remaining <= 0,
+          spentSingleShotIds: isSingleShot
+            ? Array.from(new Set([...(f.spentSingleShotIds || []), singleShotKey]))
+            : f.spentSingleShotIds,
+          xpEarnedThisBattle: f.xpEarnedThisBattle + (breached ? 1 : 0),
+        }
+      : f
+  );
+
+  let nextState: SkirmishState = {
+    ...state,
+    doorHp: { ...(state.doorHp || {}), [key]: newHp },
+    doorStates: breached ? { ...state.doorStates, [key]: false } : state.doorStates,
+    doorLocked: breached ? { ...(state.doorLocked || {}), [key]: false } : state.doorLocked,
+    doorBreached: breached ? { ...(state.doorBreached || {}), [key]: true } : state.doorBreached,
+    fighters,
+    actionMode: 'select',
+    lastVfx: {
+      id: `vfx_breach_${Date.now()}`,
+      type: breached ? 'explosion' : scoredHit ? 'shot' : 'miss',
+      weaponVisual: effWeapon.visualType,
+      attackerId: attacker.id,
+      from: { x: attacker.x, y: attacker.elevation, z: attacker.z },
+      to: { x: ix, y: doorTile.elevation, z: iz },
+      color: breached ? 0xf97316 : 0xfbbf24,
+      label: breached ? 'DOOR BREACHED!' : dmgDealt > 0 ? `DOOR -${dmgDealt}W` : scoredHit ? 'GLANCED' : 'MISS',
+      subLabel: breached ? 'BULKHEAD DESTROYED' : `${newHp}/4 W REMAINING`,
+      isBlast: breached,
+      isDoorBreach: breached || undefined,
+      isMiss: !scoredHit,
+    },
+    logs: appendLog(state, {
+      round: state.round,
+      team: attacker.team,
+      headline: breached
+        ? `${attacker.name} BREACHED the Blast Door with ${effWeapon.name}!`
+        : `${attacker.name} attacked Blast Door (${effWeapon.name})`,
+      detail: breached
+        ? `Bulkhead blown off its hinges (0/4 W) — corridor permanently open (+1 XP)!`
+        : dmgDealt > 0
+        ? `Dealt ${dmgDealt} structural damage to bulkhead (${newHp}/4 W remaining).`
+        : scoredHit
+        ? `Hit deflected off armored bulkhead (T5 / 4+ Save, ${newHp}/4 W left).`
+        : `Shot missed the bulkhead lock assembly.`,
+    }),
+  };
+
+  if (nextState.stealthMode && !nextState.alarmRaised && !effWeapon.traits.includes('Silent')) {
+    nextState = raiseStealthAlarm(nextState, `Loud breach attempt on Blast Door by ${attacker.name}!`, {
+      x: ix,
+      y: doorTile.elevation,
+      z: iz,
+    });
+  }
+
+  return advanceTurnIfNeeded(nextState);
+}
+
+// --- PRE-BATTLE BOOBY TRAPS (FRAG / GAS / MELTA) ---
+
+export function placeBoobyTrap(
+  state: SkirmishState,
+  team: 'player' | 'enemy',
+  x: number,
+  z: number,
+  type: BoobyTrapType
+): SkirmishState {
+  if (state.phase !== 'deploy') return state;
+  const rem = state.trapsRemainingToPlace?.[team] ?? 0;
+  if (rem <= 0) return state;
+  const ix = Math.round(x);
+  const iz = Math.round(z);
+  const tile = getTile(state.arena, ix, iz);
+  if (!tile || tile.type === 'blocked' || tile.type === 'sump' || tile.propType === 'doorway') return state;
+  if (team === 'player' && tile.z <= 1) return state;
+  if (team === 'enemy' && tile.z >= state.arena.depth - 2) return state;
+  if (isTileOccupied(state.fighters, ix, iz)) return state;
+  if ((state.boobyTraps || []).some((t) => t.x === ix && t.z === iz && !t.triggered)) return state;
+
+  const trap: BoobyTrap = {
+    id: `trap_${team}_${ix}_${iz}_${Date.now()}`,
+    ownerTeam: team,
+    type,
+    x: ix,
+    z: iz,
+    elevation: getEffectiveTileElevation(state, tile),
+    revealed: false,
+    triggered: false,
+  };
+
+  return {
+    ...state,
+    boobyTraps: [...(state.boobyTraps || []), trap],
+    trapsRemainingToPlace: {
+      player: state.trapsRemainingToPlace?.player ?? 0,
+      enemy: state.trapsRemainingToPlace?.enemy ?? 0,
+      [team]: rem - 1,
+    },
+    logs: appendLog(state, {
+      round: 0,
+      team,
+      headline: `Placed concealed ${type.toUpperCase()} Booby Trap at (${ix}, ${iz})`,
+      detail: 'Hidden from enemies until spotted within 4" or triggered within 2".',
+    }),
+  };
+}
+
+export function removeBoobyTrap(
+  state: SkirmishState,
+  team: 'player' | 'enemy',
+  trapId: string
+): SkirmishState {
+  if (state.phase !== 'deploy') return state;
+  const existing = (state.boobyTraps || []).find((t) => t.id === trapId && t.ownerTeam === team);
+  if (!existing) return state;
+  return {
+    ...state,
+    boobyTraps: (state.boobyTraps || []).filter((t) => t.id !== trapId),
+    trapsRemainingToPlace: {
+      player: state.trapsRemainingToPlace?.player ?? 0,
+      enemy: state.trapsRemainingToPlace?.enemy ?? 0,
+      [team]: (state.trapsRemainingToPlace?.[team] ?? 0) + 1,
+    },
+  };
+}
+
+export function getAdjacentDisarmableTraps(
+  state: SkirmishState,
+  fighter: SkirmishFighter
+): BoobyTrap[] {
+  if (fighter.condition !== 'standing' || fighter.actionsRemaining < 1 || fighter.activated) return [];
+  return (state.boobyTraps || []).filter(
+    (t) =>
+      !t.triggered &&
+      t.revealed &&
+      t.ownerTeam !== fighter.team &&
+      t.elevation === fighter.elevation &&
+      tileDistance(t.x, t.z, fighter.x, fighter.z) <= INTERACT_RANGE
+  );
+}
+
+function detonateBoobyTrap(
+  state: SkirmishState,
+  trapId: string,
+  triggerFighterId: string
+): SkirmishState {
+  const trap = (state.boobyTraps || []).find((t) => t.id === trapId);
+  if (!trap || trap.triggered) return state;
+
+  const radius = trap.type === 'frag' ? 1.65 : trap.type === 'gas' ? 1.55 : 1.15;
+  const victims = state.fighters.filter(
+    (f) =>
+      f.condition !== 'out_of_action' &&
+      Math.abs(f.elevation - trap.elevation) <= 1 &&
+      (f.id === triggerFighterId || tileDistance(f.x, f.z, trap.x, trap.z) <= radius)
+  );
+
+  const newlyFallen: SkirmishFighter[] = [];
+  const hitSummaries: string[] = [];
+  const trapKillEvents: Omit<BattleKillEvent, 'id'>[] = [];
+
+  const fighters = state.fighters.map((f) => {
+    if (!victims.some((v) => v.id === f.id)) return f;
+    let newWounds = f.currentWounds;
+    let newCond = f.condition === 'standing' ? ('pinned' as const) : f.condition;
+    let dmg = 0;
+
+    if (trap.type === 'frag') {
+      const effT = Math.max(1, f.stats.t - f.fleshWounds);
+      if (d6() >= woundTargetRoll(3, effT) && (f.stats.sv > 6 || d6() < f.stats.sv)) {
+        dmg = 1;
+      }
+    } else if (trap.type === 'gas') {
+      const resp =
+        (hasWargear(f, 'respirator') ? 2 : 0) +
+        (hasWargear(f, 'filter_plugs') ? 1 : 0) +
+        (hasBionic(f, 'bionic_heart') ? 1 : 0);
+      const effT = Math.max(1, f.stats.t - f.fleshWounds + resp);
+      if (d6() >= Math.max(2, Math.max(3, effT))) {
+        dmg = 1;
+      }
+    } else {
+      // Melta Trap: S8 AP-4 D3 Melta!
+      const effT = Math.max(1, f.stats.t - f.fleshWounds);
+      if (d6() >= woundTargetRoll(8, effT)) {
+        const svNeed = Math.max(2, f.stats.sv + 4);
+        if (svNeed > 6 || d6() < svNeed) {
+          dmg = 3;
+        }
+      }
+    }
+
+    if (dmg > 0) {
+      newWounds = Math.max(0, newWounds - dmg);
+      if (newWounds === 0) {
+        if (trap.type === 'melta' || d6() >= 5 || f.condition === 'seriously_injured') {
+          newCond = 'out_of_action';
+          trapKillEvents.push({
+            round: state.round,
+            killerId: trap.id,
+            killerName: `${trap.type.toUpperCase()} Booby Trap`,
+            killerTeam: trap.ownerTeam,
+            killerHouseId: trap.ownerTeam === 'player' ? state.playerHouseId : state.enemyHouseId,
+            victimId: f.id,
+            victimName: f.name,
+            victimTeam: f.team,
+            victimHouseId: f.houseId,
+            weaponName: `${trap.type.toUpperCase()} Booby Trap`,
+            method: 'blast',
+          });
+        } else {
+          newCond = 'seriously_injured';
+        }
+      }
+    }
+
+    if (
+      (newCond === 'seriously_injured' || newCond === 'out_of_action') &&
+      f.condition !== 'seriously_injured' &&
+      f.condition !== 'out_of_action'
+    ) {
+      newlyFallen.push(f);
+    }
+
+    hitSummaries.push(
+      `${f.name}: ${
+        newCond === 'out_of_action'
+          ? 'OOA!'
+          : newCond === 'seriously_injured'
+          ? 'Seriously Injured!'
+          : dmg > 0
+          ? `-${dmg}W & Pinned`
+          : 'Pinned'
+      }`
+    );
+
+    return {
+      ...f,
+      currentWounds: newWounds,
+      condition: newCond,
+      actionsRemaining: f.id === triggerFighterId ? 0 : f.actionsRemaining,
+      activated: f.id === triggerFighterId ? true : f.activated,
+    };
+  });
+
+  const nextTraps = (state.boobyTraps || []).map((t) =>
+    t.id === trapId ? { ...t, triggered: true, revealed: true } : t
+  );
+  const nextGasClouds: ToxicGasCloud[] =
+    trap.type === 'gas'
+      ? [
+          ...(state.toxicGasClouds || []),
+          {
+            id: `gas_trap_${Date.now()}`,
+            x: trap.x,
+            z: trap.z,
+            elevation: trap.elevation,
+            roundsLeft: 2,
+          },
+        ]
+      : state.toxicGasClouds || [];
+
+  const baseLogs = appendLog(state, {
+    round: state.round,
+    team: trap.ownerTeam,
+    headline: `${trap.type.toUpperCase()} BOOBY TRAP DETONATED!`,
+    detail:
+      hitSummaries.length > 0
+        ? `${hitSummaries.join(' · ')}${trap.type === 'gas' ? ' · Toxic Gas Cloud deployed!' : ''}`
+        : 'Detonated harmlessly.',
+  });
+  const nerveRes = applyNerveTests(state, fighters, newlyFallen, baseLogs);
+
+  const trapColor =
+    trap.type === 'melta' ? 0xef4444 : trap.type === 'gas' ? 0x22c55e : 0xf59e0b;
+
+  let nextState: SkirmishState = {
+    ...state,
+    fighters: nerveRes.fighters,
+    boobyTraps: nextTraps,
+    toxicGasClouds: nextGasClouds,
+    killFeed: appendKillEvents(state, trapKillEvents),
+    lastVfx: {
+      id: `vfx_trap_${Date.now()}`,
+      type: trapKillEvents.length > 0 ? 'ooa' : 'explosion',
+      from: { x: trap.x, y: trap.elevation, z: trap.z },
+      to: { x: trap.x, y: trap.elevation, z: trap.z },
+      color: trapColor,
+      label: `${trap.type.toUpperCase()} TRAP!`,
+      subLabel: hitSummaries[0] || 'DETONATED',
+      isBlast: true,
+      isTrapBlast: true,
+    },
+    logs: nerveRes.logs,
+  };
+
+  if (nextState.stealthMode && !nextState.alarmRaised) {
+    nextState = raiseStealthAlarm(nextState, `${trap.type.toUpperCase()} Booby Trap blast echoed through the sector!`, {
+      x: trap.x,
+      y: trap.elevation,
+      z: trap.z,
+    });
+  }
+
+  return nextState;
+}
+
+export function executeDisarmTrap(
+  state: SkirmishState,
+  fighterId: string,
+  trapId: string
+): SkirmishState {
+  const fighter = state.fighters.find((f) => f.id === fighterId);
+  const trap = (state.boobyTraps || []).find((t) => t.id === trapId && !t.triggered && t.revealed);
+  if (!fighter || !trap || fighter.actionsRemaining < 1 || fighter.activated) return state;
+
+  const bonus =
+    (fighter.houseId === 'vansaar' ? 1 : 0) +
+    (hasSkill(fighter, 'tech_weaponsmith') ? 1 : 0) +
+    (fighter.exoticBeast === 'cyber_arachnid' ? 1 : 0);
+  const roll = d6();
+  const remaining = fighter.actionsRemaining - 1;
+
+  // Natural 1 triggers the trap in their face!
+  if (roll === 1) {
+    const preState: SkirmishState = {
+      ...state,
+      fighters: state.fighters.map((f) =>
+        f.id === fighterId ? { ...f, actionsRemaining: 0, activated: true } : f
+      ),
+      actionMode: 'select',
+    };
+    return advanceTurnIfNeeded(detonateBoobyTrap(preState, trap.id, fighterId));
+  }
+
+  const success = roll + bonus >= fighter.stats.i;
+  const fighters = state.fighters.map((f) =>
+    f.id === fighterId
+      ? {
+          ...f,
+          facing: Math.atan2(trap.x - fighter.x, trap.z - fighter.z),
+          actionsRemaining: remaining,
+          activated: remaining <= 0,
+          xpEarnedThisBattle: f.xpEarnedThisBattle + (success ? 1 : 0),
+        }
+      : f
+  );
+
+  return advanceTurnIfNeeded({
+    ...state,
+    boobyTraps: success
+      ? (state.boobyTraps || []).map((t) => (t.id === trap.id ? { ...t, triggered: true } : t))
+      : state.boobyTraps,
+    fighters,
+    actionMode: 'select',
+    logs: appendLog(state, {
+      round: state.round,
+      team: fighter.team,
+      headline: success
+        ? `${fighter.name} disarmed enemy ${trap.type.toUpperCase()} Trap!`
+        : `${fighter.name} failed to disarm ${trap.type.toUpperCase()} Trap`,
+      detail: success
+        ? `Intelligence test passed (${roll}${bonus > 0 ? `+${bonus}` : ''} vs I${fighter.stats.i}+) — mine rendered inert (+1 XP).`
+        : `Intelligence test failed (${roll}${bonus > 0 ? `+${bonus}` : ''} vs I${fighter.stats.i}+) — trap remains live.`,
     }),
   });
 }
@@ -4620,8 +5991,13 @@ export function executeEndActivation(state: SkirmishState, fighterId: string): S
 export function executeReload(state: SkirmishState, fighterId: string): SkirmishState {
   const fighter = state.fighters.find((f) => f.id === fighterId);
   if (!fighter || fighter.actionsRemaining <= 0 || fighter.activated) return state;
-  const weapon = fighter.weapons.find((w) => w.id === fighter.selectedWeaponId);
-  if (!weapon || !fighter.outOfAmmoIds.includes(weapon.id)) return state;
+  const rawWeapon = fighter.weapons.find((w) => w.id === fighter.selectedWeaponId);
+  if (!rawWeapon) return state;
+  const mode = getWeaponMode(fighter, rawWeapon.id);
+  const weapon = getEffectiveWeapon(fighter, rawWeapon);
+  const ammoKey = getWeaponProfileKey(rawWeapon, mode);
+  if (!fighter.outOfAmmoIds.includes(ammoKey)) return state;
+  if (weapon.traits.includes('Single Shot')) return state;
   if (weapon.traits.includes('Scarce') && !hasSkill(fighter, 'tech_weaponsmith')) return state;
 
   const ammoJackBonus = (fighter.team === 'player' ? state.playerAmmoJack : state.enemyAmmoJack) ? 1 : 0;
@@ -4648,7 +6024,7 @@ export function executeReload(state: SkirmishState, fighterId: string): Skirmish
       ? {
           ...f,
           outOfAmmoIds: success
-            ? f.outOfAmmoIds.filter((id) => id !== weapon.id)
+            ? f.outOfAmmoIds.filter((id) => id !== ammoKey)
             : f.outOfAmmoIds,
           actionsRemaining: remaining,
           activated: remaining <= 0,
@@ -4714,9 +6090,14 @@ function resolveShootCore(
   const initialTarget = state.fighters.find((f) => f.id === targetId);
   if (!attacker || !initialTarget || attacker.actionsRemaining <= 0 || attacker.activated) return state;
 
-  const weapon =
+  const rawWeapon =
     attacker.weapons.find((w) => w.id === attacker.selectedWeaponId) || attacker.weapons[0];
-  const initialShot = evaluateShot(state, attacker, initialTarget, weapon);
+  const activeMode = getWeaponMode(attacker, rawWeapon.id);
+  const weapon = getEffectiveWeapon(attacker, rawWeapon);
+  const ammoKey = getWeaponProfileKey(rawWeapon, activeMode);
+  const singleShotKey = activeMode === 'alt' ? `${rawWeapon.id}::alt` : rawWeapon.id;
+  const isSingleShot = weapon.traits.includes('Single Shot');
+  const initialShot = evaluateShot(state, attacker, initialTarget, rawWeapon);
   if (!initialShot.canShoot) return state;
 
   let target = initialTarget;
@@ -4729,13 +6110,13 @@ function resolveShootCore(
       (f) =>
         f.team !== attacker.team &&
         f.condition !== 'out_of_action' &&
-        evaluateShot(state, attacker, f, weapon).canShoot
+        evaluateShot(state, attacker, f, rawWeapon).canShoot
     );
     if (validTargets.length > 1) {
       const picked = validTargets[Math.floor(Math.random() * validTargets.length)];
       if (picked.id !== target.id) {
         target = picked;
-        shot = evaluateShot(state, attacker, target, weapon);
+        shot = evaluateShot(state, attacker, target, rawWeapon);
         preNotes.push(`Reckless scatter veered onto ${target.name}`);
       }
     }
@@ -4751,7 +6132,7 @@ function resolveShootCore(
           if (other.id === target.id || other.team === attacker.team || other.condition !== 'standing') {
             return false;
           }
-          const ev = evaluateShot(state, attacker, other, weapon);
+          const ev = evaluateShot(state, attacker, other, rawWeapon);
           return ev.canShoot && ev.distance + 0.5 < shot.distance;
         })
         .sort(
@@ -4761,7 +6142,7 @@ function resolveShootCore(
         );
       if (closerEnemies.length > 0) {
         target = closerEnemies[0];
-        shot = evaluateShot(state, attacker, target, weapon);
+        shot = evaluateShot(state, attacker, target, rawWeapon);
         preNotes.push(`Target Priority failed (Cl ${tpRoll}/${attacker.stats.cl}+) — diverted to closer ${target.name}`);
       }
     } else {
@@ -4822,6 +6203,15 @@ function resolveShootCore(
   const isMelta = weapon.traits.includes('Melta');
   const isUnstable = weapon.traits.includes('Unstable') && !hasSkill(attacker, 'tech_weaponsmith');
   const isGas = weapon.traits.includes('Gas');
+  const isWeb = weapon.traits.includes('Web');
+  const isFlash = weapon.traits.includes('Flash');
+  const isInsane = weapon.traits.includes('Insane');
+  const isSeismic = weapon.traits.includes('Seismic');
+  const isDrag = weapon.traits.includes('Drag');
+  const isPulverise = weapon.traits.includes('Pulverise');
+  const isImpale = weapon.traits.includes('Impale');
+  const isGraviton = weapon.traits.includes('Graviton Pulse');
+  const isSilent = weapon.traits.includes('Silent');
 
   const atkAncestry = attacker.team === 'player' ? state.playerAncestry : state.enemyAncestry;
   let hitRoll = isTemplate ? 6 : d6();
@@ -4952,8 +6342,11 @@ function resolveShootCore(
 
   // Stray Shot when Shooting into Melee and rolling natural 1!
   let strayVictimId: string | null = null;
+  let strayVictimName: string | null = null;
   let strayWounds = 0;
   let strayCond: SkirmishFighter['condition'] = 'standing';
+  let strayPoint: { x: number; y: number; z: number } | undefined = undefined;
+  let isStrayDeflect = false;
   if (shot.shootingIntoMelee && hitRoll === 1 && !isTemplate) {
     if (d6() >= 4) {
       const engagedAlly = state.fighters.find(
@@ -4966,11 +6359,17 @@ function resolveShootCore(
       );
       if (engagedAlly) {
         strayVictimId = engagedAlly.id;
+        strayVictimName = engagedAlly.name;
+        strayPoint = { x: engagedAlly.x, y: engagedAlly.elevation, z: engagedAlly.z };
+        isStrayDeflect = true;
         strayWounds = engagedAlly.currentWounds;
         strayCond = 'pinned';
         const effAllyT = Math.max(1, engagedAlly.stats.t - engagedAlly.fleshWounds);
-        if (d6() >= woundTargetRoll(weapon.strength, effAllyT)) {
-          const svNeed = isGas ? 7 : Math.max(2, engagedAlly.stats.sv - weapon.ap);
+        const strayWndNeed = isGraviton
+          ? Math.max(2, Math.min(6, engagedAlly.stats.s))
+          : woundTargetRoll(weapon.strength, effAllyT);
+        if (d6() >= strayWndNeed) {
+          const svNeed = isGas || isGraviton ? 7 : Math.max(2, engagedAlly.stats.sv - weapon.ap);
           if (svNeed > 6 || d6() < svNeed) {
             strayWounds = Math.max(0, strayWounds - 1);
             if (strayWounds === 0) {
@@ -4988,6 +6387,10 @@ function resolveShootCore(
   let newFleshWounds = target.fleshWounds;
   let newOnFire = Boolean(target.onFire);
   let newConcussed = Boolean(target.concussed);
+  let newWebbed = Boolean(target.webbed);
+  let newBlind = Boolean(target.blind);
+  let newInsane = Boolean(target.insane);
+  let targetBlindLostReady = false;
   let newX = target.x;
   let newZ = target.z;
   let newElev = target.elevation;
@@ -4997,6 +6400,16 @@ function resolveShootCore(
   let savesMadeCount = 0;
   let blazeTriggered = false;
   let knockbackTriggered = false;
+  let wallSlamTriggered = false;
+  let dragTriggered = false;
+  let webTriggered = false;
+  let flashTriggered = false;
+  let insaneTriggered = false;
+  let blastScattered = false;
+  let scatterFrom: { x: number; y: number; z: number } | undefined = undefined;
+  let blastCenterX = target.x;
+  let blastCenterZ = target.z;
+  let blastCenterElev = target.elevation;
   let resistedPin = false;
   let meltaAutoOoa = false;
   let ablativeUsedNow = false;
@@ -5005,6 +6418,90 @@ function resolveShootCore(
   let rollSummary = isTemplate ? 'Template Auto-Hit' : `Hit ${hitRoll} (need ${effectiveNeededRoll}+)`;
   let outcomeText = 'Missed target.';
   const traitNotes: string[] = [...preNotes];
+
+  // Blast Scatter: missed Blast weapons deviate 1-2 tiles in a random compass direction instead of vanishing!
+  if (isBlast && numHits === 0) {
+    const dirs = [
+      [1, 0], [-1, 0], [0, 1], [0, -1],
+      [1, 1], [1, -1], [-1, 1], [-1, -1],
+    ];
+    const [sdx, sdz] = dirs[Math.floor(Math.random() * dirs.length)];
+    const scatterDist = d6() >= 4 ? 2 : 1;
+    let sx = target.x;
+    let sz = target.z;
+    for (let step = 1; step <= scatterDist; step++) {
+      const cx = Math.max(0, Math.min(state.arena.width - 1, Math.round(target.x + sdx * step)));
+      const cz = Math.max(0, Math.min(state.arena.depth - 1, Math.round(target.z + sdz * step)));
+      const ct = getTile(state.arena, cx, cz);
+      if (!ct || ct.type === 'blocked') break;
+      sx = cx;
+      sz = cz;
+    }
+    const scatterTile = getTile(state.arena, sx, sz);
+    blastScattered = true;
+    scatterFrom = { x: target.x, y: target.elevation, z: target.z };
+    blastCenterX = sx;
+    blastCenterZ = sz;
+    blastCenterElev = scatterTile ? getEffectiveTileElevation(state, scatterTile) : target.elevation;
+    outcomeText = `Blast scattered ${scatterDist}" to (${sx}, ${sz})!`;
+    traitNotes.push(`SCATTERED ${scatterDist}"`);
+  }
+
+  // Line-of-Fire Stray Shots: missed non-Template shots can hit an intervening fighter along the firing line on 4+!
+  if (numHits === 0 && !isTemplate && !blastScattered && !strayVictimId) {
+    const lineCandidate = findLineOfFireStrayCandidate(state, attacker, target);
+    if (lineCandidate) {
+      const strayRoll = d6();
+      if (strayRoll >= 4) {
+        strayVictimId = lineCandidate.id;
+        strayVictimName = lineCandidate.name;
+        strayPoint = { x: lineCandidate.x, y: lineCandidate.elevation, z: lineCandidate.z };
+        isStrayDeflect = true;
+        strayWounds = lineCandidate.currentWounds;
+        strayCond = lineCandidate.condition === 'standing' ? 'pinned' : lineCandidate.condition;
+        const effCandT = Math.max(1, lineCandidate.stats.t - lineCandidate.fleshWounds);
+        const strayWndNeed = isGraviton
+          ? Math.max(2, Math.min(6, lineCandidate.stats.s))
+          : woundTargetRoll(weapon.strength, effCandT);
+        let strayDamaged = false;
+        if (d6() >= strayWndNeed) {
+          let svNeed = isGas || isGraviton ? 7 : Math.max(2, lineCandidate.stats.sv - weapon.ap);
+          if (!isGas && (hasWargear(lineCandidate, 'conversion_field') || hasWargear(lineCandidate, 'displacer_field'))) {
+            svNeed = Math.min(svNeed, 4);
+          } else if (!isGas && (hasWargear(lineCandidate, 'refractor_field') || lineCandidate.bruteVariantId === 'arachni_rig')) {
+            svNeed = Math.min(svNeed, 5);
+          }
+          if (svNeed > 6 || d6() < svNeed) {
+            strayDamaged = true;
+            strayWounds = Math.max(0, strayWounds - Math.max(1, weapon.damage));
+            if (strayWounds === 0) {
+              strayCond = d6() >= 5 ? 'out_of_action' : 'seriously_injured';
+            }
+          }
+        }
+        outcomeText = `STRAY SHOT (${strayRoll}/4+) deflected into ${lineCandidate.name}${
+          strayCond === 'out_of_action'
+            ? ' — OUT OF ACTION!'
+            : strayDamaged
+            ? ` (-${Math.max(1, weapon.damage)}W)!`
+            : ' (Pinned)!'
+        }`;
+        traitNotes.push(`STRAY SHOT -> ${lineCandidate.name}`);
+      }
+    }
+  }
+
+  let gravitonZoneCreated: GravitonZone | null = null;
+  if (isGraviton && (numHits > 0 || blastScattered || isBlast)) {
+    gravitonZoneCreated = {
+      id: `grav_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      x: blastCenterX,
+      z: blastCenterZ,
+      elevation: blastCenterElev,
+      roundsLeft: 1,
+    };
+    traitNotes.push('GRAVITON WELL (2x Move Terrain · 1 Round)');
+  }
 
   if (numHits > 0) {
     if (target.armorId === 'ablative_overlay' && !target.ablativeUsed) {
@@ -5015,7 +6512,11 @@ function resolveShootCore(
       traitNotes.push('Grapplehawk stripped Overwatch!');
     }
     if (newCondition === 'standing') {
-      if (
+      if (isSeismic) {
+        resistedPin = false;
+        newCondition = 'pinned';
+        traitNotes.push('Seismic Shockwave (Auto-Pinned!)');
+      } else if (
         target.bruteVariantId === 'ambot' ||
         target.bruteVariantId === 'zerker' ||
         target.bruteVariantId === 'sanctioner' ||
@@ -5073,45 +6574,100 @@ function resolveShootCore(
         ? Math.max(1, baseDmg - 1)
         : baseDmg;
 
-    for (let h = 0; h < numHits; h++) {
-      const autoWound = isShock && !isTemplate && hitRoll === 6 && h === 0;
-      const wRoll = autoWound ? 6 : d6();
-      rollSummary += autoWound ? ' · Shock Auto-Wnd' : ` · Wnd ${wRoll}/${shot.woundNeed}+`;
-      if (autoWound || wRoll >= shot.woundNeed) {
-        const effSaveNeed = precisionBypass && h === 0 ? 7 : shot.saveNeed;
-        if (effSaveNeed <= 6) {
-          const svRoll = d6();
-          rollSummary += ` · Sv ${svRoll}/${effSaveNeed}+`;
-          if (svRoll < effSaveNeed) {
-            totalUnsaved += perHitDamage;
-          } else {
-            savedAny = true;
-            savesMadeCount++;
-            if (hasWargear(target, 'conversion_field') && shot.distance <= 3.2 && attacker.houseId !== 'goliath') {
-              attackerSelfConcussed = true;
-              traitNotes.push('Conversion Field flash Concussed shooter!');
-            } else if (hasWargear(target, 'displacer_field') && !knockbackTriggered) {
-              const shiftDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-              for (const [dx, dz] of shiftDirs) {
-                const st = getTile(state.arena, newX + dx, newZ + dz);
-                if (
-                  st &&
-                  st.type !== 'blocked' &&
-                  st.type !== 'sump' &&
-                  getEffectiveTileElevation(state, st) === newElev &&
-                  !isTileOccupied(state.fighters, st.x, st.z, target.id, newElev)
-                ) {
-                  newX = st.x;
-                  newZ = st.z;
-                  traitNotes.push('Displacer Field teleported target 1 tile!');
-                  break;
+    if (isWeb) {
+      // Web bypasses armor saves & wounds: wound roll cocoons target in Webbed silk!
+      const wRoll = d6();
+      rollSummary += ` · Web ${wRoll}/${shot.woundNeed}+`;
+      if (wRoll >= shot.woundNeed) {
+        if (target.webbed || target.condition === 'seriously_injured') {
+          newWounds = 0;
+          newCondition = 'out_of_action';
+          newWebbed = false;
+          killed = true;
+          traitNotes.push('Web Suffocation (OOA!)');
+        } else {
+          newWebbed = true;
+          webTriggered = true;
+          newCondition = 'pinned';
+          traitNotes.push('WEBBED (Immobilized in silk cocoon!)');
+        }
+      } else {
+        traitNotes.push('Shrugged off Webbing');
+      }
+    } else if (!isFlash && !(isInsane && weapon.strength === 0)) {
+      for (let h = 0; h < numHits; h++) {
+        const autoWound = isShock && !isTemplate && hitRoll === 6 && h === 0;
+        const wRoll = autoWound ? 6 : d6();
+        rollSummary += autoWound ? ' · Shock Auto-Wnd' : ` · Wnd ${wRoll}/${shot.woundNeed}+`;
+        if (autoWound || wRoll >= shot.woundNeed) {
+          const effSaveNeed = precisionBypass && h === 0 ? 7 : shot.saveNeed;
+          if (effSaveNeed <= 6) {
+            const svRoll = d6();
+            rollSummary += ` · Sv ${svRoll}/${effSaveNeed}+`;
+            if (svRoll < effSaveNeed) {
+              totalUnsaved += perHitDamage;
+            } else {
+              savedAny = true;
+              savesMadeCount++;
+              if (hasWargear(target, 'conversion_field') && shot.distance <= 3.2 && attacker.houseId !== 'goliath') {
+                attackerSelfConcussed = true;
+                traitNotes.push('Conversion Field flash Concussed shooter!');
+              } else if (hasWargear(target, 'displacer_field') && !knockbackTriggered) {
+                const shiftDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+                for (const [dx, dz] of shiftDirs) {
+                  const st = getTile(state.arena, newX + dx, newZ + dz);
+                  if (
+                    st &&
+                    st.type !== 'blocked' &&
+                    st.type !== 'sump' &&
+                    getEffectiveTileElevation(state, st) === newElev &&
+                    !isTileOccupied(state.fighters, st.x, st.z, target.id, newElev)
+                  ) {
+                    newX = st.x;
+                    newZ = st.z;
+                    traitNotes.push('Displacer Field teleported target 1 tile!');
+                    break;
+                  }
                 }
               }
             }
+          } else {
+            totalUnsaved += perHitDamage;
           }
-        } else {
-          totalUnsaved += perHitDamage;
         }
+      }
+    }
+
+    // Flash trait: Initiative test or Blinded & loses Ready marker (Photo-Goggles immune!)
+    if (isFlash && newCondition !== 'out_of_action') {
+      if (hasWargear(target, 'photo_goggles')) {
+        traitNotes.push('Photo-Goggles blocked Flash!');
+      } else {
+        const iRoll = d6();
+        rollSummary += ` · Flash I ${iRoll}/${target.stats.i}+`;
+        if (iRoll < target.stats.i) {
+          newBlind = true;
+          flashTriggered = true;
+          targetBlindLostReady = true;
+          strippedOverwatch = true;
+          traitNotes.push('BLINDED (Lost Ready marker!)');
+        } else {
+          traitNotes.push('Resisted Flash');
+        }
+      }
+    }
+
+    // Insane trait: Cool test or afflicted with Insanity!
+    if (isInsane && newCondition !== 'out_of_action') {
+      const coolBonus = target.houseId === 'orlock' ? 2 : 0;
+      const clRoll = twoD6() + coolBonus;
+      rollSummary += ` · Insanity Cl ${clRoll}/${target.stats.cl}+`;
+      if (clRoll < target.stats.cl) {
+        newInsane = true;
+        insaneTriggered = true;
+        traitNotes.push('INSANE (D6 Madness next turn!)');
+      } else {
+        traitNotes.push('Resisted Scare Gas');
       }
     }
 
@@ -5201,11 +6757,53 @@ function resolveShootCore(
         } else {
           traitNotes.push('Knocked back 1"');
         }
-      } else if (kTile && kTile.type === 'blocked') {
+      } else if (
+        !kTile ||
+        kTile.type === 'blocked' ||
+        (kTile.propType === 'doorway' && isDoorClosed(state, kx, kz)) ||
+        !isSubPointClearOfWalls(state, kx, kz, kTile, getEffectiveTileElevation(state, kTile))
+      ) {
         knockbackTriggered = true;
-        if (d6() >= 4) {
+        wallSlamTriggered = true;
+        if (newCondition === 'standing') newCondition = 'pinned';
+        if (target.stats.sv <= 6 && d6() >= target.stats.sv) {
+          savedAny = true;
+          savesMadeCount++;
+          traitNotes.push('WALL SLAM! (Armor saved impact)');
+        } else {
           totalUnsaved += 1;
-          traitNotes.push('Slammed into bulkhead (+1 dmg)');
+          traitNotes.push('WALL SLAM! (+1 Bonus Damage)');
+        }
+      }
+    }
+
+    // Drag trait (Harpoon Launcher): pulls hooked target 1-2 tiles directly toward the shooter!
+    if (isDrag && newCondition !== 'out_of_action' && !targetKnockbackImmune) {
+      const dLen = Math.max(0.01, tileDistance(attacker.x, attacker.z, newX, newZ));
+      if (dLen > 1.35) {
+        const pullSteps = dLen > 2.4 ? 2 : 1;
+        for (let ps = 1; ps <= pullSteps; ps++) {
+          const px = Math.max(0, Math.min(state.arena.width - 1, snapQuarterCoord(newX + (attacker.x - newX) / dLen)));
+          const pz = Math.max(0, Math.min(state.arena.depth - 1, snapQuarterCoord(newZ + (attacker.z - newZ) / dLen)));
+          const pTile = getTile(state.arena, px, pz);
+          if (
+            pTile &&
+            pTile.type !== 'blocked' &&
+            pTile.type !== 'sump' &&
+            !(pTile.propType === 'doorway' && isDoorClosed(state, px, pz)) &&
+            !isTileOccupied(state.fighters, px, pz, target.id, getEffectiveTileElevation(state, pTile)) &&
+            isSubPointClearOfWalls(state, px, pz, pTile, getEffectiveTileElevation(state, pTile))
+          ) {
+            newX = px;
+            newZ = pz;
+            newElev = getEffectiveTileElevation(state, pTile);
+            dragTriggered = true;
+          } else {
+            break;
+          }
+        }
+        if (dragTriggered) {
+          traitNotes.push('DRAGGED closer by Harpoon!');
         }
       }
     }
@@ -5314,6 +6912,10 @@ function resolveShootCore(
         } else if (injRoll >= 3) {
           newCondition = 'seriously_injured';
           outcomeText = `Seriously Injured! (${weapon.name})`;
+        } else if (isPulverise && d6() >= 4) {
+          newCondition = 'seriously_injured';
+          traitNotes.push('Pulverise upgraded Flesh Wound -> Serious Injury!');
+          outcomeText = `Pulverised into Serious Injury! (${weapon.name})`;
         } else {
           newFleshWounds += 1;
           if (target.stats.t - newFleshWounds <= 0) {
@@ -5330,6 +6932,12 @@ function resolveShootCore(
       } else {
         outcomeText = `Dealt ${totalUnsaved} damage${resistedPin ? '' : ' & Pinned'} (${newWounds}W left).`;
       }
+    } else if (webTriggered) {
+      outcomeText = `${target.name} was ensnared in Webbing!`;
+    } else if (flashTriggered) {
+      outcomeText = `${target.name} was Blinded by Photon Flash!`;
+    } else if (insaneTriggered) {
+      outcomeText = `${target.name} succumbed to Insanity!`;
     } else {
       outcomeText = savedAny
         ? `${resistedPin ? 'Hit' : 'Pinned'} ${target.name} (Armor saved the hit).`
@@ -5337,7 +6945,7 @@ function resolveShootCore(
     }
   }
 
-  // Blast & Template splash hits
+  // Blast (including scattered Blasts!), Template splash, and Impale piercing hits
   const splashAffected = new Map<
     string,
     {
@@ -5345,6 +6953,10 @@ function resolveShootCore(
       cond: SkirmishFighter['condition'];
       onFire: boolean;
       concussed: boolean;
+      webbed: boolean;
+      blind: boolean;
+      insane: boolean;
+      lostReady: boolean;
       killed: boolean;
       dmgDealt: number;
       saved: number;
@@ -5354,14 +6966,14 @@ function resolveShootCore(
   let extraKills = 0;
   let splashTotalWounds = 0;
 
-  if (numHits > 0 && (isBlast || isTemplate)) {
+  if ((numHits > 0 && (isBlast || isTemplate)) || blastScattered) {
     const splashCandidates = state.fighters.filter(
       (f) =>
-        f.id !== target.id &&
+        (blastScattered || f.id !== target.id) &&
         f.id !== attacker.id &&
         f.condition !== 'out_of_action' &&
-        tileDistance(f.x, f.z, target.x, target.z) <= 1.55 &&
-        Math.abs(f.elevation - target.elevation) <= 1 &&
+        tileDistance(f.x, f.z, blastCenterX, blastCenterZ) <= 1.55 &&
+        Math.abs(f.elevation - blastCenterElev) <= 1 &&
         (!isTemplate || f.team !== attacker.team)
     );
     const splashed = isTemplate ? splashCandidates.slice(0, 2) : splashCandidates;
@@ -5374,42 +6986,67 @@ function resolveShootCore(
       const sConc =
         Boolean(sf.concussed) ||
         (isConcussion && sf.houseId !== 'goliath' && !hasSkill(sf, 'iron_jaw') && !hasWargear(sf, 'web_solvent'));
+      let sWeb = Boolean(sf.webbed);
+      let sBlind = Boolean(sf.blind);
+      let sInsane = Boolean(sf.insane);
+      let sLostReady = false;
       let sKilled = false;
       let sDmgDealt = 0;
       let sSaved = 0;
 
-      const sRespBonus =
-        (isGas && hasWargear(sf, 'respirator') ? 2 : 0) +
-        (isGas && hasWargear(sf, 'filter_plugs') ? 1 : 0);
-      const sEffT = Math.max(1, sf.stats.t - sf.fleshWounds + sRespBonus);
-      const sWndNeed =
-        weapon.traits.includes('Toxin') || isGas
-          ? Math.max(2, Math.max(3, sEffT) - (attacker.houseId === 'escher' ? 1 : 0))
-          : woundTargetRoll(weapon.strength, sEffT);
-      if (d6() >= sWndNeed) {
-        let sSvNeed = isGas ? 7 : sf.stats.sv - weapon.ap - (hasSkill(sf, 'muscle_ironman') && isBlast ? 1 : 0);
-        if (!isGas && (hasWargear(sf, 'conversion_field') || hasWargear(sf, 'displacer_field'))) {
-          sSvNeed = Math.min(sSvNeed, 4);
-        } else if (!isGas && hasWargear(sf, 'refractor_field')) {
-          sSvNeed = Math.min(sSvNeed, 5);
+      if (isWeb) {
+        const sEffT = Math.max(1, sf.stats.t - sf.fleshWounds);
+        if (d6() >= woundTargetRoll(weapon.strength, sEffT)) {
+          sWeb = true;
+          sCond = 'pinned';
+          webTriggered = true;
         }
-        if (sSvNeed > 6 || d6() < sSvNeed) {
-          const sDmg = hasSkill(sf, 'true_grit') ? Math.max(1, weapon.damage - 1) : weapon.damage;
-          sDmgDealt = sDmg;
-          if (sf.team !== attacker.team) splashTotalWounds += sDmg;
-          sWounds = Math.max(0, sWounds - sDmg);
-          if (sWounds === 0) {
-            if (d6() >= 5 || sf.condition === 'seriously_injured') {
-              sCond = 'out_of_action';
-              sFire = false;
-              sKilled = true;
-              if (sf.team !== attacker.team) extraKills++;
-            } else {
-              sCond = 'seriously_injured';
-            }
+      } else if (isFlash) {
+        if (!hasWargear(sf, 'photo_goggles') && d6() < sf.stats.i) {
+          sBlind = true;
+          sLostReady = true;
+          flashTriggered = true;
+        }
+      } else if (isInsane) {
+        const cBonus = sf.houseId === 'orlock' ? 2 : 0;
+        if (twoD6() + cBonus < sf.stats.cl) {
+          sInsane = true;
+          insaneTriggered = true;
+        }
+      } else {
+        const sRespBonus =
+          (isGas && hasWargear(sf, 'respirator') ? 2 : 0) +
+          (isGas && hasWargear(sf, 'filter_plugs') ? 1 : 0);
+        const sEffT = Math.max(1, sf.stats.t - sf.fleshWounds + sRespBonus);
+        const sWndNeed =
+          weapon.traits.includes('Toxin') || isGas
+            ? Math.max(2, Math.max(3, sEffT) - (attacker.houseId === 'escher' ? 1 : 0))
+            : woundTargetRoll(weapon.strength, sEffT);
+        if (d6() >= sWndNeed) {
+          let sSvNeed = isGas ? 7 : sf.stats.sv - weapon.ap - (hasSkill(sf, 'muscle_ironman') && isBlast ? 1 : 0);
+          if (!isGas && (hasWargear(sf, 'conversion_field') || hasWargear(sf, 'displacer_field'))) {
+            sSvNeed = Math.min(sSvNeed, 4);
+          } else if (!isGas && hasWargear(sf, 'refractor_field')) {
+            sSvNeed = Math.min(sSvNeed, 5);
           }
-        } else {
-          sSaved = 1;
+          if (sSvNeed > 6 || d6() < sSvNeed) {
+            const sDmg = hasSkill(sf, 'true_grit') ? Math.max(1, weapon.damage - 1) : weapon.damage;
+            sDmgDealt = sDmg;
+            if (sf.team !== attacker.team) splashTotalWounds += sDmg;
+            sWounds = Math.max(0, sWounds - sDmg);
+            if (sWounds === 0) {
+              if (d6() >= 5 || sf.condition === 'seriously_injured') {
+                sCond = 'out_of_action';
+                sFire = false;
+                sKilled = true;
+                if (sf.team !== attacker.team) extraKills++;
+              } else {
+                sCond = 'seriously_injured';
+              }
+            }
+          } else {
+            sSaved = 1;
+          }
         }
       }
       splashAffected.set(sf.id, {
@@ -5417,21 +7054,114 @@ function resolveShootCore(
         cond: sCond,
         onFire: sFire,
         concussed: sConc,
+        webbed: sWeb,
+        blind: sBlind,
+        insane: sInsane,
+        lostReady: sLostReady,
         killed: sKilled,
         dmgDealt: sDmgDealt,
         saved: sSaved,
       });
     }
     if (splashed.length > 0) {
-      traitNotes.push(`Splash hit ${splashed.length} nearby fighter${splashed.length > 1 ? 's' : ''}`);
+      traitNotes.push(
+        blastScattered
+          ? `Scattered blast caught ${splashed.length} fighter${splashed.length > 1 ? 's' : ''}!`
+          : `Splash hit ${splashed.length} nearby fighter${splashed.length > 1 ? 's' : ''}`
+      );
     }
   }
+
+  // Impale trait: unsaved hit pierces straight through target into a fighter standing behind them on the shot line!
+  if (isImpale && totalUnsaved > 0) {
+    const dirLen = Math.max(0.01, tileDistance(attacker.x, attacker.z, target.x, target.z));
+    const ux = (target.x - attacker.x) / dirLen;
+    const uz = (target.z - attacker.z) / dirLen;
+    const behind = state.fighters
+      .filter((f) => {
+        if (f.id === target.id || f.id === attacker.id || f.condition === 'out_of_action') return false;
+        if (Math.abs(f.elevation - target.elevation) > 0.5) return false;
+        const bx = f.x - target.x;
+        const bz = f.z - target.z;
+        const bDist = Math.hypot(bx, bz);
+        if (bDist < 0.4 || bDist > 3.2) return false;
+        const dot = (bx * ux + bz * uz) / bDist;
+        return dot >= 0.85;
+      })
+      .sort((a, b) => tileDistance(target.x, target.z, a.x, a.z) - tileDistance(target.x, target.z, b.x, b.z))[0];
+
+    if (behind) {
+      secondaryPoints.push({ x: behind.x, y: behind.elevation, z: behind.z });
+      let bCond = behind.condition === 'standing' ? ('pinned' as const) : behind.condition;
+      let bWounds = behind.currentWounds;
+      let bKilled = false;
+      let bDmg = 0;
+      let bSaved = 0;
+      const bEffT = Math.max(1, behind.stats.t - behind.fleshWounds);
+      if (d6() >= woundTargetRoll(weapon.strength, bEffT)) {
+        const bSvNeed = Math.max(2, behind.stats.sv - weapon.ap);
+        if (bSvNeed > 6 || d6() < bSvNeed) {
+          bDmg = weapon.damage;
+          if (behind.team !== attacker.team) splashTotalWounds += bDmg;
+          bWounds = Math.max(0, bWounds - bDmg);
+          if (bWounds === 0) {
+            if (d6() >= 5 || behind.condition === 'seriously_injured') {
+              bCond = 'out_of_action';
+              bKilled = true;
+              if (behind.team !== attacker.team) extraKills++;
+            } else {
+              bCond = 'seriously_injured';
+            }
+          }
+        } else {
+          bSaved = 1;
+        }
+      }
+      splashAffected.set(behind.id, {
+        wounds: bWounds,
+        cond: bCond,
+        onFire: Boolean(behind.onFire),
+        concussed: Boolean(behind.concussed),
+        webbed: Boolean(behind.webbed),
+        blind: Boolean(behind.blind),
+        insane: Boolean(behind.insane),
+        lostReady: false,
+        killed: bKilled,
+        dmgDealt: bDmg,
+        saved: bSaved,
+      });
+      traitNotes.push(`IMPALE pierced through into ${behind.name}!`);
+    }
+  }
+
+  const usedLimitedAttachments: WeaponAttachmentId[] = [];
+  if (hasAttachment(attacker, 'dumdum_rounds') && (weapon.category === 'Pistol' || weapon.visualType === 'stub')) {
+    usedLimitedAttachments.push('dumdum_rounds');
+  }
+  if (hasAttachment(attacker, 'hotshot_las_pack') && weapon.visualType === 'las') {
+    usedLimitedAttachments.push('hotshot_las_pack');
+  }
+  if (hasAttachment(attacker, 'executioner_ammo') && (weapon.id.includes('shotgun') || weapon.id.includes('bolt'))) {
+    usedLimitedAttachments.push('executioner_ammo');
+  }
+  if (hasAttachment(attacker, 'inferno_ammo')) {
+    usedLimitedAttachments.push('inferno_ammo');
+  }
+  if (hasAttachment(attacker, 'rad_rounds')) {
+    usedLimitedAttachments.push('rad_rounds');
+  }
+  const newlyDepletedLimited = ammoFailed ? usedLimitedAttachments : [];
 
   if (traitNotes.length > 0) {
     outcomeText += ` ${traitNotes.join(' · ')}.`;
   }
-  if (ammoFailed) {
+  if (isSingleShot) {
+    outcomeText += ` ${weapon.name} expended (Single Shot)!`;
+  } else if (ammoFailed) {
     outcomeText += ` ${weapon.name} jammed (Out of Ammo)!`;
+  }
+  if (newlyDepletedLimited.length > 0) {
+    outcomeText += ` Limited special ammo depleted!`;
   }
 
   // Blast hitting a Fragile Catwalk has a 1-2/6 chance to collapse it immediately!
@@ -5532,7 +7262,17 @@ function resolveShootCore(
         condition: attackerSelfCond,
         actionsRemaining: attackerSelfCond === 'standing' ? remaining : 0,
         activated: attackerSelfCond !== 'standing' || remaining <= 0,
-        outOfAmmoIds: ammoFailed ? [...f.outOfAmmoIds, weapon.id] : f.outOfAmmoIds,
+        outOfAmmoIds:
+          ammoFailed && !isSingleShot
+            ? Array.from(new Set([...f.outOfAmmoIds, ammoKey]))
+            : f.outOfAmmoIds,
+        spentSingleShotIds: isSingleShot
+          ? Array.from(new Set([...(f.spentSingleShotIds || []), singleShotKey]))
+          : f.spentSingleShotIds,
+        depletedLimitedAttachments:
+          newlyDepletedLimited.length > 0
+            ? Array.from(new Set([...(f.depletedLimitedAttachments || []), ...newlyDepletedLimited]))
+            : f.depletedLimitedAttachments,
         killsThisBattle: f.killsThisBattle + totalKillCount,
         xpEarnedThisBattle: f.xpEarnedThisBattle + baseXpGain + bonusXp,
         battleStats: addBattleStats(f, {
@@ -5544,7 +7284,7 @@ function resolveShootCore(
         }),
       };
     }
-    if (f.id === target.id) {
+    if (f.id === target.id && !blastScattered) {
       return {
         ...f,
         x: newX,
@@ -5555,6 +7295,11 @@ function resolveShootCore(
         condition: newCondition,
         onFire: newOnFire,
         concussed: newConcussed,
+        webbed: newWebbed,
+        blind: newBlind,
+        insane: newInsane,
+        activated: targetBlindLostReady ? true : f.activated,
+        actionsRemaining: targetBlindLostReady ? 0 : f.actionsRemaining,
         onOverwatch: strippedOverwatch ? false : f.onOverwatch,
         unbreakableMirrorActive: mirrorConsumed ? false : f.unbreakableMirrorActive,
         ablativeUsed: f.ablativeUsed || ablativeUsedNow,
@@ -5583,6 +7328,12 @@ function resolveShootCore(
         condition: sp.cond,
         onFire: sp.onFire,
         concussed: sp.concussed,
+        webbed: sp.webbed,
+        blind: sp.blind,
+        insane: sp.insane,
+        activated: sp.lostReady ? true : f.activated,
+        actionsRemaining: sp.lostReady ? 0 : f.actionsRemaining,
+        onOverwatch: sp.lostReady ? false : f.onOverwatch,
         battleStats: addBattleStats(f, {
           savesMade: sp.saved,
           damageTaken: sp.dmgDealt,
@@ -5595,15 +7346,50 @@ function resolveShootCore(
     state.lootBonusCredits[attacker.team] = (state.lootBonusCredits[attacker.team] || 0) + scavBonusCr;
   }
 
+  // Nerve Tests for friendly fighters within 3" of any fighter who just went Seriously Injured or Out of Action!
+  const newlyFallen: SkirmishFighter[] = [];
+  if (
+    !blastScattered &&
+    (newCondition === 'seriously_injured' || newCondition === 'out_of_action') &&
+    target.condition !== 'seriously_injured' &&
+    target.condition !== 'out_of_action'
+  ) {
+    newlyFallen.push(target);
+  }
+  for (const [sfId, sp] of splashAffected.entries()) {
+    if (sp.cond === 'seriously_injured' || sp.cond === 'out_of_action') {
+      const orig = state.fighters.find((x) => x.id === sfId);
+      if (orig && orig.condition !== 'seriously_injured' && orig.condition !== 'out_of_action') {
+        newlyFallen.push(orig);
+      }
+    }
+  }
+  const baseShootLogs = appendLog(state, {
+    round: state.round,
+    team: attacker.team,
+    headline: `${isOverwatchShot ? 'OVERWATCH: ' : ''}${attacker.name} fired ${weapon.name} at ${target.name}`,
+    detail: outcomeText,
+    rolls: rollSummary,
+  });
+  const nerveRes = applyNerveTests(state, fighters, newlyFallen, baseShootLogs);
+
   const vfxLabel = killed
     ? meltaAutoOoa
       ? 'MELTA OOA!'
       : 'OUT OF ACTION!'
+    : webTriggered
+    ? 'WEBBED!'
+    : flashTriggered
+    ? 'BLINDED!'
+    : insaneTriggered
+    ? 'INSANE!'
+    : blastScattered
+    ? 'BLAST SCATTER!'
     : unstableBackfire
     ? 'OVERHEAT!'
     : numHits === 0
     ? strayVictimId
-      ? 'STRAY HIT!'
+      ? 'STRAY SHOT!'
       : 'MISS'
     : totalUnsaved > 0
     ? `${isShock && hitRoll === 6 ? 'SHOCK ' : ''}-${totalUnsaved}W`
@@ -5617,11 +7403,16 @@ function resolveShootCore(
 
   const vfxSubLabel = [
     isOverwatchShot ? 'OVERWATCH!' : null,
+    isStrayDeflect && strayVictimName ? `HIT ${strayVictimName.toUpperCase()}` : null,
+    gravitonZoneCreated ? 'GRAVITON WELL (2x MOVE)' : null,
     isGas ? 'GAS CLOUD' : null,
+    isSeismic && numHits > 0 ? 'SEISMIC PIN!' : null,
+    dragTriggered ? 'DRAGGED!' : null,
     blazeTriggered ? 'BLAZE!' : null,
-    knockbackTriggered ? 'KNOCKBACK' : null,
+    wallSlamTriggered ? 'WALL SLAM! +1D' : knockbackTriggered ? 'KNOCKBACK' : null,
     isConcussion && numHits > 0 && target.houseId !== 'goliath' ? 'CONCUSSED' : null,
-    ammoFailed ? 'JAMMED!' : null,
+    nerveRes.anyFailed ? 'NERVE FAILED!' : null,
+    isSingleShot ? 'SINGLE SHOT SPENT' : ammoFailed ? 'JAMMED!' : null,
     numHits > 1 ? 'RAPID VOLLEY x2' : null,
     spyrerHeal ? 'RIG REGEN +1W' : null,
   ]
@@ -5632,19 +7423,33 @@ function resolveShootCore(
     (state.killFeed?.length || 0) === 0 && (killed || extraKills > 0);
   const vfx: SkirmishVfxEvent = {
     id: `vfx_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-    type: killed ? 'ooa' : isBlast ? 'explosion' : numHits === 0 ? 'miss' : 'shot',
+    type: killed ? 'ooa' : isBlast || blastScattered ? 'explosion' : numHits === 0 && !isStrayDeflect ? 'miss' : 'shot',
     weaponVisual: weapon.visualType,
     attackerId: attacker.id,
-    targetId: target.id,
+    targetId: strayVictimId || target.id,
     from: { x: attacker.x, y: attacker.elevation, z: attacker.z },
-    to: { x: newX, y: newElev, z: newZ },
-    color: vfxColorForWeapon(weapon),
+    to: strayPoint
+      ? strayPoint
+      : blastScattered
+      ? { x: blastCenterX, y: blastCenterElev, z: blastCenterZ }
+      : { x: newX, y: newElev, z: newZ },
+    color: isGraviton
+      ? 0x818cf8
+      : isStrayDeflect
+      ? 0xf59e0b
+      : isWeb
+      ? 0x67e8f9
+      : isFlash
+      ? 0xfef08a
+      : isInsane
+      ? 0xd946ef
+      : vfxColorForWeapon(weapon),
     label: vfxLabel,
     subLabel: vfxSubLabel || undefined,
     hitCount: numHits,
     damage: totalUnsaved,
     isCrit: killed || totalUnsaved >= 2 || (isShock && hitRoll === 6),
-    isMiss: numHits === 0,
+    isMiss: numHits === 0 && !blastScattered && !isStrayDeflect,
     isSaved: numHits > 0 && totalUnsaved === 0 && savedAny,
     isBlaze: blazeTriggered || isBlaze,
     isKnockback: knockbackTriggered,
@@ -5658,27 +7463,56 @@ function resolveShootCore(
     isOverwatch: isOverwatchShot,
     isFirstBlood: isFirstBloodShot,
     isHighGround: numHits > 0 && attacker.elevation > target.elevation,
+    isWeb: webTriggered || undefined,
+    isFlash: flashTriggered || (isFlash && (numHits > 0 || blastScattered)) || undefined,
+    isInsane: insaneTriggered || undefined,
+    isDrag: dragTriggered || undefined,
+    isScatter: blastScattered || undefined,
+    scatterFrom,
+    isNerveFail: nerveRes.anyFailed || undefined,
+    isGraviton: Boolean(gravitonZoneCreated) || undefined,
+    isStrayShot: isStrayDeflect || undefined,
+    isWallSlam: wallSlamTriggered || undefined,
     weaponName: weapon.name,
     killerName: attacker.name,
-    victimName: target.name,
+    victimName: strayVictimName || target.name,
     secondaryPoints: secondaryPoints.length > 0 ? secondaryPoints : undefined,
   };
 
-  return {
+  const nextGravitonZones = gravitonZoneCreated
+    ? [...(state.gravitonZones || []), gravitonZoneCreated]
+    : state.gravitonZones || [];
+
+  let nextState: SkirmishState = {
     ...state,
-    fighters,
+    fighters: nerveRes.fighters,
     collapsedTiles: nextCollapsedTiles,
+    gravitonZones: nextGravitonZones,
     actionMode: 'select',
     lastVfx: vfx,
     killFeed: appendKillEvents(state, shootKillEvents),
-    logs: appendLog(state, {
-      round: state.round,
-      team: attacker.team,
-      headline: `${isOverwatchShot ? 'OVERWATCH: ' : ''}${attacker.name} fired ${weapon.name} at ${target.name}`,
-      detail: outcomeText,
-      rolls: rollSummary,
-    }),
+    logs: nerveRes.logs,
   };
+
+  // Stealth Alarm trigger: loud weapons (non-Silent / non-Gunshroud) or surviving target wakes all Sentries!
+  if (nextState.stealthMode && !nextState.alarmRaised) {
+    const isSilenced = isSilent || (hasAttachment(attacker, 'gunshroud') && !isBlast && !isTemplate);
+    if (!isSilenced) {
+      nextState = raiseStealthAlarm(nextState, `Gunfire (${weapon.name})`, {
+        x: attacker.x,
+        y: attacker.elevation,
+        z: attacker.z,
+      });
+    } else if (!killed && !webTriggered && target.isSentry) {
+      nextState = raiseStealthAlarm(nextState, `${target.name} survived silenced shot!`, {
+        x: target.x,
+        y: target.elevation,
+        z: target.z,
+      });
+    }
+  }
+
+  return nextState;
 }
 
 export function executeShoot(
@@ -5693,13 +7527,18 @@ export function executeShoot(
 // --- MELEE: FIGHT (1 AP BASIC) & CHARGE (2 AP DOUBLE) ---
 
 export function getBestMeleeWeapon(fighter: SkirmishFighter): Weapon {
+  const usable = getFighterMeleeWeapons(fighter);
+  if (fighter.selectedMeleeWeaponId) {
+    const picked = usable.find((w) => w.id === fighter.selectedMeleeWeaponId);
+    if (picked) return picked;
+  }
   const selected = fighter.weapons.find((w) => w.id === fighter.selectedWeaponId);
   if (selected && (selected.category === 'Melee' || selected.traits.includes('Versatile'))) {
     return selected;
   }
   return (
-    fighter.weapons.find((w) => w.category === 'Melee') ||
-    fighter.weapons.find((w) => w.category === 'Pistol') ||
+    usable.find((w) => w.category === 'Melee') ||
+    usable[0] ||
     WEAPON_CATALOG.fighting_knife
   );
 }
@@ -5790,11 +7629,17 @@ function resolveMeleeExchange(
   const meleeWeapon = getBestMeleeWeapon(attacker);
   const facing = Math.atan2(target.x - landingX, target.z - landingZ);
 
-  // Dual-Wielding: +1 Attack if holding >= 2 Melee or Sidearm weapons (and not Disarmed)
-  const closeCombatWeapons = attacker.weapons.filter(
-    (w) => w.category === 'Melee' || w.traits.includes('Sidearm')
-  );
+  // Dual-Wielding: +1 Attack if holding >= 2 usable Melee or Sidearm weapons (and not Disarmed)
+  const closeCombatWeapons = getFighterMeleeWeapons(attacker);
   const dualWieldBonus = !isDisarmed && closeCombatWeapons.length >= 2 ? 1 : 0;
+  const isSplitMelee =
+    !isDisarmed &&
+    !isVersatileReach &&
+    attacker.meleeAttackMode === 'split' &&
+    closeCombatWeapons.length >= 2;
+  const secondaryMeleeWeapon = isSplitMelee
+    ? closeCombatWeapons.find((w) => w.id !== meleeWeapon.id) || meleeWeapon
+    : meleeWeapon;
 
   // Assists (+1 Hit per extra standing ally adjacent to target) & Interference (-1 Hit per extra standing enemy adjacent to attacker)
   const assistAllies = state.fighters.filter(
@@ -5877,10 +7722,15 @@ function resolveMeleeExchange(
     attacker.exoticBeast === 'giant_rat'
       ? 1
       : 0;
+  const isPower = !isDisarmed && meleeWeapon.traits.includes('Power');
+  const isPaired = !isDisarmed && meleeWeapon.traits.includes('Paired');
+  const isEntangle = !isDisarmed && meleeWeapon.traits.includes('Entangle');
+  const pairedChargeBonus = isCharge && isPaired ? attacker.stats.a : 0;
   const thirdArmBonus = attacker.thirdArm ? 1 : 0;
   const attacks = Math.max(
     1,
     attacker.stats.a +
+      pairedChargeBonus +
       chargeBonus +
       beastmanChargeBonus +
       zerkerChargeBonus +
@@ -5990,14 +7840,21 @@ function resolveMeleeExchange(
       ? Math.max(1, weaponDmg - 1)
       : weaponDmg;
 
-  // Defender Parry & Step Aside checks
+  // Defender Parry & Step Aside checks (Entangle cannot be Parried; Power only Parried by Power or Shield)
+  const defenderHasPowerOrShield =
+    target.weapons.some((w) => w.traits.includes('Power')) ||
+    hasWargear(target, 'assault_shield');
+  const parryBlockedByTrait = isEntangle || (isPower && !defenderHasPowerOrShield);
+  const defenderHadParryGear =
+    target.weapons.some((w) => w.traits.includes('Parry')) ||
+    target.legendaryName === 'blade_breaker' ||
+    hasSkill(target, 'parry') ||
+    hasSkill(target, 'finesse_combat_virtuoso');
   const defenderCanParry =
+    !parryBlockedByTrait &&
     target.condition === 'standing' &&
     !target.disarmed &&
-    (target.weapons.some((w) => w.traits.includes('Parry')) ||
-      target.legendaryName === 'blade_breaker' ||
-      hasSkill(target, 'parry') ||
-      hasSkill(target, 'finesse_combat_virtuoso'));
+    defenderHadParryGear;
   let parryUsed = false;
   let parryBlocked = false;
   let stepAsideUsed = false;
@@ -6014,11 +7871,86 @@ function resolveMeleeExchange(
   let targetSavesMade = 0;
   let shockAuto = false;
   let rendingTriggered = false;
+  let powerCritTriggered = false;
+  let entangleSelfHits = 0;
   let disarmedTarget = false;
+  const sidearmJammedIds: string[] = [];
+
+  const primaryAttackCount = isSplitMelee ? Math.ceil(attacks / 2) : attacks;
+  const secondaryAttackCount = isSplitMelee ? attacks - primaryAttackCount : 0;
+
+  const flatStrBonus =
+    (attacker.stimmed ? 1 : 0) +
+    slagStrBonus +
+    bionicArmBonus +
+    ironArmStrBonus +
+    hammerhandStrBonus +
+    warpStrBonus +
+    overchargeStrBonus +
+    bullChargeStrBonus +
+    crushingBlowStrBonus +
+    mutatedOgrynChargeStr +
+    (devotionalFrenzyActive ? 1 : 0) +
+    slaughterStrBonus +
+    exoDrillerArmorStr;
 
   for (let i = 0; i < attacks; i++) {
+    const sw = i < primaryAttackCount ? meleeWeapon : secondaryMeleeWeapon;
+    const swIsPower = !isDisarmed && sw.traits.includes('Power');
+    const swIsEntangle = !isDisarmed && sw.traits.includes('Entangle');
+    const swIsShock = (!isDisarmed && sw.traits.includes('Shock')) || attacker.exoticBeast === 'cyber_arachnid';
+    const swIsRending = (!isDisarmed && sw.traits.includes('Rending')) || attacker.exoticBeast === 'phyrr_cat';
+    const swIsDisarm = (!isDisarmed && sw.traits.includes('Disarm')) || hasSkill(attacker, 'disarm');
+    const swIsBackstab =
+      (!isDisarmed && sw.traits.includes('Backstab') && !isInFrontArc(target, landingX, landingZ)) ||
+      backstabSkillFlank ||
+      delaqueAmbush;
+    const swBaseStr = isDisarmed
+      ? attacker.stats.s
+      : sw.traits.includes('Sidearm') && sw.category !== 'Melee'
+      ? sw.strength
+      : Math.max(attacker.stats.s, sw.strength);
+    const swStr =
+      (attacker.exoticBeast === 'sumpkroc' ? Math.max(5, swBaseStr) : swBaseStr) +
+      flatStrBonus +
+      (swIsBackstab ? 1 : 0);
+    const swEscherToxin = !isDisarmed && attacker.houseId === 'escher' && sw.traits.includes('Toxin') ? 1 : 0;
+    const swWoundNeed =
+      (!isDisarmed && sw.traits.includes('Toxin')) || khimerixToxin
+        ? Math.max(2, Math.max(3, effectiveT + phelynxGasDefense) - swEscherToxin - chemVenomBonus - cawdorWrathBonus)
+        : Math.max(2, woundTargetRoll(swStr, effectiveT) - chemVenomBonus - cawdorWrathBonus);
+    const swAp =
+      (isDisarmed ? 0 : sw.ap) +
+      ambotChargeAp -
+      (backstabSkillFlank ? 1 : 0) -
+      (attacker.overchargeActive ? 1 : 0);
+    const swRawDmg = (isDisarmed ? 1 : sw.damage) + ogrynChargeDmg + crushingDmgBonus + aberrantDmgBonus;
+    const swDmg =
+      hasSkill(target, 'true_grit') || target.bruteVariantId === 'genestealer_aberrant'
+        ? Math.max(1, swRawDmg - 1)
+        : swRawDmg;
+    const swParryBlocked = swIsEntangle || (swIsPower && !defenderHasPowerOrShield);
+    const swDefenderCanParry =
+      !swParryBlocked && target.condition === 'standing' && !target.disarmed && defenderHadParryGear;
+
     let hRoll = d6();
-    if (hRoll >= neededWs && defenderCanParry && !parryUsed) {
+    // Sidearm melee ammo check on natural 1
+    if (
+      !isDisarmed &&
+      sw.traits.includes('Sidearm') &&
+      hRoll === 1 &&
+      !sw.traits.includes('Plentiful') &&
+      !sidearmJammedIds.includes(sw.id)
+    ) {
+      if (d6() < sw.ammo) {
+        sidearmJammedIds.push(sw.id);
+      }
+    }
+    if (swIsEntangle && hRoll === 1) {
+      entangleSelfHits++;
+      continue;
+    }
+    if (hRoll >= neededWs && swDefenderCanParry && !parryUsed) {
       parryUsed = true;
       const reroll = d6();
       if (reroll < neededWs) {
@@ -6049,17 +7981,17 @@ function resolveMeleeExchange(
       if (target.armorId === 'ablative_overlay' && !target.ablativeUsed) {
         ablativeUsedNow = true;
       }
-      if (isDisarmTrait && (hRoll === 6 || (hasSkill(attacker, 'disarm') && hRoll >= 5))) {
+      if (swIsDisarm && (hRoll === 6 || (hasSkill(attacker, 'disarm') && hRoll >= 5))) {
         disarmedTarget = true;
       }
-      const autoWound = isShock && hRoll === 6;
+      const autoWound = swIsShock && hRoll === 6;
       if (autoWound) shockAuto = true;
       const wRoll = autoWound ? 6 : d6();
-      if (autoWound || wRoll >= woundNeed) {
+      if (autoWound || wRoll >= swWoundNeed) {
         let svNeed = Math.max(
           2,
           target.stats.sv -
-            weaponAp -
+            swAp -
             targetSlagSaveBonus -
             bladeBreakerSaveBonus -
             frontalShieldBonus -
@@ -6083,10 +8015,14 @@ function resolveMeleeExchange(
               continue;
             }
           }
-          let hitDmg = perHitDamage;
-          if (isRending && wRoll === 6) {
+          let hitDmg = swDmg;
+          if (swIsRending && wRoll === 6) {
             hitDmg += 1;
             rendingTriggered = true;
+          }
+          if (swIsPower && !autoWound && wRoll === 6) {
+            hitDmg += 1;
+            powerCritTriggered = true;
           }
           unsaved += hitDmg;
         } else {
@@ -6103,13 +8039,30 @@ function resolveMeleeExchange(
   let targetFleshWounds = target.fleshWounds + radPhageBonusFw;
   let targetCond = target.condition;
   let targetKilled = false;
+  let meleeWebbed = false;
+  let meleePulverised = false;
+  const isMeleeWeb = !isDisarmed && meleeWeapon.traits.includes('Web');
+  const isMeleePulverise = !isDisarmed && meleeWeapon.traits.includes('Pulverise');
+  const isMeleeSeismic = !isDisarmed && meleeWeapon.traits.includes('Seismic');
+
+  if (isMeleeWeb && hits > 0 && !targetKilled) {
+    if (d6() >= woundNeed) {
+      meleeWebbed = true;
+      targetCond = target.webbed || target.condition === 'seriously_injured' ? 'out_of_action' : 'pinned';
+      if (targetCond === 'out_of_action') {
+        targetKilled = true;
+        targetWounds = 0;
+      }
+    }
+  }
+
   if (target.stats.t - targetFleshWounds <= 0) {
     targetWounds = 0;
     targetCond = 'out_of_action';
     targetKilled = true;
   }
 
-  if (unsaved > 0 && targetWounds === 0) {
+  if (unsaved > 0 && targetWounds === 0 && !meleeWebbed) {
     if (hasWargear(target, 'bio_booster') && !target.bioBoosterUsed) {
       bioBoosterUsedNow = true;
       targetWounds = 1;
@@ -6134,6 +8087,9 @@ function resolveMeleeExchange(
         targetKilled = true;
       } else if (inj >= 2) {
         targetCond = 'seriously_injured';
+      } else if (isMeleePulverise && d6() >= 4) {
+        targetCond = 'seriously_injured';
+        meleePulverised = true;
       } else {
         targetFleshWounds += 1;
         if (target.stats.t - targetFleshWounds <= 0) {
@@ -6154,6 +8110,30 @@ function resolveMeleeExchange(
   let counterDamage = 0;
   let counterSaved = 0;
   let counterKilled = false;
+
+  if (entangleSelfHits > 0 && attackerCond === 'standing') {
+    const effAtkT = Math.max(1, attacker.stats.t - attacker.fleshWounds);
+    const selfStr = Math.max(attacker.stats.s, meleeWeapon.strength);
+    let selfWoundCount = 0;
+    for (let es = 0; es < entangleSelfHits; es++) {
+      if (attackerCond !== 'standing') break;
+      if (d6() >= woundTargetRoll(selfStr, effAtkT)) {
+        const atkSv = Math.max(2, attacker.stats.sv - meleeWeapon.ap);
+        if (atkSv > 6 || d6() < atkSv) {
+          attackerWounds = Math.max(0, attackerWounds - 1);
+          selfWoundCount += 1;
+          counterDamage += 1;
+          if (attackerWounds === 0) {
+            attackerCond = d6() >= 5 ? 'out_of_action' : 'seriously_injured';
+          }
+        }
+      }
+    }
+    counterNote +=
+      selfWoundCount > 0
+        ? ` Entangle tangled ${attacker.name} (-${selfWoundCount}W self-hit)!`
+        : ` Entangle tangled ${attacker.name} (saved)!`;
+  }
 
   if (!isVersatileReach && target.fireShieldActive && d6() >= 4) {
     attackerIgnited = true;
@@ -6271,11 +8251,13 @@ function resolveMeleeExchange(
     });
   }
 
-  // Knockback in melee: Beastman Horns, Exo-Driller, Bull Charge, Hurl, Hammerhand, Chaos Spawn!
+  // Knockback in melee: Knockback weapons, Beastman Horns, Exo-Driller, Bull Charge, Hurl, Hammerhand, Chaos Spawn!
   let targetKnockX = target.x;
   let targetKnockZ = target.z;
   let targetKnockElev = target.elevation;
   let beastmanKnockback = false;
+  let meleeWallSlam = false;
+  let meleeWallSlamSaved = false;
   const meleeTargetKbImmune =
     target.houseId === 'squats' ||
     target.venatorLegacy === 'squats' ||
@@ -6288,6 +8270,8 @@ function resolveMeleeExchange(
     target.bruteVariantId === 'orlock_lugger' ||
     target.bruteVariantId === 'outcast_mutated_ogryn';
   const triggersMeleeKb =
+    (!isDisarmed && meleeWeapon.traits.includes('Knockback')) ||
+    (isSplitMelee && secondaryMeleeWeapon.traits.includes('Knockback')) ||
     (isCharge && (attacker.abhumanLineage === 'beastman' || hasSkill(attacker, 'bull_charge'))) ||
     attacker.bruteVariantId === 'exo_driller' ||
     attacker.bruteVariantId === 'chaos_spawn_brute' ||
@@ -6311,6 +8295,30 @@ function resolveMeleeExchange(
       targetKnockZ = kz;
       targetKnockElev = getEffectiveTileElevation(state, kTile);
       beastmanKnockback = true;
+    } else if (
+      !kTile ||
+      kTile.type === 'blocked' ||
+      (kTile.propType === 'doorway' && isDoorClosed(state, kx, kz)) ||
+      !isSubPointClearOfWalls(state, kx, kz, kTile, getEffectiveTileElevation(state, kTile))
+    ) {
+      meleeWallSlam = true;
+      beastmanKnockback = true;
+      if (targetCond === 'standing') targetCond = 'pinned';
+      if (target.stats.sv <= 6 && d6() >= target.stats.sv) {
+        meleeWallSlamSaved = true;
+        targetSavesMade++;
+      } else {
+        unsaved += 1;
+        targetWounds = Math.max(0, targetWounds - 1);
+        if (targetWounds === 0) {
+          if (d6() >= 4 || targetCond === 'seriously_injured') {
+            targetCond = 'out_of_action';
+            targetKilled = true;
+          } else {
+            targetCond = 'seriously_injured';
+          }
+        }
+      }
     }
   }
 
@@ -6358,6 +8366,10 @@ function resolveMeleeExchange(
         condition: attackerCond,
         actionsRemaining: attackerCond === 'standing' ? remaining : 0,
         activated: attackerCond !== 'standing' || remaining <= 0,
+        outOfAmmoIds:
+          sidearmJammedIds.length > 0
+            ? Array.from(new Set([...f.outOfAmmoIds, ...sidearmJammedIds]))
+            : f.outOfAmmoIds,
         aimed: false,
         killsThisBattle: f.killsThisBattle + (targetKilled ? 1 : 0),
         xpEarnedThisBattle: f.xpEarnedThisBattle + baseXp + (baseXp > 0 && mentorAura ? 1 : 0),
@@ -6382,7 +8394,8 @@ function resolveMeleeExchange(
         currentWounds: targetWounds,
         fleshWounds: targetFleshWounds,
         condition: targetCond,
-        concussed: f.concussed || headbuttConcuss,
+        concussed: f.concussed || headbuttConcuss || (isMeleeSeismic && hits > 0),
+        webbed: targetKilled ? false : f.webbed || meleeWebbed,
         disarmed: f.disarmed || disarmedTarget,
         unbreakableMirrorActive: mirrorConsumedNow ? false : f.unbreakableMirrorActive,
         ablativeUsed: f.ablativeUsed || ablativeUsedNow,
@@ -6406,12 +8419,28 @@ function resolveMeleeExchange(
   });
 
   const meleeMods: string[] = [];
+  if (isSplitMelee) {
+    meleeMods.push(`Split: ${primaryAttackCount}x ${meleeWeapon.name} + ${secondaryAttackCount}x ${secondaryMeleeWeapon.name}`);
+  }
   if (dualWieldBonus > 0) meleeMods.push('Dual-Wield +1A');
+  if (sidearmJammedIds.length > 0) meleeMods.push('Sidearm Jammed!');
+  if (pairedChargeBonus > 0) meleeMods.push(`Paired Charge (+${pairedChargeBonus}A)`);
+  if (powerCritTriggered) meleeMods.push('Power Field Crit (+1D)');
+  if (parryBlockedByTrait && defenderHadParryGear) {
+    meleeMods.push(isEntangle ? 'Entangle (Bypassed Parry)' : 'Power (Bypassed Parry)');
+  }
+  if (entangleSelfHits > 0) meleeMods.push(`Entangle Self-Hit x${entangleSelfHits}`);
   if (beastmanChargeBonus > 0) meleeMods.push('Beastman Horns +1A');
   if (ogrynChargeDmg > 0) meleeMods.push('Ogryn Giant +1D');
   if (crushingDmgBonus > 0) meleeMods.push('Crushing Blow +1S/+1D');
-  if (beastmanKnockback) meleeMods.push('Knockback');
-  if (headbuttConcuss) meleeMods.push('Headbutt Concuss');
+  if (meleeWallSlam) {
+    meleeMods.push(meleeWallSlamSaved ? 'Wall-Slam (Saved)' : 'Wall-Slam (+1D)');
+  } else if (beastmanKnockback) {
+    meleeMods.push('Knockback');
+  }
+  if (headbuttConcuss || (isMeleeSeismic && hits > 0)) meleeMods.push(isMeleeSeismic ? 'Seismic Concuss' : 'Headbutt Concuss');
+  if (meleeWebbed) meleeMods.push('WEBBED!');
+  if (meleePulverised) meleeMods.push('Pulverise -> Serious Injury!');
   if (fearsomePenalty < 0) meleeMods.push('Fearsome (-1)');
   if (assistAllies > 0) meleeMods.push(`Assist +${assistAllies}`);
   if (interferenceEnemies > 0) meleeMods.push(`Interference -${interferenceEnemies}`);
@@ -6425,11 +8454,39 @@ function resolveMeleeExchange(
   if (consolidated) meleeMods.push('Consolidated');
 
   const verb = isCharge ? 'Charged' : isVersatileReach ? 'Versatile Strike' : 'Fought';
-  const weaponLabel = isDisarmed ? 'Unarmed (Disarmed)' : meleeWeapon.name;
+  const weaponLabel = isDisarmed
+    ? 'Unarmed (Disarmed)'
+    : isSplitMelee
+    ? `${meleeWeapon.name} + ${secondaryMeleeWeapon.name}`
+    : meleeWeapon.name;
   const modsTxt = meleeMods.length > 0 ? ` [${meleeMods.join(' · ')}]` : '';
   const detail = targetKilled
     ? `${verb} with ${weaponLabel}: ${hits}/${attacks} hits — ${target.name} OUT OF ACTION!${modsTxt}${spyrerHeal ? ' Regenerated +1W!' : ''}`
     : `${verb} with ${weaponLabel}: ${hits}/${attacks} hits, ${unsaved} damage.${modsTxt}${isVersatileReach ? ' (No reaction — Versatile)' : hasSkill(attacker, 'combat_master') ? ' (Combat Master — no counter)' : ''}${counterNote}`;
+
+  const meleeFallen: SkirmishFighter[] = [];
+  if (
+    (targetCond === 'seriously_injured' || targetCond === 'out_of_action') &&
+    target.condition !== 'seriously_injured' &&
+    target.condition !== 'out_of_action'
+  ) {
+    meleeFallen.push(target);
+  }
+  if (
+    (attackerCond === 'seriously_injured' || attackerCond === 'out_of_action') &&
+    attacker.condition !== 'seriously_injured' &&
+    attacker.condition !== 'out_of_action'
+  ) {
+    meleeFallen.push(attacker);
+  }
+  const baseMeleeLogs = appendLog(state, {
+    round: state.round,
+    team: attacker.team,
+    headline: `${attacker.name} ${isCharge ? 'charged' : 'fought'} ${target.name}!`,
+    detail,
+    rolls: `${attacks} Atk · WS ${neededWs}+ · S${atkStrength} vs T${effectiveT}`,
+  });
+  const meleeNerve = applyNerveTests(state, fighters, meleeFallen, baseMeleeLogs);
 
   const vfx: SkirmishVfxEvent = {
     id: `vfx_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -6439,13 +8496,17 @@ function resolveMeleeExchange(
     targetId: target.id,
     from: { x: landingX, y: landTile.elevation, z: landingZ },
     to: { x: target.x, y: target.elevation, z: target.z },
-    color: meleeWeapon.traits.includes('Toxin')
+    color: meleeWebbed
+      ? 0x67e8f9
+      : meleeWeapon.traits.includes('Toxin')
       ? 0x4ade80
       : meleeWeapon.traits.includes('Shock')
       ? 0x38bdf8
       : 0xe89b2d,
     label: targetKilled
       ? 'OUT OF ACTION!'
+      : meleeWebbed
+      ? 'WEBBED!'
       : unsaved > 0
       ? `-${unsaved}W`
       : hits > 0
@@ -6456,9 +8517,13 @@ function resolveMeleeExchange(
         isCharge ? `CHARGE +${chargeBonus} ATK` : isVersatileReach ? 'VERSATILE REACH' : null,
         isBackstab ? 'BACKSTAB!' : null,
         rendingTriggered ? 'RENDING!' : null,
+        meleePulverised ? 'PULVERISE!' : null,
         disarmedTarget ? 'DISARMED!' : null,
         shockAuto ? 'SHOCK!' : null,
+        meleeWallSlam ? 'WALL SLAM! +1D' : null,
+        isSplitMelee ? 'SPLIT ATTACKS' : null,
         counterNote ? 'COUNTER HIT!' : null,
+        meleeNerve.anyFailed ? 'NERVE FAILED!' : null,
         consolidated ? 'CONSOLIDATE' : null,
         spyrerHeal ? 'RIG REGEN +1W' : null,
       ]
@@ -6470,6 +8535,10 @@ function resolveMeleeExchange(
     isMiss: hits === 0,
     isSaved: hits > 0 && unsaved === 0 && targetSavesMade > 0,
     isBlaze: meleeBlazeIgnite,
+    isKnockback: beastmanKnockback || undefined,
+    isWallSlam: meleeWallSlam || undefined,
+    isWeb: meleeWebbed || undefined,
+    isNerveFail: meleeNerve.anyFailed || undefined,
     isFleshWound: !targetKilled && targetFleshWounds > target.fleshWounds,
     isSeriouslyInjured:
       !targetKilled && targetCond === 'seriously_injured' && target.condition !== 'seriously_injured',
@@ -6479,20 +8548,25 @@ function resolveMeleeExchange(
     victimName: target.name,
   };
 
-  return advanceTurnIfNeeded({
+  let nextMeleeState: SkirmishState = {
     ...state,
-    fighters,
+    fighters: meleeNerve.fighters,
     actionMode: 'select',
     lastVfx: vfx,
     killFeed: appendKillEvents(state, meleeKillEvents),
-    logs: appendLog(state, {
-      round: state.round,
-      team: attacker.team,
-      headline: `${attacker.name} ${isCharge ? 'charged' : 'fought'} ${target.name}!`,
-      detail,
-      rolls: `${attacks} Atk · WS ${neededWs}+ · S${atkStrength} vs T${effectiveT}`,
-    }),
-  });
+    logs: meleeNerve.logs,
+  };
+
+  // Stealth Takedown check: silent melee kills or Webs keep Stealth intact; if Sentry survives, Alarm sounds!
+  if (nextMeleeState.stealthMode && !nextMeleeState.alarmRaised && target.isSentry && !targetKilled && !meleeWebbed) {
+    nextMeleeState = raiseStealthAlarm(nextMeleeState, `${target.name} shouted during melee!`, {
+      x: target.x,
+      y: target.elevation,
+      z: target.z,
+    });
+  }
+
+  return advanceTurnIfNeeded(nextMeleeState);
 }
 
 export function executeCharge(
@@ -6776,8 +8850,79 @@ export function executeWyrdPower(
         )
       : 0;
   const remaining = caster.actionsRemaining - 1;
-  const wpRoll = twoD6() + choirCount + wyrdMasterBonus;
-  if (wpRoll < caster.stats.ld) {
+  const d1 = d6();
+  const d2 = d6();
+  const isPerilsDouble1 = d1 === 1 && d2 === 1;
+  const isPerilsDouble6 = d1 === 6 && d2 === 6;
+  const wpRoll = d1 + d2 + choirCount + wyrdMasterBonus;
+
+  // Perils of the Warp on Double 1s: Power fails + S4 AP-1 Warp Backlash + Insanity check!
+  if (isPerilsDouble1) {
+    let casterW = caster.currentWounds;
+    let casterCond: SkirmishFighter['condition'] = caster.condition;
+    let casterInsane = Boolean(caster.insane);
+    const effCasterT = Math.max(1, caster.stats.t - caster.fleshWounds);
+    let tookBacklash = false;
+    if (d6() >= woundTargetRoll(4, effCasterT)) {
+      const svNeed = Math.max(2, caster.stats.sv + 1);
+      if (svNeed > 6 || d6() < svNeed) {
+        tookBacklash = true;
+        casterW = Math.max(0, casterW - 1);
+        if (casterW === 0) {
+          casterCond = d6() >= 5 ? 'out_of_action' : 'seriously_injured';
+        }
+      }
+    }
+    if (casterCond !== 'out_of_action' && twoD6() < caster.stats.ld) {
+      casterInsane = true;
+    }
+    const fighters = state.fighters.map((f) =>
+      f.id === casterId
+        ? {
+            ...f,
+            currentWounds: casterW,
+            condition: casterCond,
+            insane: casterInsane,
+            actionsRemaining: casterCond === 'standing' ? remaining : 0,
+            activated: casterCond !== 'standing' || remaining <= 0,
+          }
+        : f
+    );
+    return advanceTurnIfNeeded({
+      ...state,
+      fighters,
+      pendingWyrdPower: null,
+      actionMode: 'select',
+      lastVfx: {
+        id: `vfx_perils_${Date.now()}`,
+        type: 'explosion',
+        from: { x: caster.x, y: caster.elevation, z: caster.z },
+        to: { x: caster.x, y: caster.elevation, z: caster.z },
+        color: 0xe11d48,
+        label: 'PERILS OF THE WARP!',
+        subLabel: [
+          'DOUBLE 1s',
+          tookBacklash ? '-1W BACKLASH' : 'BACKLASH SAVED',
+          casterInsane ? 'INSANE!' : null,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        isWyrd: true,
+        isPerils: true,
+        isInsane: casterInsane || undefined,
+      },
+      logs: appendLog(state, {
+        round: state.round,
+        team: caster.team,
+        headline: `PERILS OF THE WARP! ${caster.name} miscast ${power.name} (1+1)`,
+        detail: `Warp Backlash ${tookBacklash ? 'inflicted -1 Wound' : 'was resisted'}${
+          casterInsane ? ' and drove the psyker INSANE' : ''
+        }${casterCond === 'out_of_action' ? ' — OUT OF ACTION!' : '.'}`,
+      }),
+    });
+  }
+
+  if (wpRoll < caster.stats.ld && !isPerilsDouble6) {
     const fighters = state.fighters.map((f) =>
       f.id === casterId ? { ...f, actionsRemaining: remaining, activated: remaining <= 0 } : f
     );
@@ -6790,10 +8935,111 @@ export function executeWyrdPower(
         round: state.round,
         team: caster.team,
         headline: `${caster.name}'s ${power.name} fizzled`,
-        detail: `Willpower test failed (${wpRoll}${choirCount > 0 ? ` incl. +${choirCount} Choir` : ''} vs Ld ${caster.stats.ld}+).`,
+        detail: `Willpower test failed (${d1}+${d2}=${wpRoll}${choirCount > 0 ? ` incl. +${choirCount} Choir` : ''} vs Ld ${caster.stats.ld}+).`,
       }),
     });
   }
+
+  // Psychic Deny: nearest standing rival Psyker within 18" (9 tiles) contests with a 2D6 Willpower roll-off!
+  const rivalPsyker = state.fighters
+    .filter(
+      (e) =>
+        e.team !== caster.team &&
+        e.condition === 'standing' &&
+        !e.blind &&
+        !e.webbed &&
+        getWyrdPowersForFighter(e.houseId, e.role, {
+          outcastArchetype: e.outcastArchetype,
+          guildAlliance: e.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance,
+          fighterVariantId: e.fighterVariantId,
+          dramatisId: e.dramatisId,
+          customPowers: e.wyrdPowers,
+        }).length > 0 &&
+        tileDistance(e.x, e.z, caster.x, caster.z) <= 9.25
+    )
+    .sort((a, b) => tileDistance(a.x, a.z, caster.x, caster.z) - tileDistance(b.x, b.z, caster.x, caster.z))[0];
+  if (rivalPsyker && !isPerilsDouble6) {
+    const denyRoll = twoD6();
+    if (denyRoll > wpRoll) {
+      const fighters = state.fighters.map((f) =>
+        f.id === casterId ? { ...f, actionsRemaining: remaining, activated: remaining <= 0 } : f
+      );
+      return advanceTurnIfNeeded({
+        ...state,
+        fighters,
+        pendingWyrdPower: null,
+        actionMode: 'select',
+        lastVfx: {
+          id: `vfx_deny_${Date.now()}`,
+          type: 'shot',
+          from: { x: rivalPsyker.x, y: rivalPsyker.elevation, z: rivalPsyker.z },
+          to: { x: caster.x, y: caster.elevation, z: caster.z },
+          denyFrom: { x: rivalPsyker.x, y: rivalPsyker.elevation, z: rivalPsyker.z },
+          color: 0x22d3ee,
+          label: 'PSYCHIC DENY!',
+          subLabel: `${rivalPsyker.name.toUpperCase()} (${denyRoll} vs ${wpRoll})`,
+          isWyrd: true,
+          isPsychicDeny: true,
+        },
+        logs: appendLog(state, {
+          round: state.round,
+          team: rivalPsyker.team,
+          headline: `${rivalPsyker.name} DENIED ${caster.name}'s ${power.name}!`,
+          detail: `Psychic Deny roll-off succeeded (${denyRoll} vs ${wpRoll}) within 18" — warp power cancelled!`,
+        }),
+      });
+    }
+  }
+
+  // Double 6s Supercharge + Warp Backlash helper (applied if Double 6s was rolled)
+  const applyDouble6Perils = (resState: SkirmishState): SkirmishState => {
+    if (!isPerilsDouble6) return resState;
+    const backlashHit = d6() <= 3;
+    const updatedFighters = resState.fighters.map((f) => {
+      if (f.id !== casterId) return f;
+      let nextW = f.currentWounds;
+      let nextCond = f.condition;
+      if (backlashHit) {
+        nextW = Math.max(0, nextW - 1);
+        if (nextW === 0) {
+          nextCond = d6() >= 5 ? 'out_of_action' : 'seriously_injured';
+        }
+      }
+      return {
+        ...f,
+        currentWounds: nextW,
+        condition: nextCond,
+        actionsRemaining: nextCond === 'standing' ? Math.min(2, f.actionsRemaining + 1) : 0,
+        activated: nextCond !== 'standing',
+      };
+    });
+    const lastVfx = resState.lastVfx
+      ? {
+          ...resState.lastVfx,
+          isPerils: true,
+          subLabel: [
+            'DOUBLE 6s SUPERCHARGE!',
+            backlashHit ? 'CASTER -1W BACKLASH' : 'BACKLASH RESISTED',
+            resState.lastVfx.subLabel || null,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : resState.lastVfx;
+    return {
+      ...resState,
+      fighters: updatedFighters,
+      lastVfx,
+      logs: appendLog(resState, {
+        round: resState.round,
+        team: caster.team,
+        headline: `SUPERCHARGED PERILS (6+6)! ${caster.name} overchanneled ${power.name}`,
+        detail: `Power surged (+1 bonus AP/Dmg)${
+          backlashHit ? ', but Warp Backlash inflicted -1W on the caster!' : ' and caster resisted Warp Backlash!'
+        }`,
+      }),
+    };
+  };
 
   // --- SELF POWERS (Buffs, Heals, Teleports, Self-Centered AoEs) ---
   if (power.targetMode === 'self') {
@@ -6879,28 +9125,30 @@ export function executeWyrdPower(
         return f;
       });
 
-      return advanceTurnIfNeeded({
-        ...state,
-        fighters,
-        pendingWyrdPower: null,
-        actionMode: 'select',
-        lastVfx: {
-          id: `vfx_wyrd_${Date.now()}`,
-          type: 'smoke',
-          from: { x: caster.x, y: caster.elevation, z: caster.z },
-          to: { x: caster.x, y: caster.elevation, z: caster.z },
-          color: vfxColor,
-          label: vfxLabel,
-          subLabel: vfxSub,
-          isWyrd: true,
-        },
-        logs: appendLog(state, {
-          round: state.round,
-          team: caster.team,
-          headline: `${caster.name} manifested ${power.name}`,
-          detail,
-        }),
-      });
+      return advanceTurnIfNeeded(
+        applyDouble6Perils({
+          ...state,
+          fighters,
+          pendingWyrdPower: null,
+          actionMode: 'select',
+          lastVfx: {
+            id: `vfx_wyrd_${Date.now()}`,
+            type: 'smoke',
+            from: { x: caster.x, y: caster.elevation, z: caster.z },
+            to: { x: caster.x, y: caster.elevation, z: caster.z },
+            color: vfxColor,
+            label: vfxLabel,
+            subLabel: vfxSub,
+            isWyrd: true,
+          },
+          logs: appendLog(state, {
+            round: state.round,
+            team: caster.team,
+            headline: `${caster.name} manifested ${power.name}`,
+            detail,
+          }),
+        })
+      );
     }
 
     // 2) Self-Centered AoE / Disruption Powers (shockwave, terrifying_scream, spatial_psychosis, shadow_step, penumbral_mirror)
@@ -6978,29 +9226,31 @@ export function executeWyrdPower(
           ? 'SHADOW VEIL + SMOKE CLOUD'
           : `${nearbyEnemies.length} FOE${nearbyEnemies.length === 1 ? '' : 'S'} DISRUPTED`;
 
-      return advanceTurnIfNeeded({
-        ...state,
-        fighters,
-        smokeClouds: extraSmoke,
-        pendingWyrdPower: null,
-        actionMode: 'select',
-        lastVfx: {
-          id: `vfx_wyrd_${Date.now()}`,
-          type: powerId === 'shockwave' ? 'explosion' : 'smoke',
-          from: { x: caster.x, y: caster.elevation, z: caster.z },
-          to: { x: caster.x, y: caster.elevation, z: caster.z },
-          color: vfxColor,
-          label: power.name.toUpperCase(),
-          subLabel: vfxSub,
-          isWyrd: true,
-        },
-        logs: appendLog(state, {
-          round: state.round,
-          team: caster.team,
-          headline: `${caster.name} unleashed ${power.name}`,
-          detail: `Willpower ${wpRoll}/${caster.stats.ld}+ — ${vfxSub}.`,
-        }),
-      });
+      return advanceTurnIfNeeded(
+        applyDouble6Perils({
+          ...state,
+          fighters,
+          smokeClouds: extraSmoke,
+          pendingWyrdPower: null,
+          actionMode: 'select',
+          lastVfx: {
+            id: `vfx_wyrd_${Date.now()}`,
+            type: powerId === 'shockwave' ? 'explosion' : 'smoke',
+            from: { x: caster.x, y: caster.elevation, z: caster.z },
+            to: { x: caster.x, y: caster.elevation, z: caster.z },
+            color: vfxColor,
+            label: power.name.toUpperCase(),
+            subLabel: vfxSub,
+            isWyrd: true,
+          },
+          logs: appendLog(state, {
+            round: state.round,
+            team: caster.team,
+            headline: `${caster.name} unleashed ${power.name}`,
+            detail: `Willpower ${wpRoll}/${caster.stats.ld}+ — ${vfxSub}.`,
+          }),
+        })
+      );
     }
 
     // 3) Self Buffs (psychic_shroud, dark_shield, iron_arm, quickening, arachnosis, hammerhand, fire_shield, levitation, overcharge_weapon, scrambler_field, telemetry_link, unbreakable_mirror, warp_strength, precognition, psychic_assault_aura)
@@ -7045,28 +9295,30 @@ export function executeWyrdPower(
     };
     const meta = buffMeta[powerId] || { color: 0x818cf8, sub: 'WYRD BUFF ACTIVE' };
 
-    return advanceTurnIfNeeded({
-      ...state,
-      fighters,
-      pendingWyrdPower: null,
-      actionMode: 'select',
-      lastVfx: {
-        id: `vfx_wyrd_${Date.now()}`,
-        type: 'smoke',
-        from: { x: caster.x, y: caster.elevation, z: caster.z },
-        to: { x: caster.x, y: caster.elevation, z: caster.z },
-        color: meta.color,
-        label: power.name.toUpperCase(),
-        subLabel: meta.sub,
-        isWyrd: true,
-      },
-      logs: appendLog(state, {
-        round: state.round,
-        team: caster.team,
-        headline: `${caster.name} manifested ${power.name}`,
-        detail: `Willpower ${wpRoll}/${caster.stats.ld}+ passed — ${meta.sub} active until next round.`,
-      }),
-    });
+    return advanceTurnIfNeeded(
+      applyDouble6Perils({
+        ...state,
+        fighters,
+        pendingWyrdPower: null,
+        actionMode: 'select',
+        lastVfx: {
+          id: `vfx_wyrd_${Date.now()}`,
+          type: 'smoke',
+          from: { x: caster.x, y: caster.elevation, z: caster.z },
+          to: { x: caster.x, y: caster.elevation, z: caster.z },
+          color: meta.color,
+          label: power.name.toUpperCase(),
+          subLabel: meta.sub,
+          isWyrd: true,
+        },
+        logs: appendLog(state, {
+          round: state.round,
+          team: caster.team,
+          headline: `${caster.name} manifested ${power.name}`,
+          detail: `Willpower ${wpRoll}/${caster.stats.ld}+ passed — ${meta.sub} active until next round.`,
+        }),
+      })
+    );
   }
 
   // --- TARGETED ENEMY WYRD POWERS ---
@@ -7139,31 +9391,33 @@ export function executeWyrdPower(
       ? 'BROKEN · PINNED · -1 AP'
       : 'PINNED · CONCUSSED';
 
-    return advanceTurnIfNeeded({
-      ...state,
-      fighters,
-      pendingWyrdPower: null,
-      actionMode: 'select',
-      lastVfx: {
-        id: `vfx_wyrd_${Date.now()}`,
-        type: 'shot',
-        weaponVisual: 'web',
-        attackerId: caster.id,
-        targetId: target.id,
-        from: { x: caster.x, y: caster.elevation, z: caster.z },
-        to: { x: target.x, y: target.elevation, z: target.z },
-        color: vfxColor,
-        label: `${power.name.toUpperCase()}!`,
-        subLabel: subTxt,
-        isWyrd: true,
-      },
-      logs: appendLog(state, {
-        round: state.round,
-        team: caster.team,
-        headline: `${caster.name} cast ${power.name} on ${target.name}`,
-        detail: `Willpower ${wpRoll}/${caster.stats.ld}+ — ${subTxt}.`,
-      }),
-    });
+    return advanceTurnIfNeeded(
+      applyDouble6Perils({
+        ...state,
+        fighters,
+        pendingWyrdPower: null,
+        actionMode: 'select',
+        lastVfx: {
+          id: `vfx_wyrd_${Date.now()}`,
+          type: 'shot',
+          weaponVisual: 'web',
+          attackerId: caster.id,
+          targetId: target.id,
+          from: { x: caster.x, y: caster.elevation, z: caster.z },
+          to: { x: target.x, y: target.elevation, z: target.z },
+          color: vfxColor,
+          label: `${power.name.toUpperCase()}!`,
+          subLabel: subTxt,
+          isWyrd: true,
+        },
+        logs: appendLog(state, {
+          round: state.round,
+          team: caster.team,
+          headline: `${caster.name} cast ${power.name} on ${target.name}`,
+          detail: `Willpower ${wpRoll}/${caster.stats.ld}+ — ${subTxt}.`,
+        }),
+      })
+    );
   }
 
   // 5) Jam / Technomancy Sabotage Powers (sabotage_weapon, machine_curse)
@@ -7203,32 +9457,34 @@ export function executeWyrdPower(
       }
       return f;
     });
-    return advanceTurnIfNeeded({
-      ...state,
-      fighters,
-      pendingWyrdPower: null,
-      actionMode: 'select',
-      lastVfx: {
-        id: `vfx_wyrd_${Date.now()}`,
-        type: 'shot',
-        weaponVisual: 'las',
-        attackerId: caster.id,
-        targetId: target.id,
-        from: { x: caster.x, y: caster.elevation, z: caster.z },
-        to: { x: target.x, y: target.elevation, z: target.z },
-        color: 0xeab308,
-        label: power.name.toUpperCase(),
-        subLabel: jamWeps.length > 0 ? `${jamWeps.map((w) => w.name).join(', ').toUpperCase()} JAMMED` : 'SYSTEM SHORTED',
-        isJammed: jamWeps.length > 0,
-        isWyrd: true,
-      },
-      logs: appendLog(state, {
-        round: state.round,
-        team: caster.team,
-        headline: `${caster.name} cast ${power.name} on ${target.name}`,
-        detail: `Willpower ${wpRoll}/${caster.stats.ld}+ — ${jamWeps.length > 0 ? `jammed ${jamWeps.map((w) => w.name).join(', ')}` : 'shorted gear'}${newWounds < target.currentWounds ? ` & dealt 1W` : ''}${killed ? ' (OOA!)' : ''}!`,
-      }),
-    });
+    return advanceTurnIfNeeded(
+      applyDouble6Perils({
+        ...state,
+        fighters,
+        pendingWyrdPower: null,
+        actionMode: 'select',
+        lastVfx: {
+          id: `vfx_wyrd_${Date.now()}`,
+          type: 'shot',
+          weaponVisual: 'las',
+          attackerId: caster.id,
+          targetId: target.id,
+          from: { x: caster.x, y: caster.elevation, z: caster.z },
+          to: { x: target.x, y: target.elevation, z: target.z },
+          color: 0xeab308,
+          label: power.name.toUpperCase(),
+          subLabel: jamWeps.length > 0 ? `${jamWeps.map((w) => w.name).join(', ').toUpperCase()} JAMMED` : 'SYSTEM SHORTED',
+          isJammed: jamWeps.length > 0,
+          isWyrd: true,
+        },
+        logs: appendLog(state, {
+          round: state.round,
+          team: caster.team,
+          headline: `${caster.name} cast ${power.name} on ${target.name}`,
+          detail: `Willpower ${wpRoll}/${caster.stats.ld}+ — ${jamWeps.length > 0 ? `jammed ${jamWeps.map((w) => w.name).join(', ')}` : 'shorted gear'}${newWounds < target.currentWounds ? ` & dealt 1W` : ''}${killed ? ' (OOA!)' : ''}!`,
+        }),
+      })
+    );
   }
 
   // 6) Offensive / Damage / Blast / Drain Powers
@@ -7258,14 +9514,14 @@ export function executeWyrdPower(
       ? 5
       : 4;
   const powerApPen =
-    ignoresArmor
+    (ignoresArmor
       ? 6
       : powerId === 'molten_beam'
       ? 3
       : powerId === 'mind_control' || powerId === 'spontaneous_combustion' || powerId === 'warp_flame_storm'
       ? 2
-      : 1;
-  const powerDmg = powerId === 'molten_beam' || powerId === 'crush' ? 2 : 1;
+      : 1) + (isPerilsDouble6 ? 1 : 0);
+  const powerDmg = (powerId === 'molten_beam' || powerId === 'crush' ? 2 : 1) + (isPerilsDouble6 ? 1 : 0);
 
   const splashIds = isBlastPower
     ? state.fighters
@@ -7378,13 +9634,14 @@ export function executeWyrdPower(
     ? `${power.name.toUpperCase()} -${wyrdDmg}W`
     : `${power.name.toUpperCase()} PIN!`;
 
-  return advanceTurnIfNeeded({
-    ...state,
-    fighters,
-    pendingWyrdPower: null,
-    actionMode: 'select',
-    killFeed: killed
-      ? appendKillEvents(state, [
+  return advanceTurnIfNeeded(
+    applyDouble6Perils({
+      ...state,
+      fighters,
+      pendingWyrdPower: null,
+      actionMode: 'select',
+      killFeed: killed
+        ? appendKillEvents(state, [
           {
             round: state.round,
             killerId: caster.id,
@@ -7428,8 +9685,9 @@ export function executeWyrdPower(
       detail: killed
         ? `Willpower ${wpRoll}/${caster.stats.ld}+ — ${target.name} collapsed Out of Action!`
         : `Willpower ${wpRoll}/${caster.stats.ld}+ — ${power.name} struck ${target.name}${splashIds.length > 0 ? ` (+${splashIds.length} blast splash)` : ''}${drainHeal > 0 ? ' & drained +1W' : ''} (${newWounds}W left).`,
-    }),
-  });
+      }),
+    })
+  );
 }
 
 export function executeVoluntaryBottle(
@@ -8232,18 +10490,67 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
   const aiFighter = pickBestAiFighter(state, readyEnemies, playerTargetsInitial, difficulty);
   const doctrine = getHouseAiDoctrine(aiFighter);
 
-  // 0. If AI is Broken, flee toward home edge!
+  // 0. Stealth Sentry Patrol: Sentries walk short patrol steps & scan their 90° vision cones until Alarm is raised!
+  if (state.stealthMode && !state.alarmRaised && aiFighter.isSentry) {
+    if (aiFighter.webbed) {
+      return executeWebStruggle(state, aiFighter.id);
+    }
+    const patrolTiles = getReachableTiles(state, aiFighter).filter(
+      (t) => tileDistance(aiFighter.x, aiFighter.z, t.x, t.z) >= 1 && tileDistance(aiFighter.x, aiFighter.z, t.x, t.z) <= 2.3
+    );
+    const chosen = patrolTiles.length > 0 ? patrolTiles[Math.floor(Math.random() * patrolTiles.length)] : null;
+    const newFacing = chosen
+      ? Math.atan2(chosen.x - aiFighter.x, chosen.z - aiFighter.z)
+      : aiFighter.facing + (d6() >= 4 ? 0.85 : -0.85);
+    const chosenTile = chosen ? getTile(state.arena, chosen.x, chosen.z) : null;
+    const chosenElevation = chosenTile
+      ? getEffectiveTileElevation(state, chosenTile)
+      : aiFighter.elevation;
+    const patrolledFighters = state.fighters.map((f) =>
+      f.id === aiFighter.id
+        ? {
+            ...f,
+            x: chosen ? chosen.x : f.x,
+            z: chosen ? chosen.z : f.z,
+            elevation: chosenElevation,
+            facing: newFacing,
+            actionsRemaining: 0,
+            activated: true,
+          }
+        : f
+    );
+    let nextPatrol: SkirmishState = {
+      ...state,
+      fighters: patrolledFighters,
+      logs: appendLog(state, {
+        round: state.round,
+        team: 'enemy',
+        headline: `Sentry ${aiFighter.name} patrolled sector`,
+        detail: 'Sweeping firing lanes — alarm remains silent.',
+      }),
+    };
+    nextPatrol = checkSentrySpotting(nextPatrol);
+    return advanceTurnIfNeeded(nextPatrol);
+  }
+
+  // 0a. Webbed AI struggles free; Insane AI rolls D6 madness; Broken AI flees!
+  if (aiFighter.webbed) {
+    return executeWebStruggle(state, aiFighter.id);
+  }
+  if (aiFighter.insane) {
+    return executeInsanityCheck(state, aiFighter.id);
+  }
   if (aiFighter.broken) {
     return executeBrokenFlee(state, aiFighter.id);
   }
 
-  // 0a. Use Stimm-Slug Stash (0 AP) if equipped and healthy
+  // 0b. Use Stimm-Slug Stash (0 AP) if equipped and healthy
   let workState = state;
   if (canUseStimmSlug(aiFighter) && aiFighter.actionsRemaining === 2) {
     workState = executeUseStimmSlug(workState, aiFighter.id);
   }
 
-  // 0b. If AI is the Underdog and holds a Tactics Card, use it tactically!
+  // 0c. If AI is the Underdog and holds a Tactics Card, use it tactically!
   if (workState.underdogTeam === 'enemy' && workState.underdogCards.length > 0) {
     if (workState.underdogCards.includes('lucky_find') && aiFighter.outOfAmmoIds.length > 0) {
       workState = playUnderdogCard(workState, 'lucky_find');
@@ -8267,7 +10574,7 @@ export function runAiActivationStep(state: SkirmishState): SkirmishState {
     }
   }
 
-  // 0c. AI Cawdor uses Faith Dice & AI Nomad Officer summons Ash Storm!
+  // 0d. AI Cawdor uses Faith Dice & AI Nomad Officer summons Ash Storm!
   if (aiFighter.houseId === 'cawdor' && (workState.cawdorFaithDice?.enemy ?? 0) >= 2) {
     if (aiFighter.condition === 'pinned' || aiFighter.broken) {
       workState = executeCawdorFaithAct(workState, aiFighter.id, 'path_of_fanatic');

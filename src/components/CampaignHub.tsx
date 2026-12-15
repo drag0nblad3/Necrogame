@@ -107,6 +107,7 @@ import {
   getCampaignPlayers,
   getEffectiveItemCost,
   getJuveDiscount,
+  getPostBattleOfficerSlots,
   getRogueDocCost,
   getStarterWeaponForRole,
   getTradingPostDiscount,
@@ -117,6 +118,8 @@ import {
   hireHangerOnOrMerc,
   installBionicForFighter,
   isHotSeatCampaign,
+  letCriticalFighterSuccumb,
+  payMedicalEscortForFighter,
   payRansomForCapturedFighter,
   performDarkRitual,
   petitionHouseFavours,
@@ -125,6 +128,7 @@ import {
   redeemDataCrystals,
   renameFighter,
   rollRareTradeAction,
+  sellCaptiveToGuilders,
   sellWeaponFromStash,
   setActiveCampaignPlayer,
   setChaosPatron,
@@ -135,6 +139,7 @@ import {
   toggleGangAlignment,
   triggerCorpseGrinderFeast,
   unequipWeaponToStash,
+  workTurfPostBattleAction,
 } from '../game/campaignLogic';
 import {
   loadAiDifficultyPref,
@@ -252,10 +257,16 @@ export function CampaignHub({
   const [draftFighterName, setDraftFighterName] = useState('');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [selectedOfficerId, setSelectedOfficerId] = useState<string | null>(null);
 
   const hotSeat = isHotSeatCampaign(campaign);
   const players = useMemo(() => getCampaignPlayers(campaign), [campaign]);
   const activePlayer = useMemo(() => getActiveCampaignPlayer(campaign), [campaign]);
+  const officerSlots = useMemo(() => getPostBattleOfficerSlots(activePlayer), [activePlayer]);
+  const effectiveOfficerId =
+    selectedOfficerId && officerSlots.readyOfficers.some((f) => f.id === selectedOfficerId)
+      ? selectedOfficerId
+      : officerSlots.readyOfficers[0]?.id;
   const activePlayerIdx = campaign.activePlayerIndex ?? 0;
   const otherHumanPlayers = useMemo(
     () => players.filter((p) => p.id !== activePlayer.id),
@@ -311,6 +322,7 @@ export function CampaignHub({
     [campaign, activePlayer.id]
   );
   const capturedList = activePlayer.capturedFighters || [];
+  const enemyCaptives = activePlayer.enemyCaptives || [];
   const stashWeapons = activePlayer.stashWeapons || [];
   const rareTradeScore = activePlayer.rareTradeRoll ?? 9;
   const campHangersOn = activePlayer.hangersOn || [];
@@ -706,6 +718,121 @@ export function CampaignHub({
                 </div>
               </div>
             ))}
+          </section>
+        )}
+
+        {/* Enemy Captives Held in Detention (Sell to Guilders) */}
+        {enemyCaptives.length > 0 && (
+          <section className="px-3.5 py-2 rounded-xl bg-[#121e2b] border border-[#2563eb]/60 space-y-1.5">
+            {enemyCaptives.map((rec) => {
+              const saleValue = Math.max(25, Math.round(rec.fighter.cost * 0.5));
+              return (
+                <div
+                  key={rec.fighter.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2 text-[#bae6fd] min-w-0">
+                    <Lock className="w-4 h-4 text-[#38bdf8] shrink-0" />
+                    <span className="truncate">
+                      <span className="font-semibold text-white">{rec.fighter.name}</span> (
+                      {HOUSES[rec.capturedByHouseId]?.shortName || rec.capturedByHouseId}) held in Detention
+                    </span>
+                  </div>
+                  <button
+                    disabled={officerSlots.remaining === 0}
+                    onClick={() =>
+                      onUpdateCampaign(
+                        sellCaptiveToGuilders(campaign, rec.fighter.id, effectiveOfficerId)
+                      )
+                    }
+                    className="min-h-[34px] px-3 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-40 text-[#0e1114] text-[11px] font-bold whitespace-nowrap shrink-0"
+                  >
+                    {officerSlots.remaining === 0
+                      ? 'Needs Ready Officer'
+                      : `Sell to Guilders (+${saleValue} Cr)`}
+                  </button>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        {/* Strict Post-Battle Leader & Champion Action Slots */}
+        {officerSlots.officers.length > 0 && (
+          <section className="px-3.5 py-2.5 rounded-xl bg-[#131820] border border-[#252f3b] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-[#94a3b8]">
+                <span className="font-semibold text-white">Post-Battle Officer Actions</span>
+                <span className="mx-1.5 text-[#475569]">·</span>
+                <span className="font-mono-tabular text-[#e89b2d]">
+                  {officerSlots.remaining}/{officerSlots.totalEligible} Ready
+                </span>
+                <span className="hidden sm:inline text-[#64748b]">
+                  {' '}
+                  · 1 action per healthy Leader or Champion between battles
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  disabled={officerSlots.remaining === 0}
+                  onClick={() =>
+                    onUpdateCampaign(workTurfPostBattleAction(campaign, effectiveOfficerId))
+                  }
+                  className="min-h-[32px] px-2.5 rounded-lg bg-[#1c2530] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 border border-[#2a3440] text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
+                >
+                  Work Turf (+D6×10 Cr)
+                </button>
+                <button
+                  disabled={officerSlots.remaining === 0 || activePlayer.credits < 10}
+                  onClick={() =>
+                    onUpdateCampaign(rollRareTradeAction(campaign, effectiveOfficerId))
+                  }
+                  className="min-h-[32px] px-2.5 rounded-lg bg-[#1c2530] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 border border-[#2a3440] text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
+                >
+                  Seek Rare Trade (10 Cr)
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {officerSlots.officers.map((slot) => {
+                const isSelected = slot.status === 'ready' && slot.fighter.id === effectiveOfficerId;
+                return (
+                  <button
+                    key={slot.fighter.id}
+                    type="button"
+                    disabled={slot.status !== 'ready'}
+                    onClick={() => setSelectedOfficerId(slot.fighter.id)}
+                    className={`min-h-[28px] px-2.5 py-1 rounded-lg border text-[11px] text-left transition-colors ${
+                      isSelected
+                        ? 'bg-[#222c38] border-[#e89b2d] text-white'
+                        : slot.status === 'ready'
+                        ? 'bg-[#0e1114] border-[#2a3440] text-[#cbd5e1] hover:border-[#64748b]'
+                        : 'bg-[#0e1114]/60 border-[#1e2630] text-[#64748b] cursor-default'
+                    }`}
+                  >
+                    <span className="font-semibold text-white/90">{slot.fighter.name}</span>
+                    <span className="text-[#64748b] mx-1">·</span>
+                    <span className="text-[#94a3b8]">{slot.fighter.role}</span>
+                    <span className="text-[#64748b] mx-1">·</span>
+                    <span
+                      className={
+                        slot.status === 'ready'
+                          ? 'text-[#4ade80] font-semibold'
+                          : slot.status === 'used'
+                          ? 'text-[#e89b2d]'
+                          : 'text-[#f87171]'
+                      }
+                    >
+                      {slot.status === 'ready'
+                        ? 'Ready'
+                        : slot.status === 'used'
+                        ? slot.actionLabel
+                        : slot.unavailableReason}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </section>
         )}
 
@@ -2155,8 +2282,60 @@ export function CampaignHub({
                     </div>
                   )}
 
+                  {/* Critical Injury — Urgent Medical Escort (D66 64–65) */}
+                  {selectedFighter.criticalInjury && (
+                    <div className="p-3 rounded-xl bg-[#2a1216] border border-[#dc2626] space-y-2">
+                      <div className="text-xs">
+                        <span className="font-semibold text-[#fca5a5]">
+                          Critical Injury (D66 64–65):{' '}
+                        </span>
+                        <span className="text-[#fde68a]">
+                          Fighter cannot deploy and requires a Medical Escort to stabilize, or will succumb (weapons salvaged to Stash).
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() =>
+                            onUpdateCampaign(
+                              payMedicalEscortForFighter(
+                                campaign,
+                                selectedFighter.id,
+                                effectiveOfficerId
+                              )
+                            )
+                          }
+                          disabled={
+                            officerSlots.remaining === 0 ||
+                            activePlayer.credits <
+                              (rogueDocCost === 0 ? 0 : selectedFighter.criticalMedicalCost ?? 25)
+                          }
+                          className="min-h-[36px] px-3 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-40 text-[#0e1114] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <HeartPulse className="w-3.5 h-3.5" />
+                          <span>
+                            {officerSlots.remaining === 0
+                              ? 'Needs Ready Officer'
+                              : rogueDocCost === 0
+                              ? 'Free Clinic Stabilize'
+                              : `Medical Escort (${selectedFighter.criticalMedicalCost ?? 25} Cr)`}
+                          </span>
+                        </button>
+                        <button
+                          onClick={() =>
+                            onUpdateCampaign(
+                              letCriticalFighterSuccumb(campaign, selectedFighter.id)
+                            )
+                          }
+                          className="min-h-[36px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#7f1d1d] border border-[#5c2228] text-[#fca5a5] hover:text-white text-xs font-semibold whitespace-nowrap"
+                        >
+                          Let Succumb (Salvage Gear)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Recovery Rogue Doc Action (Dynamic Territory Boon Pricing) */}
-                  {selectedFighter.inRecovery && (
+                  {selectedFighter.inRecovery && !selectedFighter.criticalInjury && (
                     <div className="p-2.5 rounded-xl bg-[#241416] border border-[#5c2228] flex items-center justify-between gap-3">
                       <div className="text-xs">
                         <span className="font-semibold text-[#fca5a5]">In Recovery: </span>
@@ -2464,11 +2643,15 @@ export function CampaignHub({
                         </div>
                       )}
                       <button
-                        disabled={activePlayer.credits < 10}
-                        onClick={() => onUpdateCampaign(rollRareTradeAction(campaign))}
+                        disabled={activePlayer.credits < 10 || officerSlots.remaining === 0}
+                        onClick={() =>
+                          onUpdateCampaign(rollRareTradeAction(campaign, effectiveOfficerId))
+                        }
                         className="min-h-[32px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 border border-[#2a3440] text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
                       >
-                        Scout Market (2D6 + Rep · 10 Cr)
+                        {officerSlots.remaining === 0
+                          ? 'No Ready Officer (Trade)'
+                          : 'Scout Market (2D6 + Rep · 10 Cr)'}
                       </button>
                     </div>
                   </>

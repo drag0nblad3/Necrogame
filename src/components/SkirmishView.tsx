@@ -18,6 +18,7 @@ import {
   Footprints,
   HeartHandshake,
   Info,
+  Lock,
   LogOut,
   Package,
   Pause,
@@ -39,6 +40,7 @@ import {
   Tag,
   Trophy,
   Undo2,
+  Unlock,
   Users,
   Video,
   VideoOff,
@@ -98,15 +100,20 @@ import {
   executeAim,
   executeAssistRecovery,
   executeAttackGenerator,
+  executeBreachDoor,
   executeBrokenFlee,
   executeCawdorFaithAct,
   executeCharge,
   executeCoupDeGrace,
+  executeDisarmTrap,
   executeDouseFire,
   executeEndActivation,
   executeFight,
   executeFreeCaptive,
+  executeHackDoor,
+  executeInsanityCheck,
   executeInteractObjective,
+  executeLockDoor,
   executeMove,
   executeOverwatch,
   executeReload,
@@ -119,13 +126,19 @@ import {
   executeToggleDoor,
   executeUseStimmSlug,
   executeVoluntaryBottle,
+  executeWebStruggle,
   executeWyrdPower,
+  getAdjacentDisarmableTraps,
   getAdjacentDoors,
   getAssistRecoveryTargets,
   getAvailableTacticsCards,
+  getBestMeleeWeapon,
+  getBreachableDoors,
   getChargeTargets,
   getCoupDeGraceTargets,
+  getEffectiveWeapon,
   getEnemyThreatTiles,
+  getFighterMeleeWeapons,
   getFighterWyrdPowers,
   getFightTargets,
   getGlobalEnemyThreatTiles,
@@ -137,10 +150,18 @@ import {
   getShootApCost,
   getTile,
   getValidDeployTilesForFighter,
+  getWeaponMode,
   isEngaged,
+  isWeaponProfileOutOfAmmo,
+  isWeaponProfileSpent,
+  placeBoobyTrap,
   playUnderdogCard,
+  removeBoobyTrap,
   repositionDeployedFighter,
   runAiActivationStep,
+  setFighterMeleeMode,
+  setFighterMeleeWeapon,
+  setFighterWeaponMode,
   startGroupActivation,
   swapDeployedFighter,
   tileDistance,
@@ -155,6 +176,7 @@ import {
 } from '../game/skirmishPersistence';
 import {
   AiDifficulty,
+  BoobyTrapType,
   FaithActId,
   HouseId,
   SkirmishVfxEvent,
@@ -400,6 +422,9 @@ export function SkirmishView({
   const killCaptionTimerRef = useRef<number | null>(null);
   const [endViewTab, setEndViewTab] = useState<'honours' | 'ledger'>('honours');
   const [wyrdDisciplineTab, setWyrdDisciplineTab] = useState<WyrdDisciplineId | 'all'>('all');
+  const [deployTrapType, setDeployTrapType] = useState<BoobyTrapType | null>(null);
+  const deployTrapTypeRef = useRef<BoobyTrapType | null>(null);
+  deployTrapTypeRef.current = deployTrapType;
   const battleAwards = useMemo(
     () => (state.status !== 'active' ? computeBattleAwards(state) : []),
     [state]
@@ -597,6 +622,21 @@ export function SkirmishView({
     );
   }, [selectedFighter]);
 
+  const effectiveSelectedWeapon = useMemo(() => {
+    if (!selectedFighter || !selectedWeapon) return null;
+    return getEffectiveWeapon(selectedFighter, selectedWeapon);
+  }, [selectedFighter, selectedWeapon]);
+
+  const fighterMeleeWeapons = useMemo(() => {
+    if (!selectedFighter) return [];
+    return getFighterMeleeWeapons(selectedFighter);
+  }, [selectedFighter]);
+
+  const activeMeleeWeapon = useMemo(() => {
+    if (!selectedFighter) return null;
+    return getBestMeleeWeapon(selectedFighter);
+  }, [selectedFighter]);
+
   const isHumanTurn =
     state.status === 'active' &&
     !isDeployPhase &&
@@ -731,6 +771,16 @@ export function SkirmishView({
   const adjacentDoors = useMemo(() => {
     if (!isPlayerControl || !selectedFighter) return [];
     return getAdjacentDoors(state, selectedFighter);
+  }, [isPlayerControl, selectedFighter, state]);
+
+  const breachableDoors = useMemo(() => {
+    if (!isPlayerControl || !selectedFighter) return [];
+    return getBreachableDoors(state, selectedFighter, selectedWeapon || undefined);
+  }, [isPlayerControl, selectedFighter, selectedWeapon, state]);
+
+  const adjacentDisarmableTraps = useMemo(() => {
+    if (!isPlayerControl || !selectedFighter) return [];
+    return getAdjacentDisarmableTraps(state, selectedFighter);
   }, [isPlayerControl, selectedFighter, state]);
 
   const interactableObjective = useMemo(() => {
@@ -1142,13 +1192,40 @@ export function SkirmishView({
       const s = stateRef.current;
       if (s.status !== 'active') return;
 
-      // Pre-Battle Deployment repositioning (integer tile zones)
+      // Pre-Battle Deployment repositioning or Booby Trap placement (integer tile zones)
       if (s.phase === 'deploy') {
+        const ix = Math.round(x);
+        const iz = Math.round(z);
+        const trapMode = deployTrapTypeRef.current;
+        if (trapMode) {
+          const team: 'player' | 'enemy' =
+            s.playMode === 'hotseat' && s.fighters.find((f) => f.id === s.selectedFighterId)?.team === 'enemy'
+              ? 'enemy'
+              : 'player';
+          const existingTrap = (s.boobyTraps || []).find(
+            (t) => t.ownerTeam === team && t.x === ix && t.z === iz && !t.triggered
+          );
+          if (existingTrap) {
+            soundFX.playClick();
+            setState((currState) => removeBoobyTrap(currState, team, existingTrap.id));
+            return;
+          }
+          const rem = s.trapsRemainingToPlace?.[team] ?? 0;
+          if (rem > 0) {
+            soundFX.playClick();
+            setState((currState) => {
+              const next = placeBoobyTrap(currState, team, ix, iz, trapMode);
+              if ((next.trapsRemainingToPlace?.[team] ?? 0) <= 0) {
+                setDeployTrapType(null);
+              }
+              return next;
+            });
+          }
+          return;
+        }
         const current = s.fighters.find((f) => f.id === s.selectedFighterId);
         if (!current) return;
         if (s.playMode !== 'hotseat' && current.team !== 'player') return;
-        const ix = Math.round(x);
-        const iz = Math.round(z);
         const valid = getValidDeployTilesForFighter(s, current);
         if (valid.some((v) => v.x === ix && v.z === iz)) {
           soundFX.playMove();
@@ -2184,6 +2261,20 @@ export function SkirmishView({
     setState((s) => executeDouseFire(s, selectedFighter.id));
   };
 
+  const handleWebStruggle = () => {
+    if (!selectedFighter) return;
+    soundFX.playDiceClatter();
+    setMoveUndoState(null);
+    setState((s) => executeWebStruggle(s, selectedFighter.id));
+  };
+
+  const handleInsanityCheck = () => {
+    if (!selectedFighter) return;
+    soundFX.playDiceClatter();
+    setMoveUndoState(null);
+    setState((s) => executeInsanityCheck(s, selectedFighter.id));
+  };
+
   const handleAim = () => {
     if (!selectedFighter) return;
     soundFX.playClick();
@@ -2230,6 +2321,61 @@ export function SkirmishView({
     setPendingTargetId(null);
     setMoveUndoState(null);
     setState((s) => executeToggleDoor(s, selectedFighter.id, dx, dz));
+  };
+
+  const handleLockDoor = (dx: number, dz: number) => {
+    if (!selectedFighter) return;
+    soundFX.playDoorHydraulic();
+    setPendingTargetId(null);
+    setMoveUndoState(null);
+    setState((s) => executeLockDoor(s, selectedFighter.id, dx, dz));
+  };
+
+  const handleHackDoor = (dx: number, dz: number) => {
+    if (!selectedFighter) return;
+    soundFX.playClick();
+    soundFX.playDiceClatter();
+    setPendingTargetId(null);
+    setMoveUndoState(null);
+    setState((s) => executeHackDoor(s, selectedFighter.id, dx, dz));
+  };
+
+  const handleBreachDoor = (dx: number, dz: number, viaMelee = false) => {
+    if (!selectedFighter) return;
+    soundFX.playWeapon(viaMelee ? 'melee' : effectiveSelectedWeapon?.visualType || 'bolter');
+    soundFX.playDiceClatter();
+    setPendingTargetId(null);
+    setMoveUndoState(null);
+    setState((s) => executeBreachDoor(s, selectedFighter.id, dx, dz, viaMelee));
+  };
+
+  const handleDisarmTrap = (trapId: string) => {
+    if (!selectedFighter) return;
+    soundFX.playClick();
+    soundFX.playDiceClatter();
+    setPendingTargetId(null);
+    setMoveUndoState(null);
+    setState((s) => executeDisarmTrap(s, selectedFighter.id, trapId));
+  };
+
+  const handleSetWeaponMode = (weaponId: string, mode: 'primary' | 'alt') => {
+    if (!selectedFighter) return;
+    soundFX.playClick();
+    setPendingTargetId(null);
+    setState((s) => setFighterWeaponMode(s, selectedFighter.id, weaponId, mode));
+  };
+
+  const handleSetMeleeWeapon = (weaponId: string) => {
+    if (!selectedFighter) return;
+    soundFX.playClick();
+    setState((s) => setFighterMeleeWeapon(s, selectedFighter.id, weaponId));
+  };
+
+  const handleToggleMeleeSplit = () => {
+    if (!selectedFighter) return;
+    soundFX.playClick();
+    const nextMode = selectedFighter.meleeAttackMode === 'split' ? 'single' : 'split';
+    setState((s) => setFighterMeleeMode(s, selectedFighter.id, nextMode));
   };
 
   const handleInteractObjective = () => {
@@ -2701,6 +2847,27 @@ export function SkirmishView({
                   </span>
                 </>
               )}
+              {state.stealthMode && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <LongPressRule
+                    reminder={getStatusReminder('stealth_alarm')}
+                    className={
+                      state.alarmRaised
+                        ? 'text-[#f87171] font-semibold underline decoration-dotted cursor-help'
+                        : 'text-[#fbbf24] font-semibold underline decoration-dotted cursor-help'
+                    }
+                  >
+                    {state.alarmRaised
+                      ? 'ALARM RAISED'
+                      : `Stealth · ${
+                          state.fighters.filter(
+                            (f) => f.team === 'enemy' && f.condition !== 'out_of_action' && f.isSentry
+                          ).length
+                        } Sentries`}
+                  </LongPressRule>
+                </>
+              )}
               {state.pitchBlack && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -2709,6 +2876,17 @@ export function SkirmishView({
                     className="text-[#a5b4fc] underline decoration-dotted cursor-help"
                   >
                     Pitch Black 6&quot;
+                  </LongPressRule>
+                </>
+              )}
+              {(state.gravitonZones?.length || 0) > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <LongPressRule
+                    reminder={getStatusReminder('graviton_well')}
+                    className="text-[#a5b4fc] font-semibold underline decoration-dotted cursor-help"
+                  >
+                    Grav Well ({state.gravitonZones!.length})
                   </LongPressRule>
                 </>
               )}
@@ -3768,15 +3946,21 @@ export function SkirmishView({
                     )}
                   </div>
 
-                  {(ev.targetPriorityWarn || ev.shootingIntoMelee || splashFighters.length > 0) && (
+                  {(ev.targetPriorityWarn || ev.shootingIntoMelee || ev.strayRiskFighterName || splashFighters.length > 0) && (
                     <div className="text-[11px] font-semibold space-y-0.5">
-                      {(ev.targetPriorityWarn || ev.shootingIntoMelee) && (
+                      {(ev.targetPriorityWarn || ev.shootingIntoMelee || ev.strayRiskFighterName) && (
                         <div className="text-[#fbbf24] truncate">
-                          {ev.targetPriorityWarn
-                            ? `Target Priority (Cool ${selectedFighter?.stats.cl}+ check)`
-                            : ''}
-                          {ev.targetPriorityWarn && ev.shootingIntoMelee ? ' · ' : ''}
-                          {ev.shootingIntoMelee ? 'Into Melee (-1 Hit & Stray Risk)' : ''}
+                          {[
+                            ev.targetPriorityWarn
+                              ? `Target Priority (Cool ${selectedFighter?.stats.cl}+ check)`
+                              : null,
+                            ev.shootingIntoMelee ? 'Into Melee (-1 Hit & Stray Risk)' : null,
+                            ev.strayRiskFighterName
+                              ? `Line-of-Fire Stray Risk: ${ev.strayRiskFighterName} (4+ on miss)`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </div>
                       )}
                       {splashFighters.length > 0 && (
@@ -4091,6 +4275,38 @@ export function SkirmishView({
                             className="text-[#fb923c] font-semibold ml-1.5 cursor-help"
                           >
                             · FIRE
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.webbed && (
+                          <LongPressRule
+                            reminder={getStatusReminder('webbed')}
+                            className="text-[#22d3ee] font-semibold ml-1.5 cursor-help"
+                          >
+                            · WEBBED
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.blind && (
+                          <LongPressRule
+                            reminder={getStatusReminder('blind')}
+                            className="text-[#fef08a] font-semibold ml-1.5 cursor-help"
+                          >
+                            · BLIND
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.insane && (
+                          <LongPressRule
+                            reminder={getStatusReminder('insane')}
+                            className="text-[#f472b6] font-semibold ml-1.5 cursor-help"
+                          >
+                            · INSANE
+                          </LongPressRule>
+                        )}
+                        {selectedFighter.isSentry && (
+                          <LongPressRule
+                            reminder={getStatusReminder('sentry')}
+                            className="text-[#fbbf24] font-semibold ml-1.5 cursor-help"
+                          >
+                            · SENTRY
                           </LongPressRule>
                         )}
                         {selectedFighter.concussed && (
@@ -4575,11 +4791,83 @@ export function SkirmishView({
                       ))}
                     </div>
                   )}
+                {/* Pre-Battle Concealed Booby Traps Selector */}
+                {(() => {
+                  const deployTeam: 'player' | 'enemy' =
+                    isHotSeat && selectedFighter?.team === 'enemy' ? 'enemy' : 'player';
+                  const trapsLeft = state.trapsRemainingToPlace?.[deployTeam] ?? 0;
+                  const placedTraps = (state.boobyTraps || []).filter(
+                    (t) => t.ownerTeam === deployTeam && !t.triggered
+                  );
+                  return (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      <span className="text-[10px] font-semibold text-[#fbbf24] whitespace-nowrap shrink-0">
+                        Booby Traps ({trapsLeft} left):
+                      </span>
+                      {(['frag', 'gas', 'melta'] as BoobyTrapType[]).map((tType) => {
+                        const armed = deployTrapType === tType;
+                        const label =
+                          tType === 'frag'
+                            ? 'Frag (S3 Blast)'
+                            : tType === 'gas'
+                            ? 'Gas (Cloud)'
+                            : 'Melta (S8 D3)';
+                        return (
+                          <button
+                            key={tType}
+                            type="button"
+                            disabled={trapsLeft <= 0 && !armed}
+                            onClick={() => {
+                              soundFX.playClick();
+                              setDeployTrapType(armed ? null : tType);
+                            }}
+                            className={`px-2 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 border transition-colors ${
+                              armed
+                                ? tType === 'melta'
+                                  ? 'bg-[#7f1d1d] border-[#ef4444] text-white'
+                                  : tType === 'gas'
+                                  ? 'bg-[#14532d] border-[#22c55e] text-white'
+                                  : 'bg-[#78350f] border-[#f59e0b] text-white'
+                                : trapsLeft <= 0
+                                ? 'bg-[#131820] border-[#252f3b] text-[#475569] cursor-not-allowed'
+                                : 'bg-[#161c24] border-[#334155] text-[#cbd5e1] hover:text-white'
+                            }`}
+                          >
+                            {armed ? `Placing ${label} (Tap Tile)` : `+ ${label}`}
+                          </button>
+                        );
+                      })}
+                      {placedTraps.map((pt) => (
+                        <button
+                          key={pt.id}
+                          type="button"
+                          onClick={() => {
+                            soundFX.playClick();
+                            setState((s) => removeBoobyTrap(s, deployTeam, pt.id));
+                          }}
+                          title="Click to pick up and refund this Booby Trap"
+                          className="px-2 py-1 rounded-md bg-[#1e242d] hover:bg-[#2a1719] border border-[#475569] text-[10px] font-mono-tabular text-[#fde68a] whitespace-nowrap shrink-0"
+                        >
+                          {pt.type.toUpperCase()} ({pt.x},{pt.z}) ×
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="text-[11px] text-[#cbd5e1] min-w-0">
-                    <span className="text-[#4ade80] font-semibold">Deployment: </span>
-                    Tap green tiles to reposition {selectedFighter?.name.split(' ')[0] || 'fighters'}
-                    {selectedFighter?.skills.includes('infiltrate') ? ' (+2 tiles forward via Infiltrate)' : ''}.
+                    {deployTrapType ? (
+                      <>
+                        <span className="text-[#fbbf24] font-semibold">Booby Trap Mode: </span>
+                        Tap any open tile outside the enemy zone to conceal a {deployTrapType.toUpperCase()} mine.
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[#4ade80] font-semibold">Deployment: </span>
+                        Tap green tiles to reposition {selectedFighter?.name.split(' ')[0] || 'fighters'}
+                        {selectedFighter?.skills.includes('infiltrate') ? ' (+2 tiles forward via Infiltrate)' : ''}.
+                      </>
+                    )}
                     <LongPressRule
                       reminder={getHouseRuleReminder(activeTeamHouseId)}
                       className="text-[#8c9baa] hidden sm:inline cursor-help"
@@ -4588,7 +4876,10 @@ export function SkirmishView({
                     </LongPressRule>
                   </div>
                   <button
-                    onClick={handleConfirmDeployment}
+                    onClick={() => {
+                      setDeployTrapType(null);
+                      handleConfirmDeployment();
+                    }}
                     className="min-h-[44px] px-5 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
                   >
                     <Play className="w-4 h-4" />
@@ -4644,55 +4935,142 @@ export function SkirmishView({
                   );
                 })()}
 
-                {/* Row 2: Weapon Selector & Contextual Quick Targets */}
+                {/* Row 2: Weapon Selector, Compact Firing/Melee Mode Toggles & Contextual Quick Targets */}
                 {isPlayerControl && selectedFighter && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
                     {selectedFighter.weapons.map((w) => {
                       const active = w.id === selectedFighter.selectedWeaponId;
-                      const jammed = selectedFighter.outOfAmmoIds.includes(w.id);
+                      const activeMode = getWeaponMode(selectedFighter, w.id);
+                      const effW = getEffectiveWeapon(selectedFighter, w);
+                      const spent = isWeaponProfileSpent(selectedFighter, w);
+                      const jammed = isWeaponProfileOutOfAmmo(selectedFighter, w);
+                      const altSpent = w.altProfile
+                        ? isWeaponProfileSpent(selectedFighter, w, 'alt')
+                        : false;
+                      const altJammed = w.altProfile
+                        ? isWeaponProfileOutOfAmmo(selectedFighter, w, 'alt')
+                        : false;
+                      const isSingleShot = effW.traits.includes('Single Shot');
                       const targetsForWeapon = weaponShootTargetsMap.get(w.id)?.length || 0;
                       const rangeLabel =
-                        w.category === 'Melee'
+                        effW.category === 'Melee'
                           ? 'Melee'
-                          : w.traits.includes('Template')
+                          : effW.traits.includes('Template')
                           ? 'Template'
-                          : `${w.longRange * 2}"`;
+                          : `${effW.longRange * 2}"`;
                       return (
-                        <LongPressRule
-                          key={w.id}
-                          reminder={getWeaponReminder(w, selectedFighter.attachments)}
-                          className="shrink-0"
-                        >
-                          <button
-                            onClick={() => handleSwitchWeapon(w.id)}
-                            className={`px-2.5 py-1.5 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
-                              jammed && active
-                                ? 'bg-[#2a1515] border-[#ef4444] text-[#fca5a5]'
-                                : jammed
-                                ? 'bg-[#1a1818] border-[#3b2222] text-[#9b6b6b]'
-                                : active
-                                ? 'bg-[#222c38] border-[#e89b2d] text-white'
-                                : 'bg-[#161c24] border-[#252f3b] text-[#94a3b8] hover:text-white'
-                            }`}
+                        <div key={w.id} className="inline-flex items-center gap-1 shrink-0">
+                          <LongPressRule
+                            reminder={getWeaponReminder(w, selectedFighter.attachments)}
+                            className="shrink-0"
                           >
-                            <span>{w.name}</span>
-                            {jammed ? (
-                              <span className="text-[#f87171] font-mono-tabular ml-1">· JAMMED</span>
-                            ) : (
-                              <span className="font-mono-tabular text-[#94a3b8] ml-1">
-                                · {rangeLabel} · S{w.strength}
-                                {w.ap < 0 ? ` AP${w.ap}` : ''} D{w.damage}
-                              </span>
-                            )}
-                            {!jammed && targetsForWeapon > 0 && (
-                              <span className="font-mono-tabular font-bold text-[#4ade80] ml-1">
-                                · {targetsForWeapon} LOS
-                              </span>
-                            )}
-                          </button>
-                        </LongPressRule>
+                            <button
+                              onClick={() => handleSwitchWeapon(w.id)}
+                              className={`px-2.5 py-1.5 rounded-md text-[11px] font-medium whitespace-nowrap border transition-colors ${
+                                (jammed || spent) && active
+                                  ? 'bg-[#2a1515] border-[#ef4444] text-[#fca5a5]'
+                                  : jammed || spent
+                                  ? 'bg-[#1a1818] border-[#3b2222] text-[#9b6b6b]'
+                                  : active
+                                  ? 'bg-[#222c38] border-[#e89b2d] text-white'
+                                  : 'bg-[#161c24] border-[#252f3b] text-[#94a3b8] hover:text-white'
+                              }`}
+                            >
+                              <span>{w.name}</span>
+                              {spent ? (
+                                <span className="text-[#f87171] font-mono-tabular ml-1">· SPENT</span>
+                              ) : jammed ? (
+                                <span className="text-[#f87171] font-mono-tabular ml-1">· JAMMED</span>
+                              ) : (
+                                <span className="font-mono-tabular text-[#94a3b8] ml-1">
+                                  · {rangeLabel} · S{effW.strength}
+                                  {effW.ap < 0 ? ` AP${effW.ap}` : ''} D{effW.damage}
+                                  {isSingleShot ? ' · 1-Shot' : ''}
+                                </span>
+                              )}
+                              {!jammed && !spent && targetsForWeapon > 0 && (
+                                <span className="font-mono-tabular font-bold text-[#4ade80] ml-1">
+                                  · {targetsForWeapon} LOS
+                                </span>
+                              )}
+                            </button>
+                          </LongPressRule>
+                          {active && w.altProfile && (
+                            <div
+                              className="inline-flex items-center rounded-md bg-[#10151d] border border-[#334155] p-0.5 shrink-0"
+                              title={`Switch firing profile: ${w.primaryLabel || 'Low'} vs ${w.altProfile.label} (S${w.altProfile.strength} AP${w.altProfile.ap} D${w.altProfile.damage})`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleSetWeaponMode(w.id, 'primary')}
+                                className={`min-h-[28px] px-2 rounded text-[10px] font-bold whitespace-nowrap transition-colors ${
+                                  activeMode === 'primary'
+                                    ? 'bg-[#2563eb] text-white'
+                                    : 'text-[#94a3b8] hover:text-white'
+                                }`}
+                              >
+                                {w.primaryLabel || 'Low'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={altSpent}
+                                onClick={() => handleSetWeaponMode(w.id, 'alt')}
+                                className={`min-h-[28px] px-2 rounded text-[10px] font-bold whitespace-nowrap transition-colors ${
+                                  altSpent
+                                    ? 'text-[#64748b] line-through cursor-not-allowed'
+                                    : activeMode === 'alt'
+                                    ? w.altProfile.traits.includes('Unstable')
+                                      ? 'bg-[#b91c1c] text-white'
+                                      : 'bg-[#d97706] text-[#0e1114]'
+                                    : 'text-[#fbbf24] hover:text-white'
+                                }`}
+                              >
+                                {w.altProfile.label}
+                                {altSpent ? ' (Spent)' : altJammed ? ' (Jam)' : ''}
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
+
+                    {/* Compact Inline Melee Weapon & Split-Attack Selector (when fighter has 2+ Melee/Sidearm weapons) */}
+                    {fighterMeleeWeapons.length >= 2 && (
+                      <div
+                        className="inline-flex items-center gap-0.5 rounded-md bg-[#16131c] border border-[#4c1d95] p-0.5 shrink-0"
+                        title="Choose active melee weapon or Split Attacks across 2 weapons (+1A Dual-Wield)"
+                      >
+                        <Swords className="w-3 h-3 text-[#c084fc] mx-1 shrink-0" />
+                        {fighterMeleeWeapons.slice(0, 3).map((mw) => {
+                          const isSelectedMelee = activeMeleeWeapon?.id === mw.id;
+                          return (
+                            <button
+                              key={mw.id}
+                              type="button"
+                              onClick={() => handleSetMeleeWeapon(mw.id)}
+                              className={`min-h-[28px] px-2 rounded text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                                isSelectedMelee
+                                  ? 'bg-[#7e22ce] text-white'
+                                  : 'text-[#cbd5e1] hover:text-white'
+                              }`}
+                            >
+                              {mw.name.split(' ')[0]}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={handleToggleMeleeSplit}
+                          className={`min-h-[28px] px-2 rounded text-[10px] font-bold whitespace-nowrap transition-colors ${
+                            selectedFighter.meleeAttackMode === 'split'
+                              ? 'bg-[#e89b2d] text-[#0e1114]'
+                              : 'text-[#d8b4fe] hover:text-white'
+                          }`}
+                        >
+                          {selectedFighter.meleeAttackMode === 'split' ? 'Split ON' : 'Split'}
+                        </button>
+                      </div>
+                    )}
 
                     {state.actionMode === 'shoot' &&
                       validShootTargets.map(({ enemy, evalShot }) => (
@@ -4708,6 +5086,21 @@ export function SkirmishView({
                           {enemy.name} ({evalShot.isTemplate ? 'AUTO' : `${evalShot.hitChancePct}%`})
                         </button>
                       ))}
+
+                    {state.actionMode === 'shoot' &&
+                      breachableDoors
+                        .filter((d) => d.mode === 'shoot')
+                        .slice(0, 2)
+                        .map((d) => (
+                          <button
+                            key={`shoot_door_${d.x},${d.z}`}
+                            onClick={() => handleBreachDoor(d.x, d.z, false)}
+                            title="Shoot Sealed Bulkhead Door (T5, 4+ Save) to Breach it open permanently"
+                            className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 bg-[#431407] hover:bg-[#7c2d12] border border-[#f97316] text-[#fed7aa]"
+                          >
+                            Breach Door ({d.hp}/4W)
+                          </button>
+                        ))}
 
                     {state.actionMode === 'charge' &&
                       chargeTargets.map(({ target, landingTile }) => (
@@ -4733,7 +5126,7 @@ export function SkirmishView({
                   </div>
                 )}
 
-                {/* Contextual Tactical Actions Row (Retreat, Faith, Ash Storm, Barrels, Assist, Stimm, Wyrd, Overwatch, Group Act, Coup, Doors, Loot, Core, Smoke) */}
+                {/* Contextual Tactical Actions Row (Retreat, Faith, Ash Storm, Barrels, Assist, Stimm, Wyrd, Overwatch, Group Act, Coup, Doors, Traps, Loot, Core, Smoke) */}
                 {isPlayerControl &&
                   selectedFighter &&
                   !selectedFighter.broken &&
@@ -4748,6 +5141,7 @@ export function SkirmishView({
                     groupAllies.length > 0 ||
                     coupTargets.length > 0 ||
                     adjacentDoors.length > 0 ||
+                    adjacentDisarmableTraps.length > 0 ||
                     interactableObjective ||
                     canFreeCaptive(state, selectedFighter) ||
                     canAttackCoreNow ||
@@ -4908,17 +5302,62 @@ export function SkirmishView({
                         </button>
                       )}
                       {adjacentDoors.map((d) => (
-                        <button
-                          key={`${d.x},${d.z}`}
-                          onClick={() => handleToggleDoor(d.x, d.z)}
-                          className="min-h-[34px] px-2.5 rounded-md bg-[#1e293b] hover:bg-[#334155] border border-[#f59e0b] text-[#fde68a] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
-                        >
-                          {d.isClosed ? (
-                            <DoorOpen className="w-3.5 h-3.5" />
+                        <div key={`${d.x},${d.z}`} className="inline-flex items-center gap-1 shrink-0">
+                          {d.isClosed && d.isLocked ? (
+                            <button
+                              onClick={() => handleHackDoor(d.x, d.z)}
+                              title={`Hack Mag-Locked Bulkhead Terminal (Intelligence ${selectedFighter.stats.i}+ · 1 AP)`}
+                              className="min-h-[34px] px-2.5 rounded-md bg-[#3b0764] hover:bg-[#581c87] border border-[#c084fc] text-[#f3e8ff] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Unlock className="w-3.5 h-3.5" />
+                              <span>Hack Lock (I{selectedFighter.stats.i}+) · 1</span>
+                            </button>
                           ) : (
-                            <DoorClosed className="w-3.5 h-3.5" />
+                            <button
+                              onClick={() => handleToggleDoor(d.x, d.z)}
+                              className="min-h-[34px] px-2.5 rounded-md bg-[#1e293b] hover:bg-[#334155] border border-[#f59e0b] text-[#fde68a] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                            >
+                              {d.isClosed ? (
+                                <DoorOpen className="w-3.5 h-3.5" />
+                              ) : (
+                                <DoorClosed className="w-3.5 h-3.5" />
+                              )}
+                              <span>{d.isClosed ? 'Open Door · 1' : 'Seal Door · 1'}</span>
+                            </button>
                           )}
-                          <span>{d.isClosed ? 'Open Door · 1' : 'Seal Door · 1'}</span>
+                          {!d.isLocked && (
+                            <button
+                              onClick={() => handleLockDoor(d.x, d.z)}
+                              title="Engage Mag-Lock Deadbolts (1 AP): enemies must Hack or Breach (T5 W4 4+ Sv)"
+                              className="min-h-[34px] px-2 rounded-md bg-[#2a151c] hover:bg-[#4c1d2e] border border-[#f43f5e] text-[#fecdd3] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Lock className="w-3 h-3" />
+                              <span>Lock · 1</span>
+                            </button>
+                          )}
+                          {d.isClosed && (
+                            <button
+                              onClick={() => handleBreachDoor(d.x, d.z, true)}
+                              title="Force-Breach Bulkhead Door (T5, 4+ Save, 4W) — permanently blows door open at 0W"
+                              className="min-h-[34px] px-2 rounded-md bg-[#431407] hover:bg-[#7c2d12] border border-[#f97316] text-[#fed7aa] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Flame className="w-3 h-3" />
+                              <span>Breach ({d.hp}/4W) · 1</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {adjacentDisarmableTraps.map((tr) => (
+                        <button
+                          key={tr.id}
+                          onClick={() => handleDisarmTrap(tr.id)}
+                          title={`Disarm enemy ${tr.type.toUpperCase()} Booby Trap (Intelligence ${selectedFighter.stats.i}+ · natural 1 detonates!)`}
+                          className="min-h-[34px] px-2.5 rounded-md bg-[#14532d] hover:bg-[#166534] border border-[#4ade80] text-[#dcfce7] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          <span>
+                            Disarm {tr.type.toUpperCase()} Trap (I{selectedFighter.stats.i}+) · 1
+                          </span>
                         </button>
                       ))}
                       {canOverwatchNow && (
@@ -4963,13 +5402,25 @@ export function SkirmishView({
 
                 {/* Concise Plain-Language Rule / Restriction Hint Strip */}
                 {isPlayerControl && selectedFighter && (() => {
-                  const jammedSelected =
-                    selectedWeapon && selectedFighter.outOfAmmoIds.includes(selectedWeapon.id);
+                  const spentSelected = Boolean(
+                    selectedWeapon && isWeaponProfileSpent(selectedFighter, selectedWeapon)
+                  );
+                  const jammedSelected = Boolean(
+                    selectedWeapon && isWeaponProfileOutOfAmmo(selectedFighter, selectedWeapon)
+                  );
                   const scarceJammed =
-                    jammedSelected && selectedWeapon?.traits.includes('Scarce');
-                  const shootAp = selectedWeapon ? getShootApCost(selectedFighter, selectedWeapon) : 1;
+                    jammedSelected && Boolean(effectiveSelectedWeapon?.traits.includes('Scarce'));
+                  const shootAp = effectiveSelectedWeapon
+                    ? getShootApCost(selectedFighter, effectiveSelectedWeapon)
+                    : 1;
                   let hint: string | null = null;
-                  if (selectedFighter.broken) {
+                  if (selectedFighter.webbed) {
+                    hint = 'Webbed: Entangled in silk cocoon — spend 1 AP to Struggle Free (+2 with Web Solvent), or face End-Phase escape/suffocation.';
+                  } else if (selectedFighter.insane) {
+                    hint = 'Insane: Roll D6 Madness to determine this activation (1–2 Flee, 3–4 Attack Nearest, 5–6 Act Normally).';
+                  } else if (selectedFighter.blind) {
+                    hint = 'Blind (Photon Flash): Vision is dazzled until the End Phase.';
+                  } else if (selectedFighter.broken) {
                     hint = 'Broken Morale: Fighter must Flee toward board edge and tests Cool in End Phase to Rally.';
                   } else if (state.actionMode === 'wyrd' && state.pendingWyrdPower) {
                     const p = WYRD_POWERS[state.pendingWyrdPower];
@@ -4986,20 +5437,22 @@ export function SkirmishView({
                     hint = 'Pinned: Spend 1 AP to Stand Up before moving, shooting, or fighting.';
                   } else if (fighterEngaged) {
                     hint = 'Engaged in Melee: Cannot Move or Shoot normally. Fight (1 AP) or Retreat (1 AP Initiative check).';
+                  } else if (spentSelected) {
+                    hint = `${effectiveSelectedWeapon?.name} is Single Shot and has already been expended this battle — switch barrels or weapons.`;
                   } else if (scarceJammed) {
-                    hint = `${selectedWeapon?.name} is Out of Ammo and Scarce — cannot be reloaded this battle.`;
+                    hint = `${effectiveSelectedWeapon?.name} is Out of Ammo and Scarce — cannot be reloaded this battle.`;
                   } else if (jammedSelected) {
-                    hint = `${selectedWeapon?.name} is Out of Ammo — spend 1 AP to Reload (${selectedWeapon?.ammo}+ Ammo Check) or switch weapons.`;
+                    hint = `${effectiveSelectedWeapon?.name} is Out of Ammo — spend 1 AP to Reload (${effectiveSelectedWeapon?.ammo}+ Ammo Check) or switch weapons.`;
                   } else if (shootAp === 2 && selectedFighter.actionsRemaining < 2) {
-                    hint = `${selectedWeapon?.name} is Unwieldy (2 AP Double Action) — equip Suspensors or switch weapons.`;
+                    hint = `${effectiveSelectedWeapon?.name} is Unwieldy (2 AP Double Action) — equip Suspensors or switch weapons.`;
                   } else if (selectedFighter.actionsRemaining === 1) {
                     hint = '1 AP left: Charge is a Double Action (needs 2 AP). Use Move, Shoot, Aim, or Fight (1 AP).';
-                  } else if (selectedWeapon?.category === 'Melee') {
-                    hint = `${selectedWeapon.name} is Melee — switch to a gun to Shoot, or use Fight (1 AP) / Charge (2 AP).`;
+                  } else if (effectiveSelectedWeapon?.category === 'Melee') {
+                    hint = `${effectiveSelectedWeapon.name} is Melee — switch to a gun to Shoot, or use Fight (1 AP) / Charge (2 AP).`;
                   } else if (state.actionMode === 'move') {
                     hint = 'Hover tiles for cover safety. Cyan = Ground · Green = Lv1 · Gold = Lv2 · Can leap 1-tile gantry gaps (I check).';
-                  } else if (state.actionMode === 'shoot' && validShootTargets.length === 0) {
-                    hint = `No clear targets in ${state.pitchBlack ? 'Pitch Black 6" / ' : ''}${selectedWeapon ? selectedWeapon.longRange * 2 : 0}" LOS — tap an enemy to inspect blocker.`;
+                  } else if (state.actionMode === 'shoot' && validShootTargets.length === 0 && breachableDoors.length === 0) {
+                    hint = `No clear targets in ${state.pitchBlack ? 'Pitch Black 6" / ' : ''}${effectiveSelectedWeapon ? effectiveSelectedWeapon.longRange * 2 : 0}" LOS — tap an enemy to inspect blocker.`;
                   }
                   return hint ? (
                     <div className="text-[11px] text-[#e89b2d] bg-[#1a1f28] border border-[#2c3644] rounded-md px-2.5 py-1 truncate">
@@ -5010,17 +5463,30 @@ export function SkirmishView({
 
                 {/* Row 3: Thumb-Friendly Primary Action Buttons (>= 44px height) with AP Costs */}
                 {isPlayerControl && selectedFighter ? (() => {
-                  const jammedSelected =
-                    Boolean(selectedWeapon && selectedFighter.outOfAmmoIds.includes(selectedWeapon.id));
+                  const spentSelected = Boolean(
+                    selectedWeapon && isWeaponProfileSpent(selectedFighter, selectedWeapon)
+                  );
+                  const jammedSelected = Boolean(
+                    selectedWeapon && isWeaponProfileOutOfAmmo(selectedFighter, selectedWeapon)
+                  );
                   const canReloadSelected =
-                    jammedSelected && Boolean(selectedWeapon && !selectedWeapon.traits.includes('Scarce'));
-                  const shootAp = selectedWeapon ? getShootApCost(selectedFighter, selectedWeapon) : 1;
+                    jammedSelected &&
+                    !spentSelected &&
+                    Boolean(
+                      effectiveSelectedWeapon &&
+                        !effectiveSelectedWeapon.traits.includes('Scarce') &&
+                        !effectiveSelectedWeapon.traits.includes('Single Shot')
+                    );
+                  const shootAp = effectiveSelectedWeapon
+                    ? getShootApCost(selectedFighter, effectiveSelectedWeapon)
+                    : 1;
                   const canShootNow =
                     selectedFighter.condition === 'standing' &&
                     !fighterEngaged &&
-                    selectedWeapon?.category !== 'Melee' &&
-                    !selectedWeapon?.traits.includes('Smoke') &&
+                    effectiveSelectedWeapon?.category !== 'Melee' &&
+                    !effectiveSelectedWeapon?.traits.includes('Smoke') &&
                     !jammedSelected &&
+                    !spentSelected &&
                     selectedFighter.actionsRemaining >= shootAp;
                   const canChargeNow =
                     selectedFighter.condition === 'standing' &&
@@ -5033,7 +5499,23 @@ export function SkirmishView({
 
                   return (
                     <div className="grid grid-cols-5 gap-1.5">
-                      {selectedFighter.broken ? (
+                      {selectedFighter.webbed ? (
+                        <button
+                          onClick={handleWebStruggle}
+                          className="col-span-3 min-h-[44px] rounded-lg bg-[#0891b2] hover:bg-[#06b6d4] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <Zap className="w-4 h-4" />
+                          <span>Struggle Free (1 AP)</span>
+                        </button>
+                      ) : selectedFighter.insane ? (
+                        <button
+                          onClick={handleInsanityCheck}
+                          className="col-span-4 min-h-[44px] rounded-lg bg-[#a21caf] hover:bg-[#c026d3] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          <span>Roll Insanity (D6)</span>
+                        </button>
+                      ) : selectedFighter.broken ? (
                         <button
                           onClick={handleBrokenFlee}
                           className="col-span-4 min-h-[44px] rounded-lg bg-[#b91c1c] hover:bg-[#dc2626] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
@@ -5191,7 +5673,10 @@ export function SkirmishView({
                       <button
                         onClick={handleEndActivation}
                         className={`${
-                          !selectedFighter.broken && (selectedFighter.condition === 'pinned' || selectedFighter.onFire)
+                          selectedFighter.webbed ||
+                          (!selectedFighter.insane &&
+                            !selectedFighter.broken &&
+                            (selectedFighter.condition === 'pinned' || selectedFighter.onFire))
                             ? 'col-span-2'
                             : ''
                         } min-h-[44px] rounded-lg bg-[#182028] border border-[#2d3846] hover:bg-[#24303e] text-[#cbd5e1] text-xs font-medium flex items-center justify-center gap-1 transition-colors`}

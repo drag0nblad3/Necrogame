@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import {
   Award,
   Coins,
   Crosshair,
   Flame,
+  HeartPulse,
   Package,
   Shield,
   ShieldAlert,
@@ -34,10 +36,25 @@ function AwardIcon({ id }: { id: BattleAwardId }) {
 
 interface PostBattleModalProps {
   report: PostBattleReport;
+  credits?: number;
+  readyOfficerCount?: number;
+  onPayMedicalEscort?: (fighterId: string) => void;
   onContinue: () => void;
 }
 
-function GangSummarySection({ summary }: { summary: PostBattleGangSummary }) {
+function GangSummarySection({
+  summary,
+  stabilizedIds,
+  credits,
+  readyOfficerCount,
+  onPayMedicalEscort,
+}: {
+  summary: PostBattleGangSummary;
+  stabilizedIds: Set<string>;
+  credits?: number;
+  readyOfficerCount?: number;
+  onPayMedicalEscort?: (fighterId: string) => void;
+}) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-3">
@@ -58,6 +75,16 @@ function GangSummarySection({ summary }: { summary: PostBattleGangSummary }) {
         </div>
       </div>
 
+      {summary.promotedLeaderName && (
+        <div className="px-3 py-2 rounded-lg bg-[#1a1813] border border-[#b45309] text-xs text-[#fde68a]">
+          <span className="font-semibold text-white">Leader Succession:</span> {summary.promotedLeaderName} stepped up to lead the gang!
+        </div>
+      )}
+      {summary.enemyCapturedName && (
+        <div className="px-3 py-2 rounded-lg bg-[#121e2b] border border-[#2563eb] text-xs text-[#bae6fd]">
+          <span className="font-semibold text-white">Enemy Captive Taken:</span> {summary.enemyCapturedName} was dragged to Detention — sell to the Guilders from the Campaign Hub!
+        </div>
+      )}
       {summary.capturedFighterName && (
         <div className="px-3 py-2 rounded-lg bg-[#241417] border border-[#7f1d1d] text-xs text-[#fca5a5]">
           <span className="font-semibold text-white">Captured!</span> {summary.capturedFighterName} was taken prisoner — pay ransom or launch a Rescue Raid from the Campaign Hub.
@@ -85,43 +112,96 @@ function GangSummarySection({ summary }: { summary: PostBattleGangSummary }) {
       )}
 
       <div className="divide-y divide-[#232c36] rounded-xl bg-[#161c24] border border-[#252f3b]">
-        {summary.fighterReports.map((fr) => (
-          <div key={fr.fighterId} className="px-4 py-2.5 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-white truncate">{fr.name}</div>
-              {fr.recoveredFromPrior ? (
-                <div className="text-xs text-[#4ade80] mt-0.5">
-                  Returned from Recovery — Ready for next skirmish
-                </div>
-              ) : fr.injuryRolled ? (
-                <div className="text-xs text-[#f87171] mt-0.5 flex items-center gap-1">
-                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {fr.injuryRolled.name}: {fr.injuryRolled.effect}
-                  </span>
-                </div>
-              ) : (
-                <div className="text-xs text-[#8c9baa] mt-0.5">
-                  Unscathed
-                  {fr.kills > 0
-                    ? ` · ${fr.kills} Out of Action takedown${fr.kills > 1 ? 's' : ''}`
-                    : ''}
-                </div>
-              )}
+        {summary.fighterReports.map((fr) => {
+          const stabilized = stabilizedIds.has(fr.fighterId);
+          const medCost = fr.medicalCost ?? 25;
+          const hasOfficerSlot = readyOfficerCount === undefined || readyOfficerCount > 0;
+          const canPay = (credits === undefined || credits >= medCost) && hasOfficerSlot;
+          return (
+            <div key={fr.fighterId} className="px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-white truncate">{fr.name}</div>
+                {fr.died ? (
+                  <div className="text-xs text-[#f87171] mt-0.5 flex items-center gap-1">
+                    <Skull className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      [D66 66] Memorable Death — Slain in action; weapons salvaged to Stash.
+                    </span>
+                  </div>
+                ) : fr.criticalInjury && !stabilized ? (
+                  <div className="text-xs text-[#fbbf24] mt-0.5 flex flex-wrap items-center gap-2">
+                    <span className="flex items-center gap-1">
+                      <HeartPulse className="w-3.5 h-3.5 shrink-0 text-[#ef4444]" />
+                      <span>
+                        [D66 {fr.injuryRolled?.d66Roll || '64–65'}] Critical Injury — Requires Medical Escort to survive!
+                      </span>
+                    </span>
+                    {onPayMedicalEscort && (
+                      <button
+                        disabled={!canPay}
+                        onClick={() => onPayMedicalEscort(fr.fighterId)}
+                        className="px-2.5 py-1 rounded bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-40 text-[#0e1114] text-[11px] font-bold"
+                      >
+                        {!hasOfficerSlot ? 'Needs Ready Officer' : `Pay Medical Escort (${medCost} Cr)`}
+                      </button>
+                    )}
+                  </div>
+                ) : fr.criticalInjury && stabilized ? (
+                  <div className="text-xs text-[#4ade80] mt-0.5">
+                    Stabilized via Medical Escort — moved to Recovery
+                  </div>
+                ) : fr.recoveredFromPrior ? (
+                  <div className="text-xs text-[#4ade80] mt-0.5">
+                    Returned from Recovery — Ready for next skirmish
+                  </div>
+                ) : fr.injuryRolled ? (
+                  <div className="text-xs text-[#f87171] mt-0.5 flex items-center gap-1">
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {fr.injuryRolled.d66Roll ? `[D66 ${fr.injuryRolled.d66Roll}] ` : ''}
+                      {fr.injuryRolled.name}: {fr.injuryRolled.effect}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="text-xs text-[#8c9baa] mt-0.5">
+                    Unscathed
+                    {fr.kills > 0
+                      ? ` · ${fr.kills} Out of Action takedown${fr.kills > 1 ? 's' : ''}`
+                      : ''}
+                  </div>
+                )}
+              </div>
+              <div className="font-mono-tabular text-xs font-semibold text-[#e89b2d] whitespace-nowrap shrink-0">
+                +{fr.xpGained} XP
+              </div>
             </div>
-            <div className="font-mono-tabular text-xs font-semibold text-[#e89b2d] whitespace-nowrap shrink-0">
-              +{fr.xpGained} XP
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
 }
 
-export function PostBattleModal({ report, onContinue }: PostBattleModalProps) {
+export function PostBattleModal({
+  report,
+  credits,
+  readyOfficerCount,
+  onPayMedicalEscort,
+  onContinue,
+}: PostBattleModalProps) {
+  const [stabilizedIds, setStabilizedIds] = useState<Set<string>>(() => new Set());
   const isWin = report.outcome === 'victory';
   const isDualHuman = Boolean(report.attackerSummary && report.defenderSummary);
+
+  const handlePayMedicalEscort = (fighterId: string) => {
+    if (!onPayMedicalEscort) return;
+    onPayMedicalEscort(fighterId);
+    setStabilizedIds((prev) => {
+      const next = new Set(prev);
+      next.add(fighterId);
+      return next;
+    });
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4">
@@ -289,11 +369,29 @@ export function PostBattleModal({ report, onContinue }: PostBattleModalProps) {
           {/* Fighter XP & Lasting Injuries */}
           {isDualHuman && report.attackerSummary && report.defenderSummary ? (
             <div className="space-y-5">
-              <GangSummarySection summary={report.attackerSummary} />
-              <GangSummarySection summary={report.defenderSummary} />
+              <GangSummarySection
+                summary={report.attackerSummary}
+                stabilizedIds={stabilizedIds}
+              />
+              <GangSummarySection
+                summary={report.defenderSummary}
+                stabilizedIds={stabilizedIds}
+              />
             </div>
           ) : (
             <div className="space-y-3">
+              {(report.promotedLeaderName || report.attackerSummary?.promotedLeaderName) && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-[#1a1813] border border-[#b45309] text-xs text-[#fde68a]">
+                  <span className="font-semibold text-white">Leader Succession: </span>
+                  {report.promotedLeaderName || report.attackerSummary?.promotedLeaderName} assumed command of the gang!
+                </div>
+              )}
+              {(report.enemyCapturedName || report.attackerSummary?.enemyCapturedName) && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-[#121e2b] border border-[#2563eb] text-xs text-[#bae6fd]">
+                  <span className="font-semibold text-white">Enemy Captive Taken: </span>
+                  {report.enemyCapturedName || report.attackerSummary?.enemyCapturedName} is held in Detention — sell them to the Guilders in your Campaign Hub!
+                </div>
+              )}
               {report.attackerSummary?.capturedFighterName && (
                 <div className="px-3.5 py-2.5 rounded-xl bg-[#241417] border border-[#7f1d1d] text-xs text-[#fca5a5]">
                   <span className="font-semibold text-white">Fighter Captured: </span>
@@ -322,38 +420,74 @@ export function PostBattleModal({ report, onContinue }: PostBattleModalProps) {
                 </div>
               )}
               <h3 className="text-xs font-semibold text-[#94a3b8]">
-                Fighter Experience & Lasting Injuries
+                Fighter Experience & Lasting Injuries (D66)
               </h3>
               <div className="divide-y divide-[#232c36] rounded-xl bg-[#161c24] border border-[#252f3b]">
-                {report.fighterReports.map((fr) => (
-                  <div key={fr.fighterId} className="px-4 py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-white truncate">{fr.name}</div>
-                      {fr.recoveredFromPrior ? (
-                        <div className="text-xs text-[#4ade80] mt-0.5">
-                          Returned from Recovery — Ready for next skirmish
-                        </div>
-                      ) : fr.injuryRolled ? (
-                        <div className="text-xs text-[#f87171] mt-0.5 flex items-center gap-1">
-                          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            {fr.injuryRolled.name}: {fr.injuryRolled.effect}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="text-xs text-[#8c9baa] mt-0.5">
-                          Unscathed
-                          {fr.kills > 0
-                            ? ` · ${fr.kills} Out of Action takedown${fr.kills > 1 ? 's' : ''}`
-                            : ''}
-                        </div>
-                      )}
+                {report.fighterReports.map((fr) => {
+                  const stabilized = stabilizedIds.has(fr.fighterId);
+                  const medCost = fr.medicalCost ?? 25;
+                  const hasOfficerSlot = readyOfficerCount === undefined || readyOfficerCount > 0;
+                  const canPay = (credits === undefined || credits >= medCost) && hasOfficerSlot;
+                  return (
+                    <div key={fr.fighterId} className="px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-white truncate">{fr.name}</div>
+                        {fr.died ? (
+                          <div className="text-xs text-[#f87171] mt-0.5 flex items-center gap-1">
+                            <Skull className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              [D66 66] Memorable Death — Slain in action; weapons salvaged to Stash.
+                            </span>
+                          </div>
+                        ) : fr.criticalInjury && !stabilized ? (
+                          <div className="text-xs text-[#fbbf24] mt-1 flex flex-wrap items-center gap-2">
+                            <span className="flex items-center gap-1">
+                              <HeartPulse className="w-3.5 h-3.5 shrink-0 text-[#ef4444]" />
+                              <span>
+                                [D66 {fr.injuryRolled?.d66Roll || '64–65'}] Critical Injury — Requires Medical Escort to survive!
+                              </span>
+                            </span>
+                            {onPayMedicalEscort && (
+                              <button
+                                disabled={!canPay}
+                                onClick={() => handlePayMedicalEscort(fr.fighterId)}
+                                className="px-2.5 py-1 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-40 text-[#0e1114] text-[11px] font-bold"
+                              >
+                                {!hasOfficerSlot ? 'Needs Ready Officer' : `Pay Medical Escort (${medCost} Cr)`}
+                              </button>
+                            )}
+                          </div>
+                        ) : fr.criticalInjury && stabilized ? (
+                          <div className="text-xs text-[#4ade80] mt-0.5">
+                            Stabilized via Medical Escort — moved to Recovery
+                          </div>
+                        ) : fr.recoveredFromPrior ? (
+                          <div className="text-xs text-[#4ade80] mt-0.5">
+                            Returned from Recovery — Ready for next skirmish
+                          </div>
+                        ) : fr.injuryRolled ? (
+                          <div className="text-xs text-[#f87171] mt-0.5 flex items-center gap-1">
+                            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {fr.injuryRolled.d66Roll ? `[D66 ${fr.injuryRolled.d66Roll}] ` : ''}
+                              {fr.injuryRolled.name}: {fr.injuryRolled.effect}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="text-xs text-[#8c9baa] mt-0.5">
+                            Unscathed
+                            {fr.kills > 0
+                              ? ` · ${fr.kills} Out of Action takedown${fr.kills > 1 ? 's' : ''}`
+                              : ''}
+                          </div>
+                        )}
+                      </div>
+                      <div className="font-mono-tabular text-xs font-semibold text-[#e89b2d] whitespace-nowrap shrink-0">
+                        +{fr.xpGained} XP
+                      </div>
                     </div>
-                    <div className="font-mono-tabular text-xs font-semibold text-[#e89b2d] whitespace-nowrap shrink-0">
-                      +{fr.xpGained} XP
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

@@ -1,5 +1,18 @@
 import { useMemo, useState } from 'react';
-import { Flame, Handshake, Shield, Skull, Sparkles, Target, X, Zap } from 'lucide-react';
+import {
+  Check,
+  Dices,
+  EyeOff,
+  Flame,
+  Handshake,
+  Shield,
+  Skull,
+  Sparkles,
+  Target,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
 import {
   BADZONE_CONDITION_LIST,
   BADZONE_CONDITIONS,
@@ -12,15 +25,18 @@ import {
   VENATOR_LEGACIES,
 } from '../data/expansionContent';
 import { HOUSES } from '../data/houses';
-import { UNDERDOG_TACTICS_CARDS } from '../data/skills';
+import { UNDERDOG_CARD_LIST, UNDERDOG_TACTICS_CARDS } from '../data/skills';
 import {
   BadzoneConditionId,
   ChaosPatronId,
   DramatisPersonaeId,
+  Fighter,
   GuildAllianceId,
   HouseId,
+  MissionId,
   OutcastArchetypeId,
   SubPlotId,
+  TacticsCardId,
 } from '../types/game';
 import { HouseCrest } from './HouseCrest';
 
@@ -28,10 +44,14 @@ export interface PreBattleBriefingResult {
   subPlotId: SubPlotId;
   badzoneCondition: BadzoneConditionId;
   badzoneEventsEnabled: boolean;
+  selectedCrewIds?: string[];
+  draftedTacticsIds?: TacticsCardId[];
+  stealthMode?: boolean;
 }
 
 interface PreBattleBriefingModalProps {
   territoryName: string;
+  missionId?: MissionId;
   missionName: string;
   missionSummary: string;
   playerHouseId: HouseId;
@@ -39,6 +59,9 @@ interface PreBattleBriefingModalProps {
   enemyHouseId: HouseId;
   enemyGangName: string;
   defaultBadzone: BadzoneConditionId;
+  roster?: Fighter[];
+  deployCap?: number;
+  isHotseat?: boolean;
   guildAlliance?: GuildAllianceId | null;
   hiredDramatis?: DramatisPersonaeId | null;
   chaosPatron?: ChaosPatronId | null;
@@ -49,8 +72,27 @@ interface PreBattleBriefingModalProps {
   onLaunch: (result: PreBattleBriefingResult) => void;
 }
 
+function getDefaultCrewIds(roster: Fighter[], cap: number): string[] {
+  const roleOrder: Record<Fighter['role'], number> = {
+    Leader: 0,
+    Champion: 1,
+    Brute: 2,
+    Specialist: 3,
+    Ganger: 4,
+    Prospect: 5,
+    Juve: 6,
+  };
+  const eligible = roster.filter((f) => !f.inRecovery && !f.criticalInjury);
+  const pool = eligible.length > 0 ? eligible : roster;
+  return [...pool]
+    .sort((a, b) => roleOrder[a.role] - roleOrder[b.role] || b.cost - a.cost)
+    .slice(0, cap)
+    .map((f) => f.id);
+}
+
 export function PreBattleBriefingModal({
   territoryName,
+  missionId,
   missionName,
   missionSummary,
   playerHouseId,
@@ -58,6 +100,9 @@ export function PreBattleBriefingModal({
   enemyHouseId,
   enemyGangName,
   defaultBadzone,
+  roster,
+  deployCap = 7,
+  isHotseat = false,
   guildAlliance,
   hiredDramatis,
   chaosPatron,
@@ -72,8 +117,64 @@ export function PreBattleBriefingModal({
   const [badzoneCondition, setBadzoneCondition] = useState<BadzoneConditionId>(defaultBadzone);
   const [badzoneEventsEnabled, setBadzoneEventsEnabled] = useState<boolean>(true);
 
+  const defaultStealth =
+    !isHotseat &&
+    (missionId === 'sneak_attack' || missionId === 'rescue_mission' || missionId === 'sabotage');
+  const [stealthMode, setStealthMode] = useState<boolean>(defaultStealth);
+
   const houseCardId = HOUSE_SIGNATURE_CARD[playerHouseId];
   const houseCard = UNDERDOG_TACTICS_CARDS[houseCardId];
+
+  // Draw 3 universal tactics cards for the player to draft 1 bonus pre-battle card
+  const bonusTacticsOptions = useMemo(() => {
+    const pool = UNDERDOG_CARD_LIST.filter((c) => c.id !== houseCardId);
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    return shuffled.slice(0, 3);
+  }, [houseCardId]);
+  const [selectedBonusCard, setSelectedBonusCard] = useState<TacticsCardId>(
+    bonusTacticsOptions[0]?.id || 'click'
+  );
+
+  // Active Crew Selection
+  const eligibleRoster = useMemo(
+    () => (roster ? roster.filter((f) => !f.inRecovery && !f.criticalInjury) : []),
+    [roster]
+  );
+  const effectiveCap = Math.min(deployCap, Math.max(1, eligibleRoster.length || roster?.length || deployCap));
+  const [selectedCrewIds, setSelectedCrewIds] = useState<string[]>(() =>
+    roster && roster.length > 0 ? getDefaultCrewIds(roster, deployCap) : []
+  );
+
+  const selectedCrewRating = useMemo(() => {
+    if (!roster) return 0;
+    const picked = new Set(selectedCrewIds);
+    return roster.filter((f) => picked.has(f.id)).reduce((sum, f) => sum + f.cost, 0);
+  }, [roster, selectedCrewIds]);
+
+  const toggleCrewMember = (fighter: Fighter) => {
+    if (fighter.inRecovery || fighter.criticalInjury) return;
+    setSelectedCrewIds((prev) => {
+      if (prev.includes(fighter.id)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((id) => id !== fighter.id);
+      }
+      if (prev.length >= deployCap) return prev;
+      return [...prev, fighter.id];
+    });
+  };
+
+  const handleRandomizeCrew = () => {
+    if (!roster || roster.length === 0) return;
+    const pool = eligibleRoster.length > 0 ? eligibleRoster : roster;
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    setSelectedCrewIds(shuffled.slice(0, effectiveCap).map((f) => f.id));
+  };
+
+  const handleSelectTopCrew = () => {
+    if (!roster || roster.length === 0) return;
+    setSelectedCrewIds(getDefaultCrewIds(roster, deployCap));
+  };
+
   const guildDef = guildAlliance ? GUILD_ALLIANCES[guildAlliance] : null;
   const dramatisDef = hiredDramatis ? DRAMATIS_PERSONAE[hiredDramatis] : null;
   const patronDef = chaosPatron ? CHAOS_PATRONS[chaosPatron] : null;
@@ -128,7 +229,79 @@ export function PreBattleBriefingModal({
             <p className="text-xs text-[#cbd5e1] leading-snug">{missionSummary}</p>
           </div>
 
-          {/* 1. Choose Secret Pre-Battle Sub-Plot */}
+          {/* 1. Active Crew Selection */}
+          {roster && roster.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-[#161c24] border border-[#252f3b] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Users className="w-3.5 h-3.5 text-[#38bdf8]" />
+                  <span>Active Crew Selection</span>
+                  <span className="text-[11px] font-mono-tabular text-[#94a3b8] font-normal ml-1">
+                    {selectedCrewIds.length}/{effectiveCap} · {selectedCrewRating} Cr
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={handleSelectTopCrew}
+                    className="px-2.5 py-1 rounded-lg bg-[#0e1114] hover:bg-[#1e2630] border border-[#2a3440] text-[11px] font-medium text-[#cbd5e1]"
+                  >
+                    Select Top
+                  </button>
+                  <button
+                    onClick={handleRandomizeCrew}
+                    className="px-2.5 py-1 rounded-lg bg-[#0e1114] hover:bg-[#1e2630] border border-[#2a3440] text-[11px] font-medium text-[#cbd5e1] flex items-center gap-1"
+                  >
+                    <Dices className="w-3 h-3 text-[#e89b2d]" />
+                    <span>Randomize</span>
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                {roster.map((f) => {
+                  const unavailable = Boolean(f.inRecovery || f.criticalInjury);
+                  const selected = selectedCrewIds.includes(f.id);
+                  const atCap = !selected && selectedCrewIds.length >= deployCap;
+                  return (
+                    <button
+                      key={f.id}
+                      disabled={unavailable || atCap}
+                      onClick={() => toggleCrewMember(f)}
+                      className={`px-2.5 py-2 rounded-lg border text-left transition-colors flex items-center justify-between gap-2 ${
+                        unavailable
+                          ? 'bg-[#1a1316] border-[#451d24] opacity-60 cursor-not-allowed'
+                          : selected
+                          ? 'bg-[#1a2634] border-[#38bdf8] text-white'
+                          : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:border-[#3c4a5c] disabled:opacity-40'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate text-white">{f.name}</div>
+                        <div className="text-[10px] font-mono-tabular text-[#8c9baa] truncate">
+                          {HOUSES[playerHouseId].roleTitles[f.role] || f.role} · {f.cost} Cr · W{f.stats.w} BS{f.stats.bs}+
+                          {f.criticalInjury
+                            ? ' · CRITICAL'
+                            : f.inRecovery
+                            ? ' · RECOVERY'
+                            : ''}
+                        </div>
+                      </div>
+                      <div
+                        className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 ${
+                          selected
+                            ? 'bg-[#38bdf8] border-[#38bdf8] text-[#0b1320]'
+                            : 'border-[#3a4756] text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 2. Choose Secret Pre-Battle Sub-Plot */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
@@ -172,7 +345,41 @@ export function PreBattleBriefingModal({
             </div>
           </div>
 
-          {/* 2. Drafted Tactics & Active Campaign Assets */}
+          {/* 3. Draft Bonus Tactics Card */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                <Zap className="w-3.5 h-3.5 text-[#e89b2d]" />
+                <span>Draft 1 Bonus Gang Tactics Card</span>
+              </div>
+              <span className="text-[11px] font-mono-tabular text-[#8c9baa]">
+                Paired with House Signature Card
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {bonusTacticsOptions.map((card) => {
+                const active = selectedBonusCard === card.id;
+                return (
+                  <button
+                    key={card.id}
+                    onClick={() => setSelectedBonusCard(card.id)}
+                    className={`p-2.5 rounded-xl border text-left transition-colors space-y-1 ${
+                      active
+                        ? 'bg-[#1f2630] border-[#e89b2d]'
+                        : 'bg-[#161c24] border-[#252f3b] hover:border-[#3c4a5c]'
+                    }`}
+                  >
+                    <div className="font-display text-xs font-bold text-white leading-tight">
+                      {card.name}
+                    </div>
+                    <p className="text-[11px] text-[#94a3b8] leading-snug">{card.summary}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 4. Active House Tactics, Stealth Option & Campaign Assets */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {houseCard && (
               <div className="p-3 rounded-xl bg-[#161c24] border border-[#252f3b] space-y-1">
@@ -181,6 +388,30 @@ export function PreBattleBriefingModal({
                   <span>House Tactics: {houseCard.name}</span>
                 </div>
                 <p className="text-[11px] text-[#cbd5e1] leading-snug">{houseCard.summary}</p>
+              </div>
+            )}
+
+            {!isHotseat && (
+              <div className="p-3 rounded-xl bg-[#161c24] border border-[#252f3b] flex items-start justify-between gap-2.5">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#fbbf24]">
+                    <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                    <span>Stealth Sentries & Alarm</span>
+                  </div>
+                  <p className="text-[11px] text-[#cbd5e1] leading-snug">
+                    Defenders start patrolling with 3D vision cones until spotting you or hearing loud fire.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setStealthMode((v) => !v)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold shrink-0 transition-colors ${
+                    stealthMode
+                      ? 'bg-[#2a2112] border-[#f59e0b] text-[#fde68a]'
+                      : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8]'
+                  }`}
+                >
+                  {stealthMode ? 'ON' : 'OFF'}
+                </button>
               </div>
             )}
 
@@ -239,7 +470,7 @@ export function PreBattleBriefingModal({
             )}
           </div>
 
-          {/* 3. Badzone Sector Conditions & 2D6 Round Events */}
+          {/* 5. Badzone Sector Conditions & 2D6 Round Events */}
           <div className="p-3.5 rounded-xl bg-[#161c24] border border-[#252f3b] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
@@ -298,6 +529,12 @@ export function PreBattleBriefingModal({
                 subPlotId: selectedSubPlot,
                 badzoneCondition,
                 badzoneEventsEnabled,
+                selectedCrewIds: selectedCrewIds.length > 0 ? selectedCrewIds : undefined,
+                draftedTacticsIds: [
+                  ...(houseCardId ? [houseCardId] : []),
+                  ...(selectedBonusCard && selectedBonusCard !== houseCardId ? [selectedBonusCard] : []),
+                ],
+                stealthMode: isHotseat ? false : stealthMode,
               })
             }
             className="min-h-[42px] px-5 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-xs sm:text-sm transition-colors"

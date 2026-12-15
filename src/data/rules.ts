@@ -141,6 +141,96 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
     shortLabel: 'Rad-Phage',
     description: 'Radioactive poisoning: on a 4+ after any hit, target suffers an extra Flesh Wound (-1 Toughness).',
   },
+  Web: {
+    trait: 'Web',
+    shortLabel: 'Web',
+    description:
+      'Entangles hit fighters in a silk cocoon instead of wounding. Webbed fighters cannot move/act, may Struggle Free (1 AP), are vulnerable to Coup de Grâce, and roll End-Phase escape/suffocation (+2 with Web Solvent).',
+  },
+  Flash: {
+    trait: 'Flash',
+    shortLabel: 'Flash',
+    description:
+      'Blinding detonation: hit targets must pass an Initiative check or become Blind (lose Ready marker / skip activation until End Phase). Photo-Goggles are immune.',
+  },
+  Insane: {
+    trait: 'Insane',
+    shortLabel: 'Insane',
+    description:
+      'Mind-shattering agent: hit targets must pass a Willpower check or become Insane, rolling D6 on their next activation (erratic flee, attack nearest, or act normally) until passing an End-Phase Cool test.',
+  },
+  Seismic: {
+    trait: 'Seismic',
+    shortLabel: 'Seismic',
+    description:
+      'Ground-shattering shockwave: automatically Pins standing targets on hit (ignoring Nerves of Steel and Brute Resilience) and concusses melee foes.',
+  },
+  Drag: {
+    trait: 'Drag',
+    shortLabel: 'Drag',
+    description:
+      'Tethered harpoon: after hitting, drags the target 1–2 tiles closer toward the shooter (if Strength >= target Toughness).',
+  },
+  Pulverise: {
+    trait: 'Pulverise',
+    shortLabel: 'Pulverise',
+    description:
+      'Bone-crushing impact: after inflicting a Flesh Wound, rolls a D6 — on 4+ upgrades the result directly to a Serious Injury.',
+  },
+  Impale: {
+    trait: 'Impale',
+    shortLabel: 'Impale',
+    description:
+      'Over-penetrating bolt or beam: on an unsaved wound, pierces straight through the primary target to strike a second fighter standing directly behind along the line of fire.',
+  },
+  Power: {
+    trait: 'Power',
+    shortLabel: 'Power',
+    description:
+      'Disruption field blade: unmodified Wound rolls of 6 inflict +1 bonus Damage, and hits cannot be Parried except by another Power weapon or Energy Shield.',
+  },
+  Paired: {
+    trait: 'Paired',
+    shortLabel: 'Paired',
+    description:
+      'Twin matched weapons: doubles the wielder’s base Attack characteristic when Charging into close combat.',
+  },
+  Entangle: {
+    trait: 'Entangle',
+    shortLabel: 'Entangle',
+    description:
+      'Wrapping chain or whip: hits cannot be Parried, but rolling a natural 1 to Hit tangles the wielder and inflicts a self-hit.',
+  },
+  'Graviton Pulse': {
+    trait: 'Graviton Pulse',
+    shortLabel: 'Graviton Pulse',
+    description:
+      'Crushing gravity beam: wounds against the target’s Strength instead of Toughness (bypassing Armor) and leaves a 1-round Difficult Terrain Gravity Well (2× movement cost).',
+  },
+  Silent: {
+    trait: 'Silent',
+    shortLabel: 'Silent',
+    description:
+      'Whisper-quiet projectile: firing this weapon during Stealth missions never raises the Sector Alarm, even without a Gunshroud.',
+  },
+  Combi: {
+    trait: 'Combi',
+    shortLabel: 'Combi',
+    description:
+      'Dual-barrel weapon with two distinct firing profiles. Toggle barrels inline in the weapon bar before shooting; secondary barrels check Ammo independently.',
+  },
+  'Single Shot': {
+    trait: 'Single Shot',
+    shortLabel: 'Single Shot',
+    description:
+      'One-use charge or underslung barrel: once fired, this profile is permanently expended for the remainder of the skirmish and cannot be reloaded.',
+  },
+  Limited: {
+    trait: 'Limited',
+    shortLabel: 'Limited',
+    description:
+      'Special-issue ammunition: if an Ammo check fails while using Limited ammo, the stash is permanently depleted from the fighter’s campaign loadout after the battle.',
+  },
 };
 
 export interface RoleRestrictionInfo {
@@ -553,5 +643,45 @@ export const ACTION_RULES_REFERENCE = [
   {
     name: 'Exotic Beasts, Attachments, Bionics & Alignment',
     desc: 'Handlers deploy 3D companion pets (Phyrr Cat, Sumpkroc, Cyber-Mastiff, Sheen Bird, Psychic Familiar, Cyber-Arachnid), Sights/Special Ammo, and Bionics/Cyberteknika that cure Lasting Injuries. Gangs operate as Law-Abiding (+20 Cr bounties) or Outlaw (-15% Black Market & +2 Rare Trade).',
+  },
+  {
+    name: 'Nerve Tests & Blast Scatter',
+    desc: 'Standing allies within 3" (1.5 tiles) of a comrade going Seriously Injured or Out of Action must pass a Cool test or turn Broken. Missed Blast ordnance scatters 1–2 tiles in a random compass direction before detonating.',
+  },
+  {
+    name: 'Stealth Sentries & Sector Alarm',
+    desc: 'Infiltration missions (Sneak Attack, Rescue, Sabotage, or Stealth toggle) deploy defenders as patrolling Sentries with 3D vision cones. Entering a cone, firing non-Gunshroud weapons, Blast blasts, or botched melee takedowns raises the Sector Alarm and wakes all defenders.',
+  },
+  {
+    name: 'Webbed, Blind & Insane Conditions',
+    desc: 'Webbed fighters cannot move or fight, may spend 1 AP to Struggle Free (or risk suffocation in the End Phase), and suffer Coup de Grâce. Blind fighters lose their Ready marker until End Phase. Insane fighters roll D6 madness at activation start until passing an End-Phase Cool check.',
+  },
+  {
+    name: 'D66 Lasting Injuries, Medical Escort & Captives',
+    desc: 'Out of Action fighters roll on the full D66 Lasting Injury table (11–66): 64–65 inflicts a Critical Injury requiring Medical Escort payment (or Camp Clinic/Rogue Doc) to stabilize; 66 is Memorable Death (weapons salvaged to Stash, automatic Leader succession). Victors can also capture downed rival fighters and sell them to the Guilders.',
+  },
+  {
+    name: 'Perils of the Warp & Psychic Deny',
+    desc: 'Manifesting a Wyrd Power rolls 2D6: double 1s cause a Warp Backlash hit & Insanity risk; double 6s Supercharge the power (+1 Dmg/AP) while also triggering Warp Backlash. Standing enemy Psykers within 18" (9 tiles) automatically contest with a 2D6 Willpower Deny roll.',
+  },
+  {
+    name: 'Line-of-Fire Stray Shots & Graviton Wells',
+    desc: 'Missed ranged shots check intervening fighters standing directly along the firing line (4+ deflects the shot into them, friend or foe). Graviton Pulse impacts leave a 1-round 3D Gravity Well that doubles tile movement cost.',
+  },
+  {
+    name: 'Leader & Champion Post-Battle Actions',
+    desc: 'Between battles, each ready (non-Recovery, non-Critical) Leader and Champion receives 1 Post-Battle Action to Seek Rare Trade, Work the Turf (+D6×10 Cr), escort a Critical ally to the Doc, or Sell Captives to Guilders.',
+  },
+  {
+    name: 'Plasma Maximal, Combi Barrels & Single Shot / Limited',
+    desc: 'Toggle Plasma weapons between safe Low and overcharged Maximal (+2 S, -1 AP, +1 Dmg, Unstable) or switch Combi barrels directly in the weapon bar. Single Shot charges expend after 1 use; failing Ammo with Limited special ammo depletes it post-battle.',
+  },
+  {
+    name: 'Zone Mortalis Door Locking, Hacking & Breaching',
+    desc: 'Adjacent fighters can Open, Seal, Mag-Lock, or Hack (Intelligence check) Zone Mortalis blast doors for 1 AP. Sealed or locked doors (T5, W4, 4+ Save) can also be shot or force-breached permanently open.',
+  },
+  {
+    name: 'Booby Traps, Melee Split Attacks & Wall-Slam',
+    desc: 'Deploy 2 hidden Frag, Gas, or Melta Booby Traps during Deployment; enemies moving within 2 tiles spot them (allowing adjacent Disarm), while entering 1 tile detonates them. Dual-wielding fighters can choose a specific melee weapon or Split attacks across two blades/sidearms; Knockback into solid walls deals +1 Wall-Slam Damage.',
   },
 ];

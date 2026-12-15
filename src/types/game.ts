@@ -558,7 +558,36 @@ export type WeaponTrait =
   | 'Melta'
   | 'Gas'
   | 'Reckless'
-  | 'Rad-Phage';
+  | 'Rad-Phage'
+  | 'Web'
+  | 'Flash'
+  | 'Insane'
+  | 'Seismic'
+  | 'Drag'
+  | 'Pulverise'
+  | 'Impale'
+  | 'Power'
+  | 'Paired'
+  | 'Entangle'
+  | 'Graviton Pulse'
+  | 'Silent'
+  | 'Combi'
+  | 'Single Shot'
+  | 'Limited';
+
+export interface WeaponAltProfile {
+  label: string;
+  shortRange: number;
+  longRange: number;
+  accShort: number;
+  accLong: number;
+  strength: number;
+  ap: number;
+  damage: number;
+  ammo: number;
+  traits: WeaponTrait[];
+  visualType?: Weapon['visualType'];
+}
 
 export interface Weapon {
   id: string;
@@ -577,6 +606,8 @@ export interface Weapon {
   rarity: 'Common' | 'House' | 'Rare';
   houseExclusive?: HouseId[];
   visualType: 'las' | 'bolter' | 'plasma' | 'shotgun' | 'stub' | 'sniper' | 'flamer' | 'blade' | 'heavyaxe' | 'web';
+  primaryLabel?: string;
+  altProfile?: WeaponAltProfile;
 }
 
 export interface ArmorItem {
@@ -605,8 +636,15 @@ export interface LastingInjury {
   id: string;
   name: string;
   effect: string;
+  d66Range?: string;
+  d66Roll?: number;
   statPenalty?: Partial<FighterStats>;
   inRecovery?: boolean;
+  criticalInjury?: boolean;
+  memorableDeath?: boolean;
+  recoveryCost?: number;
+  xpBonus?: number;
+  bitterEnmity?: boolean;
 }
 
 export interface Fighter {
@@ -642,6 +680,8 @@ export interface Fighter {
   kills: number;
   injuries: LastingInjury[];
   inRecovery: boolean;
+  criticalInjury?: boolean;
+  criticalMedicalCost?: number;
   skills: string[];
   careerStats?: FighterCareerStats;
 }
@@ -853,10 +893,19 @@ export interface SkirmishFighter {
   weapons: Weapon[];
   armorId?: string;
   selectedWeaponId: string;
+  selectedMeleeWeaponId?: string;
+  meleeAttackMode?: 'single' | 'split';
+  weaponModes?: Record<string, 'primary' | 'alt'>;
+  spentSingleShotIds?: string[];
+  depletedLimitedAttachments?: WeaponAttachmentId[];
   outOfAmmoIds: string[];
   condition: FighterCondition;
   onFire?: boolean;
   concussed?: boolean;
+  webbed?: boolean;
+  blind?: boolean;
+  insane?: boolean;
+  isSentry?: boolean;
   onOverwatch?: boolean;
   carryingLoot?: boolean;
   stimmed?: boolean;
@@ -984,10 +1033,47 @@ export interface SkirmishVfxEvent {
   isWyrd?: boolean;
   isHighGround?: boolean;
   isExecution?: boolean;
+  isWeb?: boolean;
+  isFlash?: boolean;
+  isInsane?: boolean;
+  isDrag?: boolean;
+  isScatter?: boolean;
+  scatterFrom?: { x: number; y: number; z: number };
+  isNerveFail?: boolean;
+  isAlarm?: boolean;
+  isGraviton?: boolean;
+  isPerils?: boolean;
+  isPsychicDeny?: boolean;
+  isStrayShot?: boolean;
+  isWallSlam?: boolean;
+  isDoorBreach?: boolean;
+  isTrapBlast?: boolean;
+  denyFrom?: { x: number; y: number; z: number };
   weaponName?: string;
   killerName?: string;
   victimName?: string;
   secondaryPoints?: { x: number; y: number; z: number }[];
+}
+
+export interface GravitonZone {
+  id: string;
+  x: number;
+  z: number;
+  elevation: number;
+  roundsLeft: number;
+}
+
+export type BoobyTrapType = 'frag' | 'gas' | 'melta';
+
+export interface BoobyTrap {
+  id: string;
+  x: number;
+  z: number;
+  elevation: number;
+  ownerTeam: 'player' | 'enemy';
+  type: BoobyTrapType;
+  revealed: boolean;
+  triggered: boolean;
 }
 
 export interface SkirmishState {
@@ -1021,6 +1107,11 @@ export interface SkirmishState {
   enemyObjectivesHeld: number;
   // Interactive terrain, mission mechanics & smoke
   doorStates: Record<string, boolean>; // "x,z" => true if CLOSED/SEALED
+  doorLocked?: Record<string, boolean>; // "x,z" => true if Mag-Locked (requires Hack or Breach)
+  doorHp?: Record<string, number>; // "x,z" => remaining wounds (default 4, T5, 4+ Sv)
+  doorBreached?: Record<string, boolean>; // "x,z" => permanently blown open
+  boobyTraps?: BoobyTrap[];
+  trapsRemainingToPlace?: { player: number; enemy: number };
   lootedTiles: string[]; // "x,z" of looted caskets
   lootExtracted: { player: number; enemy: number };
   escapedFighters: { player: number; enemy: number };
@@ -1083,6 +1174,7 @@ export interface SkirmishState {
   activeBadzoneEvent?: ActiveBadzoneEvent | null;
   toxicGasClouds?: ToxicGasCloud[];
   swarmHazards?: SwarmHazard[];
+  gravitonZones?: GravitonZone[];
   acidRainActive?: boolean;
   quakeTriggerSeq?: number;
   // New scenario state (Rescue Mission, Caravan Heist, King of the Spire, Border Dispute)
@@ -1091,6 +1183,11 @@ export interface SkirmishState {
   captiveExtracted?: boolean;
   spirePoints?: { player: number; enemy: number };
   bountyKills?: { player: number; enemy: number };
+  // Stealth Sentry Patrols & Alarm State (Sneak Attack, Rescue Mission, Sabotage)
+  stealthMode?: boolean;
+  alarmRaised?: boolean;
+  alarmRound?: number;
+  alarmReason?: string;
   status: 'active' | 'victory' | 'defeat';
   endReason?: string;
   logs: CombatLogEntry[];
@@ -1149,6 +1246,7 @@ export interface CampaignPlayerGang {
   roster: Fighter[];
   stashWeapons: string[];
   capturedFighters?: CapturedFighterRecord[];
+  enemyCaptives?: CapturedFighterRecord[];
   rareTradeRoll?: number;
   hangersOn?: HangerOnId[];
   alignment?: GangAlignment;
@@ -1163,6 +1261,7 @@ export interface CampaignPlayerGang {
   outcastArchetype?: OutcastArchetypeId | null;
   houseFavoursUsedCycle?: number;
   dataCrystals?: number;
+  postBattleActionsUsed?: Record<string, string>;
 }
 
 export interface CampaignState {
@@ -1183,6 +1282,7 @@ export interface CampaignState {
   roster: Fighter[];
   stashWeapons: string[]; // owned weapon IDs in stash
   capturedFighters?: CapturedFighterRecord[];
+  enemyCaptives?: CapturedFighterRecord[];
   rareTradeRoll?: number;
   hangersOn?: HangerOnId[];
   alignment?: GangAlignment;
@@ -1197,6 +1297,7 @@ export interface CampaignState {
   outcastArchetype?: OutcastArchetypeId | null;
   houseFavoursUsedCycle?: number;
   dataCrystals?: number;
+  postBattleActionsUsed?: Record<string, string>;
   underhellsThreat?: number;
   territories: Territory[];
   rivals: RivalGang[];
@@ -1210,7 +1311,9 @@ export interface PostBattleGangSummary {
   creditsEarned: number;
   reputationDelta: number;
   capturedFighterName?: string;
+  enemyCapturedName?: string;
   rescuedFighterName?: string;
+  promotedLeaderName?: string;
   subPlotSummary?: string;
   guildTestSummary?: string;
   factionNote?: string;
@@ -1221,6 +1324,9 @@ export interface PostBattleGangSummary {
     kills: number;
     injuryRolled?: LastingInjury;
     recoveredFromPrior?: boolean;
+    died?: boolean;
+    criticalInjury?: boolean;
+    medicalCost?: number;
   }[];
 }
 
@@ -1235,6 +1341,8 @@ export interface PostBattleReport {
   claimedByName?: string;
   creditsEarned: number;
   reputationDelta: number;
+  enemyCapturedName?: string;
+  promotedLeaderName?: string;
   subPlotSummary?: string;
   guildTestSummary?: string;
   factionNote?: string;
@@ -1245,6 +1353,9 @@ export interface PostBattleReport {
     kills: number;
     injuryRolled?: LastingInjury;
     recoveredFromPrior?: boolean;
+    died?: boolean;
+    criticalInjury?: boolean;
+    medicalCost?: number;
   }[];
   attackerSummary?: PostBattleGangSummary;
   defenderSummary?: PostBattleGangSummary;

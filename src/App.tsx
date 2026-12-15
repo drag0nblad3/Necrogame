@@ -21,8 +21,10 @@ import {
   getActiveCampaignPlayer,
   getCampaignPlayers,
   getGangOwnedTerritoryIds,
+  getPostBattleOfficerSlots,
   isHotSeatCampaign,
   loadCampaign,
+  payMedicalEscortForFighter,
   resolvePostBattle,
   saveCampaign,
 } from './game/campaignLogic';
@@ -204,9 +206,22 @@ export default function App() {
     const activePlayer = getActiveCampaignPlayer(campaign);
 
     // Inject 1-battle hired Dramatis Personae mercenary into player deployment roster
-    const deployedPlayerRoster = activePlayer.hiredDramatis
-      ? [...activePlayer.roster, createDramatisFighter(activePlayer.hiredDramatis)]
+    const dramatisFighter = activePlayer.hiredDramatis
+      ? createDramatisFighter(activePlayer.hiredDramatis)
+      : null;
+    const deployedPlayerRoster = dramatisFighter
+      ? [...activePlayer.roster, dramatisFighter]
       : activePlayer.roster;
+    const selectedCrewIds =
+      briefing.selectedCrewIds && briefing.selectedCrewIds.length > 0
+        ? dramatisFighter
+          ? [...briefing.selectedCrewIds, dramatisFighter.id]
+          : briefing.selectedCrewIds
+        : undefined;
+    const draftedTactics =
+      briefing.draftedTacticsIds && briefing.draftedTacticsIds.length > 0
+        ? briefing.draftedTacticsIds
+        : undefined;
 
     // Determine defender: another human player (Hot-Seat PvP) OR an AI rival
     const defenderHuman = options?.defenderPlayerId
@@ -249,6 +264,9 @@ export default function App() {
         badzoneCondition: briefing.badzoneCondition,
         badzoneEventsEnabled: briefing.badzoneEventsEnabled,
         playerSubPlotId: briefing.subPlotId,
+        playerHouseCards: draftedTactics,
+        selectedCrewIds,
+        stealthMode: false,
         playerGuildAlliance: activeGuildId,
         enemyGuildAlliance: defenderGuildId,
         playerChaosPatron: activePlayer.chaosPatron ?? null,
@@ -306,6 +324,9 @@ export default function App() {
         badzoneCondition: briefing.badzoneCondition,
         badzoneEventsEnabled: briefing.badzoneEventsEnabled,
         playerSubPlotId: briefing.subPlotId,
+        playerHouseCards: draftedTactics,
+        selectedCrewIds,
+        stealthMode: false,
         playerGuildAlliance: activeGuildId,
         playerChaosPatron: activePlayer.chaosPatron ?? null,
         playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
@@ -353,6 +374,9 @@ export default function App() {
       badzoneCondition: briefing.badzoneCondition,
       badzoneEventsEnabled: briefing.badzoneEventsEnabled,
       playerSubPlotId: briefing.subPlotId,
+      playerHouseCards: draftedTactics,
+      selectedCrewIds,
+      stealthMode: briefing.stealthMode,
       playerGuildAlliance: activeGuildId,
       playerChaosPatron: activePlayer.chaosPatron ?? null,
       playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
@@ -742,6 +766,7 @@ export default function App() {
         return (
           <PreBattleBriefingModal
             territoryName={terr.name}
+            missionId={terr.missionId || 'stand_off'}
             missionName={missionDef.name}
             missionSummary={missionDef.summary}
             playerHouseId={activePlayer.houseId}
@@ -749,6 +774,15 @@ export default function App() {
             enemyHouseId={enemyHouseId}
             enemyGangName={enemyGangName}
             defaultBadzone={terr.badzoneCondition || 'standard'}
+            roster={activePlayer.roster}
+            deployCap={
+              pendingBriefing.options?.boardSize === 'compact'
+                ? 5
+                : pendingBriefing.options?.boardSize === 'large'
+                ? 9
+                : 7
+            }
+            isHotseat={Boolean(defenderHuman)}
             guildAlliance={
               activePlayer.guildAlliance && !activePlayer.guildAlliance.brokePact
                 ? activePlayer.guildAlliance.guildId
@@ -768,6 +802,16 @@ export default function App() {
       {postBattleReport && (
         <PostBattleModal
           report={postBattleReport}
+          credits={campaign ? getActiveCampaignPlayer(campaign).credits : undefined}
+          readyOfficerCount={
+            campaign ? getPostBattleOfficerSlots(getActiveCampaignPlayer(campaign)).remaining : undefined
+          }
+          onPayMedicalEscort={(fighterId) => {
+            if (!campaign) return;
+            const updated = payMedicalEscortForFighter(campaign, fighterId);
+            saveCampaign(updated);
+            setCampaign(updated);
+          }}
           onContinue={() => setPostBattleReport(null)}
         />
       )}

@@ -425,6 +425,10 @@ export interface MiniatureConditionVisuals {
   injuredBeacon: THREE.Group;
   injuredRing: THREE.Mesh;
   stunGroup: THREE.Group;
+  webbedGroup: THREE.Group;
+  blindGroup: THREE.Group;
+  insaneGroup: THREE.Group;
+  sentryCone: THREE.Group;
 }
 
 export interface MiniatureHandle {
@@ -3735,6 +3739,158 @@ function createConditionVisualRig(
   }
   stunGroup.visible = false;
 
+  // 4. WEBBED: Monofilament silk cocoon strands wrapping torso & base
+  const webbedGroup = new THREE.Group();
+  const webSilkMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.75,
+    roughness: 0.25,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.84,
+  });
+  const webShellMat = new THREE.MeshBasicMaterial({
+    color: 0xbae6fd,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const cocoonR = Math.max(0.32, baseRadius * 0.78);
+  const cocoonH = isBruteRole ? 1.05 : 0.82;
+  const cocoonShell = new THREE.Mesh(
+    new THREE.CylinderGeometry(cocoonR * 0.85, cocoonR * 1.02, cocoonH, 14, 1, true),
+    webShellMat
+  );
+  cocoonShell.position.y = cocoonH * 0.52;
+  webbedGroup.add(cocoonShell);
+  const strandAngles: [number, number, number, number][] = [
+    [0.24, 0.22, 0.35, 0.18],
+    [0.42, -0.35, 0.15, -0.32],
+    [0.58, 0.44, -0.25, 0.28],
+    [0.74, -0.28, -0.38, -0.22],
+    [0.9, 0.32, 0.22, 0.36],
+  ];
+  for (const [sy, rx, ry, rz] of strandAngles) {
+    const strand = new THREE.Mesh(
+      new THREE.TorusGeometry(cocoonR * (0.94 + (sy - 0.5) * 0.12), 0.022, 6, 22),
+      webSilkMat
+    );
+    strand.position.y = sy * (isBruteRole ? 1.18 : 0.92);
+    strand.rotation.set(Math.PI / 2 + rx, ry, rz);
+    webbedGroup.add(strand);
+  }
+  const webRing = new THREE.Mesh(
+    new THREE.RingGeometry(baseRadius + 0.01, baseRadius + 0.09, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  webRing.rotation.x = -Math.PI / 2;
+  webRing.position.y = 0.039;
+  webbedGroup.add(webRing);
+  webbedGroup.visible = false;
+
+  // 5. BLIND (PHOTON FLASH): Radiant white-gold starburst halo & orbiting dazzle shards at head level
+  const blindGroup = new THREE.Group();
+  blindGroup.position.y = Math.max(1.18, topY + 0.08);
+  const flashMat = new THREE.MeshStandardMaterial({
+    color: 0xfef9c3,
+    emissive: 0xfacc15,
+    emissiveIntensity: 2.2,
+    roughness: 0.12,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const flashRing = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.016, 8, 24), flashMat);
+  flashRing.rotation.x = Math.PI / 2;
+  blindGroup.add(flashRing);
+  const rayGeo = new THREE.OctahedronGeometry(0.055, 0);
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    const ray = new THREE.Mesh(rayGeo, flashMat);
+    ray.position.set(Math.cos(a) * 0.28, 0, Math.sin(a) * 0.28);
+    ray.scale.set(0.65, 1.85, 0.65);
+    blindGroup.add(ray);
+  }
+  blindGroup.visible = false;
+
+  // 6. INSANE (SCARE GAS / MADNESS): Twisting magenta-violet eldritch rings & jittering shards
+  const insaneGroup = new THREE.Group();
+  insaneGroup.position.y = Math.max(1.12, topY + 0.04);
+  const insaneMatA = new THREE.MeshStandardMaterial({
+    color: 0xf0abfc,
+    emissive: 0xc026d3,
+    emissiveIntensity: 2.1,
+    roughness: 0.18,
+    metalness: 0.2,
+  });
+  const insaneMatB = new THREE.MeshStandardMaterial({
+    color: 0xfda4af,
+    emissive: 0xe11d48,
+    emissiveIntensity: 1.8,
+    roughness: 0.2,
+    metalness: 0.2,
+  });
+  const madRingA = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.014, 8, 28), insaneMatA);
+  madRingA.rotation.set(0.65, 0.2, 0.35);
+  const madRingB = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.012, 8, 24), insaneMatB);
+  madRingB.rotation.set(-0.72, 0.45, -0.4);
+  insaneGroup.add(madRingA, madRingB);
+  insaneGroup.visible = false;
+
+  // 7. STEALTH SENTRY VISION CONE: Translucent amber 100° forward patrol cone on ground plane (+Z facing)
+  const sentryCone = new THREE.Group();
+  const coneRadius = 7.6;
+  const coneHalfAngle = Math.PI * 0.29;
+  const coneShape = new THREE.Shape();
+  coneShape.moveTo(0, 0);
+  const coneSegs = 16;
+  for (let i = 0; i <= coneSegs; i++) {
+    const a = -coneHalfAngle + (i / coneSegs) * coneHalfAngle * 2;
+    coneShape.lineTo(Math.sin(a) * coneRadius, Math.cos(a) * coneRadius);
+  }
+  coneShape.closePath();
+  const coneFill = new THREE.Mesh(
+    new THREE.ShapeGeometry(coneShape),
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.13,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  // Rotate Shape (XY plane where +Y is cone forward) onto XZ ground plane where +Z is miniature forward
+  coneFill.rotation.x = Math.PI / 2;
+  coneFill.position.y = 0.052;
+  sentryCone.add(coneFill);
+
+  const coneRimPoints: THREE.Vector3[] = [new THREE.Vector3(0, 0.06, 0)];
+  for (let i = 0; i <= coneSegs; i++) {
+    const a = -coneHalfAngle + (i / coneSegs) * coneHalfAngle * 2;
+    coneRimPoints.push(new THREE.Vector3(Math.sin(a) * coneRadius, 0.06, Math.cos(a) * coneRadius));
+  }
+  coneRimPoints.push(new THREE.Vector3(0, 0.06, 0));
+  const coneRimGeo = new THREE.BufferGeometry().setFromPoints(coneRimPoints);
+  const coneRim = new THREE.Line(
+    coneRimGeo,
+    new THREE.LineBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    })
+  );
+  sentryCone.add(coneRim);
+  sentryCone.visible = false;
+
   return {
     pinnedGroup,
     pinnedChevrons,
@@ -3743,6 +3899,10 @@ function createConditionVisualRig(
     injuredBeacon,
     injuredRing,
     stunGroup,
+    webbedGroup,
+    blindGroup,
+    insaneGroup,
+    sentryCone,
   };
 }
 
@@ -3769,6 +3929,19 @@ export function animateConditionVisuals(handle: MiniatureHandle, elapsed: number
   if (cv.stunGroup.visible) {
     cv.stunGroup.rotation.y = elapsed * 3.2;
   }
+  if (cv.webbedGroup.visible) {
+    const tight = 1 + Math.sin(elapsed * 2.2 + handle.bobPhase) * 0.03;
+    cv.webbedGroup.scale.set(tight, 1, tight);
+  }
+  if (cv.blindGroup.visible) {
+    cv.blindGroup.rotation.y = -elapsed * 4.4;
+    const flashPulse = 1 + Math.sin(elapsed * 8.5 + handle.bobPhase) * 0.12;
+    cv.blindGroup.scale.set(flashPulse, flashPulse, flashPulse);
+  }
+  if (cv.insaneGroup.visible) {
+    cv.insaneGroup.rotation.y = elapsed * 2.7;
+    cv.insaneGroup.rotation.z = Math.sin(elapsed * 4.1 + handle.bobPhase) * 0.28;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3787,6 +3960,12 @@ function buildStatusPlateTexture(
     const isPlayer = fighter.team === 'player';
     const borderCol = selected
       ? '#facc15'
+      : fighter.webbed
+      ? '#67e8f9'
+      : fighter.insane
+      ? '#e879f9'
+      : fighter.blind
+      ? '#fef08a'
       : fighter.broken
       ? '#c084fc'
       : fighter.onFire
@@ -3795,6 +3974,8 @@ function buildStatusPlateTexture(
       ? '#fbbf24'
       : fighter.onOverwatch
       ? '#22d3ee'
+      : fighter.isSentry
+      ? '#f59e0b'
       : fighter.psychicShroud
       ? '#818cf8'
       : fighter.condition === 'seriously_injured'
@@ -3820,10 +4001,18 @@ function buildStatusPlateTexture(
 
     ctx.beginPath();
     ctx.arc(28, 30, 7, 0, Math.PI * 2);
-    ctx.fillStyle = fighter.broken
+    ctx.fillStyle = fighter.webbed
+      ? '#67e8f9'
+      : fighter.insane
+      ? '#e879f9'
+      : fighter.blind
+      ? '#fef08a'
+      : fighter.broken
       ? '#c084fc'
       : fighter.onOverwatch
       ? '#22d3ee'
+      : fighter.isSentry
+      ? '#f59e0b'
       : fighter.activated
       ? '#64748b'
       : isPlayer
@@ -3840,7 +4029,16 @@ function buildStatusPlateTexture(
 
     let tag = fighter.activated ? 'DONE' : `${fighter.actionsRemaining}AP`;
     let tagCol = fighter.activated ? '#64748b' : '#e89b2d';
-    if (fighter.broken) {
+    if (fighter.webbed) {
+      tag = 'WEB';
+      tagCol = '#67e8f9';
+    } else if (fighter.insane) {
+      tag = 'INS';
+      tagCol = '#e879f9';
+    } else if (fighter.blind) {
+      tag = 'BLND';
+      tagCol = '#fef08a';
+    } else if (fighter.broken) {
       tag = 'BRK';
       tagCol = '#d8b4fe';
     } else if (fighter.onFire) {
@@ -3851,6 +4049,9 @@ function buildStatusPlateTexture(
       tagCol = '#f87171';
     } else if (fighter.carryingLoot) {
       tag = 'LOOT';
+      tagCol = '#fbbf24';
+    } else if (fighter.isSentry) {
+      tag = 'SNTY';
       tagCol = '#fbbf24';
     } else if (fighter.onOverwatch) {
       tag = 'OW';
@@ -3905,7 +4106,7 @@ export function updateMiniatureStatusPlate(
   fighter: SkirmishFighter,
   selected: boolean
 ) {
-  const key = `${fighter.name}|${fighter.currentWounds}/${fighter.stats.w}|${fighter.condition}|${fighter.activated}|${fighter.actionsRemaining}|${Boolean(fighter.onFire)}|${Boolean(fighter.concussed)}|${Boolean(fighter.aimed)}|${Boolean(fighter.onOverwatch)}|${Boolean(fighter.carryingLoot)}|${Boolean(fighter.stimmed)}|${Boolean(fighter.broken)}|${Boolean(fighter.psychicShroud)}|${Boolean(fighter.disarmed)}|${selected}`;
+  const key = `${fighter.name}|${fighter.currentWounds}/${fighter.stats.w}|${fighter.condition}|${fighter.activated}|${fighter.actionsRemaining}|${Boolean(fighter.onFire)}|${Boolean(fighter.concussed)}|${Boolean(fighter.webbed)}|${Boolean(fighter.blind)}|${Boolean(fighter.insane)}|${Boolean(fighter.isSentry)}|${Boolean(fighter.aimed)}|${Boolean(fighter.onOverwatch)}|${Boolean(fighter.carryingLoot)}|${Boolean(fighter.stimmed)}|${Boolean(fighter.broken)}|${Boolean(fighter.psychicShroud)}|${Boolean(fighter.disarmed)}|${selected}`;
   if (handle.statusPlateKey === key) return;
   handle.statusPlateKey = key;
   const mat = handle.statusPlate.material as THREE.SpriteMaterial;
@@ -5930,7 +6131,11 @@ varying vec3 vMiniViewPos;`
     group.add(
       conditionVisuals.pinnedGroup,
       conditionVisuals.injuredGroup,
-      conditionVisuals.stunGroup
+      conditionVisuals.stunGroup,
+      conditionVisuals.webbedGroup,
+      conditionVisuals.blindGroup,
+      conditionVisuals.insaneGroup,
+      conditionVisuals.sentryCone
     );
 
     const initPlateTex = buildStatusPlateTexture(fighter, false);
@@ -11234,7 +11439,11 @@ varying vec3 vMiniViewPos;`
   group.add(
     conditionVisuals.pinnedGroup,
     conditionVisuals.injuredGroup,
-    conditionVisuals.stunGroup
+    conditionVisuals.stunGroup,
+    conditionVisuals.webbedGroup,
+    conditionVisuals.blindGroup,
+    conditionVisuals.insaneGroup,
+    conditionVisuals.sentryCone
   );
 
   return {

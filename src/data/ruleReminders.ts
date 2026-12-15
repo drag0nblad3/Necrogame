@@ -112,6 +112,16 @@ export function getWeaponReminder(
     };
   });
 
+  if (weapon.altProfile) {
+    const ap = weapon.altProfile;
+    subItems.unshift({
+      title: `Alt Mode: ${ap.label} (${ap.shortRange * 2}"/${ap.longRange * 2}")`,
+      detail: `S${ap.strength} · AP ${ap.ap === 0 ? '—' : ap.ap} · D${ap.damage} · Ammo ${ap.ammo}+${
+        ap.traits.length > 0 ? ` · ${ap.traits.join(', ')}` : ''
+      }. Toggle inline in the combat weapon bar.`,
+    });
+  }
+
   if (attachments && attachments.length > 0) {
     for (const aid of attachments) {
       const att = WEAPON_ATTACHMENTS[aid];
@@ -561,6 +571,78 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
     title: 'Chrono-Slowed',
     summary: 'Locked in sluggish time: -1 Move and -2 to Hit on ranged attacks until next round.',
   },
+  booby_trap: {
+    kind: 'Zone Mortalis Hazard',
+    title: 'Booby Trap (Frag / Gas / Melta)',
+    summary:
+      'Hidden corridor mine planted during Deployment. Enemy fighters within 2 tiles spot it and can Disarm adjacent traps (Intelligence check); moving within 1 tile triggers immediate detonation.',
+  },
+  door_breach: {
+    kind: 'Zone Mortalis Bulkhead',
+    title: 'Mag-Locked / Breachable Blast Door',
+    summary:
+      'Sealed Zone Mortalis doors have T5, 4 Wounds, and a 4+ Save. Adjacent fighters can Mag-Lock or Hack terminals (Intelligence check), or shoot/force-breach the door permanently open.',
+  },
+  wall_slam: {
+    kind: 'Knockback Impact',
+    title: 'Wall-Slam (+1 Damage)',
+    summary:
+      'When Knockback drives a fighter into a solid wall, pillar, or sealed bulkhead door that blocks movement, they suffer +1 bonus Damage and are automatically Pinned.',
+  },
+  webbed: {
+    kind: 'Status Condition',
+    title: 'Webbed',
+    summary:
+      'Trapped in high-tensile silk cocoon. Cannot Move, Shoot, or Fight normally — spend 1 AP to Struggle Free (or test escape/suffocation in the End Phase; Web Solvent grants +2). Vulnerable to Coup de Grâce.',
+  },
+  blind: {
+    kind: 'Status Condition',
+    title: 'Blind (Photon Flash)',
+    summary:
+      'Dazzled by a Flash detonation: loses Ready marker and cannot act until vision clears in the End Phase. Photo-Goggles grant immunity.',
+  },
+  insane: {
+    kind: 'Status Condition',
+    title: 'Insane',
+    summary:
+      'Overwhelmed by terror or scare gas: must roll D6 on activation (1–2 flee, 3–4 attack nearest fighter, 5–6 act normally). Tests Cool in the End Phase to recover.',
+  },
+  sentry: {
+    kind: 'Stealth Patrol',
+    title: 'Unaware Sentry',
+    summary:
+      'Patrolling defender watching a 100° amber vision cone. Entering their cone, firing loud weapons (without Gunshroud), Blast ordnance, or failing to kill them in melee raises the Sector Alarm.',
+  },
+  stealth_alarm: {
+    kind: 'Mission State',
+    title: 'Stealth & Sector Alarm',
+    summary:
+      'Defenders patrol as Sentries until alerted. Use Silent/Gunshroud shots, Web, or clean melee takedowns to stay undetected before the Alarm wakes the whole gang.',
+  },
+  graviton_well: {
+    kind: 'Battlefield Hazard',
+    title: 'Graviton Well (Difficult Terrain)',
+    summary:
+      'Residual gravity distortion created by a Graviton Pulse blast. Costs 2× movement points to step into or through until dispersing in the End Phase.',
+  },
+  perils: {
+    kind: 'Psychic Backlash',
+    title: 'Perils of the Warp',
+    summary:
+      'Rolling doubles (1+1 or 6+6) when manifesting a Wyrd Power rips open the warp: double 1s fail and strike the caster; double 6s Supercharge the power with backlash.',
+  },
+  psychic_deny: {
+    kind: 'Psychic Counter',
+    title: 'Psychic Deny',
+    summary:
+      'Any standing rival Psyker within 18" (9 tiles) automatically contests manifested Wyrd Powers with a 2D6 Willpower roll-off to negate the cast.',
+  },
+  stray_shot: {
+    kind: 'Line-of-Fire Hazard',
+    title: 'Stray Shot Risk',
+    summary:
+      'A fighter stands directly along the firing line. If this shot misses its intended target, a 4+ Stray Shot check deflects the round into the intervening fighter.',
+  },
 };
 
 export function getStatusReminder(statusKey: string): RuleReminderContent | null {
@@ -593,6 +675,10 @@ export function getFighterInspectionReminder(
   else statusTags.push(`${fighter.actionsRemaining} AP Ready`);
 
   if (fighter.onFire) statusTags.push('On Fire');
+  if (fighter.webbed) statusTags.push('Webbed');
+  if (fighter.blind) statusTags.push('Blind');
+  if (fighter.insane) statusTags.push('Insane');
+  if (fighter.isSentry) statusTags.push('Sentry');
   if (fighter.concussed) statusTags.push('Concussed');
   if (fighter.broken) statusTags.push('Broken');
   if (fighter.onOverwatch) statusTags.push('Overwatch');
@@ -994,6 +1080,50 @@ export function getBattlefieldTileReminder(
     subItems.push({
       title: `Ash Storm (${state.ashStormRounds} rd left)`,
       detail: 'Caps Line of Sight to 12" (6 tiles) and imposes -1 to Hit for non-Nomads without optics.',
+    });
+  }
+
+  const activeGravWell = (state.gravitonZones || []).find(
+    (g) => Math.hypot(g.x - tile.x, g.z - tile.z) <= 1.25 && Math.abs(g.elevation - tile.elevation) <= 1
+  );
+  if (activeGravWell) {
+    subItems.push({
+      title: `Active Graviton Well (${activeGravWell.roundsLeft} rd left)`,
+      detail: 'Crushing gravity distortion — Difficult Terrain costing 2× Movement to cross.',
+    });
+  }
+
+  const tileKey = `${tile.x},${tile.z}`;
+  if (tile.propType === 'doorway') {
+    const breached = Boolean(state.doorBreached?.[tileKey]);
+    const locked = Boolean(state.doorLocked?.[tileKey]);
+    const hp = state.doorHp?.[tileKey] ?? 4;
+    subItems.push({
+      title: breached
+        ? 'Breached Bulkhead'
+        : locked
+        ? `Mag-Locked Blast Door (W${hp}/4 · T5 · 4+ Sv)`
+        : `Zone Mortalis Blast Door (W${hp}/4 · T5 · 4+ Sv)`,
+      detail: breached
+        ? 'Blasted permanently open — clear passage and Line of Sight.'
+        : locked
+        ? 'Secured by mag-locks. Adjacent fighters must Hack (Intelligence check) or Shoot/Force-Breach to pass.'
+        : 'Can be Opened, Sealed, Mag-Locked, or Breached by firepower.',
+    });
+  }
+
+  const visibleTrap = (state.boobyTraps || []).find(
+    (t) => !t.triggered && t.x === tile.x && t.z === tile.z && (t.ownerTeam === 'player' || t.revealed)
+  );
+  if (visibleTrap) {
+    subItems.push({
+      title: `${visibleTrap.type.toUpperCase()} Booby Trap (${visibleTrap.ownerTeam === 'player' ? 'Friendly' : 'Spotted Enemy'})`,
+      detail:
+        visibleTrap.type === 'melta'
+          ? 'S8 AP-4 D3 Melta mine — triggers when an opposing fighter enters within 1 tile.'
+          : visibleTrap.type === 'gas'
+          ? 'Toxic Gas trap — deals Gas hit and leaves a lingering sump cloud.'
+          : 'Frag mine — S3 Blast + Knockback detonation on proximity.',
     });
   }
 

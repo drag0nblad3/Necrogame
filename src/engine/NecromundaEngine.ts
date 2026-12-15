@@ -536,6 +536,8 @@ export class NecromundaEngine {
   private hazardsGroup = new THREE.Group();
   private toxicGasMeshes = new Map<string, THREE.Group>();
   private swarmMeshes = new Map<string, THREE.Group>();
+  private gravitonMeshes = new Map<string, THREE.Group>();
+  private boobyTrapMeshes = new Map<string, THREE.Group>();
   private rescueCageGroup: THREE.Group | null = null;
   private rescueCageBars: THREE.Mesh[] = [];
   private rescueCageFreed = false;
@@ -1342,12 +1344,23 @@ export class NecromundaEngine {
   };
 
   public syncWorldProps(state: SkirmishState) {
-    // 1. Sync Zone Mortalis Blast Door states (red lamp = sealed, green lamp = open)
+    // 1. Sync Zone Mortalis Blast Door states (crimson = mag-locked, red = sealed, green = open, hidden = breached)
     this.terrain.doorMeshes.forEach((rig, key) => {
-      const isClosed = Boolean(state.doorStates[key]);
+      const isBreached = Boolean(state.doorBreached?.[key]);
+      const isClosed = !isBreached && Boolean(state.doorStates[key]);
+      const isLocked = !isBreached && Boolean(state.doorLocked?.[key]);
       rig.targetClosed = isClosed;
-      rig.lampMat.color.setHex(isClosed ? 0xef4444 : 0x22c55e);
-      rig.lampMat.emissive.setHex(isClosed ? 0xef4444 : 0x22c55e);
+      rig.slab.visible = !isBreached;
+      const lampHex = isBreached
+        ? 0x334155
+        : isLocked
+        ? 0xf43f5e
+        : isClosed
+        ? 0xef4444
+        : 0x22c55e;
+      rig.lampMat.color.setHex(lampHex);
+      rig.lampMat.emissive.setHex(lampHex);
+      rig.lampMat.emissiveIntensity = isBreached ? 0.1 : isLocked ? 2.4 : 1.3;
     });
 
     // 2. Sync Looted Caskets (hide picked-up objective beacons)
@@ -1523,6 +1536,203 @@ export class NecromundaEngine {
 
       this.hazardsGroup.add(grp);
       this.toxicGasMeshes.set(gas.id, grp);
+    });
+
+    // 5b. Sync 3D Graviton Pulse Gravity Wells (2x Move Difficult Terrain)
+    const gravList = state.gravitonZones || [];
+    const activeGravIds = new Set(gravList.map((g) => g.id));
+    this.gravitonMeshes.forEach((grp, id) => {
+      if (!activeGravIds.has(id)) {
+        this.hazardsGroup.remove(grp);
+        grp.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+            else o.material.dispose();
+          }
+        });
+        this.gravitonMeshes.delete(id);
+      }
+    });
+    gravList.forEach((zone) => {
+      if (this.gravitonMeshes.has(zone.id)) return;
+      const grp = new THREE.Group();
+      const pos = tileToWorld(zone.x, zone.z, zone.elevation, this.arena);
+      grp.position.copy(pos);
+
+      const outerRing = new THREE.Mesh(
+        new THREE.RingGeometry(1.38, 1.98, 32),
+        new THREE.MeshBasicMaterial({
+          color: 0x6366f1,
+          transparent: true,
+          opacity: 0.48,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        })
+      );
+      outerRing.rotation.x = -Math.PI / 2;
+      outerRing.position.y = 0.05;
+      outerRing.userData = { gravSpin: 0.85 };
+      grp.add(outerRing);
+
+      const innerRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.68, 1.08, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0xa855f7,
+          transparent: true,
+          opacity: 0.56,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        })
+      );
+      innerRing.rotation.x = -Math.PI / 2;
+      innerRing.position.y = 0.07;
+      innerRing.userData = { gravSpin: -1.45 };
+      grp.add(innerRing);
+
+      const coreDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(0.65, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0x312e81,
+          transparent: true,
+          opacity: 0.44,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        })
+      );
+      coreDisc.rotation.x = -Math.PI / 2;
+      coreDisc.position.y = 0.04;
+      grp.add(coreDisc);
+
+      const gravHalo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.95, 0.032, 8, 28),
+        new THREE.MeshBasicMaterial({
+          color: 0x818cf8,
+          transparent: true,
+          opacity: 0.65,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      gravHalo.rotation.x = Math.PI / 2;
+      gravHalo.position.y = 0.28;
+      gravHalo.userData = { gravPulse: true };
+      grp.add(gravHalo);
+
+      this.hazardsGroup.add(grp);
+      this.gravitonMeshes.set(zone.id, grp);
+    });
+
+    // 5c. Sync 3D Booby Trap Mines (friendly traps always visible; enemy traps appear when revealed)
+    const visibleTraps = (state.boobyTraps || []).filter(
+      (t) => !t.triggered && (t.ownerTeam === 'player' || t.revealed)
+    );
+    const activeTrapIds = new Set(visibleTraps.map((t) => t.id));
+    this.boobyTrapMeshes.forEach((grp, id) => {
+      if (!activeTrapIds.has(id)) {
+        this.hazardsGroup.remove(grp);
+        grp.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.geometry.dispose();
+            if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+            else o.material.dispose();
+          }
+        });
+        this.boobyTrapMeshes.delete(id);
+      }
+    });
+    visibleTraps.forEach((trap) => {
+      if (this.boobyTrapMeshes.has(trap.id)) return;
+      const grp = new THREE.Group();
+      const pos = tileToWorld(trap.x, trap.z, trap.elevation, this.arena);
+      grp.position.copy(pos);
+
+      const payloadColor =
+        trap.type === 'melta' ? 0xef4444 : trap.type === 'gas' ? 0x22c55e : 0xf59e0b;
+      const ringColor = trap.ownerTeam === 'player' ? payloadColor : 0xf43f5e;
+
+      // Industrial octagonal mine casing
+      const casing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.26, 0.33, 0.1, 8),
+        new THREE.MeshStandardMaterial({
+          color: 0x27272a,
+          metalness: 0.72,
+          roughness: 0.36,
+        })
+      );
+      casing.position.y = 0.05;
+      casing.castShadow = true;
+      casing.receiveShadow = true;
+      grp.add(casing);
+
+      // Central stepped pressure plate
+      const plate = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.15, 0.17, 0.05, 8),
+        new THREE.MeshStandardMaterial({
+          color: 0x52525b,
+          metalness: 0.65,
+          roughness: 0.4,
+        })
+      );
+      plate.position.y = 0.115;
+      grp.add(plate);
+
+      // Color-coded payload charge collar
+      const collar = new THREE.Mesh(
+        new THREE.TorusGeometry(0.21, 0.024, 8, 16),
+        new THREE.MeshStandardMaterial({
+          color: payloadColor,
+          emissive: payloadColor,
+          emissiveIntensity: 1.15,
+          metalness: 0.3,
+          roughness: 0.4,
+        })
+      );
+      collar.rotation.x = Math.PI / 2;
+      collar.position.y = 0.095;
+      grp.add(collar);
+
+      // Center arming LED diode
+      const diode = new THREE.Mesh(
+        new THREE.SphereGeometry(0.045, 8, 6),
+        new THREE.MeshStandardMaterial({
+          color: payloadColor,
+          emissive: payloadColor,
+          emissiveIntensity: 1.8,
+          roughness: 0.2,
+        })
+      );
+      diode.position.y = 0.145;
+      diode.userData = { trapBlink: true };
+      grp.add(diode);
+
+      // Ground perimeter ring (polygonOffset prevents z-fighting)
+      const floorRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.36, 0.45, 24),
+        new THREE.MeshBasicMaterial({
+          color: ringColor,
+          transparent: true,
+          opacity: trap.ownerTeam === 'player' ? 0.52 : 0.75,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        })
+      );
+      floorRing.rotation.x = -Math.PI / 2;
+      floorRing.position.y = 0.03;
+      grp.add(floorRing);
+
+      this.hazardsGroup.add(grp);
+      this.boobyTrapMeshes.set(trap.id, grp);
     });
 
     // 6. Sync Badzone 3D Ripperjack Swarms
@@ -1715,20 +1925,35 @@ export class NecromundaEngine {
     this.fighterWorldPos(f.x, f.z, f.elevation, handle.targetPos, f.id);
     handle.targetFacing = f.facing;
 
-    // Selection ring, Aim reticle, persistent Blaze flames & 3D condition indicators (Pinned / Seriously Injured / Concussed)
+    // Selection ring, Aim reticle, persistent Blaze flames & 3D condition indicators
     handle.selectRing.visible = f.id === selectedFighterId;
     handle.aimRing.visible = Boolean(f.aimed && f.condition === 'standing');
     handle.fireGroup.visible = Boolean(f.onFire);
-    handle.conditionVisuals.pinnedGroup.visible = f.condition === 'pinned';
+    handle.conditionVisuals.pinnedGroup.visible = f.condition === 'pinned' && !f.webbed;
     handle.conditionVisuals.injuredGroup.visible = f.condition === 'seriously_injured';
     handle.conditionVisuals.stunGroup.visible = Boolean(
-      f.concussed && f.condition !== 'seriously_injured'
+      f.concussed && f.condition !== 'seriously_injured' && !f.blind && !f.insane
+    );
+    handle.conditionVisuals.webbedGroup.visible = Boolean(f.webbed);
+    handle.conditionVisuals.blindGroup.visible = Boolean(f.blind && f.condition !== 'seriously_injured');
+    handle.conditionVisuals.insaneGroup.visible = Boolean(f.insane && f.condition !== 'seriously_injured');
+    handle.conditionVisuals.sentryCone.visible = Boolean(
+      f.isSentry && f.condition === 'standing' && !f.blind && !f.webbed && !this.dioramaMode
     );
 
-    // Status ring color: Seriously Injured vs Pinned vs On Fire vs Activated vs Ready
-    if (f.condition === 'seriously_injured') {
+    // Status ring color: Webbed vs Seriously Injured vs Insane vs Blind vs Pinned vs On Fire vs Activated vs Ready
+    if (f.webbed) {
+      handle.statusRingMat.color.setHex(0x67e8f9);
+      handle.statusRingMat.opacity = 0.94;
+    } else if (f.condition === 'seriously_injured') {
       handle.statusRingMat.color.setHex(0xef4444);
       handle.statusRingMat.opacity = 0.92;
+    } else if (f.insane) {
+      handle.statusRingMat.color.setHex(0xd946ef);
+      handle.statusRingMat.opacity = 0.94;
+    } else if (f.blind) {
+      handle.statusRingMat.color.setHex(0xfef08a);
+      handle.statusRingMat.opacity = 0.94;
     } else if (f.condition === 'pinned') {
       handle.statusRingMat.color.setHex(0xfacc15);
       handle.statusRingMat.opacity = 0.92;
@@ -1841,6 +2066,10 @@ export class NecromundaEngine {
       next.conditionVisuals.pinnedGroup.visible = false;
       next.conditionVisuals.injuredGroup.visible = false;
       next.conditionVisuals.stunGroup.visible = false;
+      next.conditionVisuals.webbedGroup.visible = false;
+      next.conditionVisuals.blindGroup.visible = false;
+      next.conditionVisuals.insaneGroup.visible = false;
+      next.conditionVisuals.sentryCone.visible = false;
       next.woundPips.forEach((pip) => {
         pip.visible = false;
       });
@@ -1902,6 +2131,10 @@ export class NecromundaEngine {
           handle.conditionVisuals.pinnedGroup.visible = false;
           handle.conditionVisuals.injuredGroup.visible = false;
           handle.conditionVisuals.stunGroup.visible = false;
+          handle.conditionVisuals.webbedGroup.visible = false;
+          handle.conditionVisuals.blindGroup.visible = false;
+          handle.conditionVisuals.insaneGroup.visible = false;
+          handle.conditionVisuals.sentryCone.visible = false;
           handle.woundPips.forEach((pip) => {
             pip.visible = false;
           });
@@ -3934,6 +4167,194 @@ export class NecromundaEngine {
       });
       secondaryDelay += 0.16;
     }
+    if (ev.isDrag) {
+      // Gleaming taut Harpoon Drag steel cable connecting shooter and pulled target
+      const cableGeo = new THREE.CylinderGeometry(0.032, 0.032, dist, 8);
+      cableGeo.rotateX(Math.PI / 2);
+      const cableMat = new THREE.MeshBasicMaterial({
+        color: 0xe2e8f0,
+        transparent: true,
+        opacity: 0.92,
+      });
+      const cable = new THREE.Mesh(cableGeo, cableMat);
+      cable.position.lerpVectors(_vec3A, _vec3B, 0.5);
+      cable.lookAt(_vec3B);
+      this.addVfxMesh(cable, { life: 0.55, maxLife: 0.55 });
+      this.spawnFloatingCallout(_vec3B, 'HARPOON DRAG!', 'PULLED CLOSER', 0x38bdf8, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isScatter && ev.scatterFrom) {
+      // Blast Scatter deviation arc + glowing amber blast landing ring
+      const scStart = tileToWorld(ev.scatterFrom.x, ev.scatterFrom.z, ev.scatterFrom.y, this.arena);
+      scStart.y += 0.35;
+      const scEnd = _vec3B.clone();
+      scEnd.y = Math.max(0.25, scEnd.y - 0.65);
+      const scMid = scStart.clone().lerp(scEnd, 0.5);
+      scMid.y += 1.05;
+      const scatterCurve = new THREE.QuadraticBezierCurve3(scStart, scMid, scEnd);
+      const scatterTube = new THREE.Mesh(
+        new THREE.TubeGeometry(scatterCurve, 18, 0.045, 6, false),
+        new THREE.MeshBasicMaterial({
+          color: 0xfbbf24,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      this.addVfxMesh(scatterTube, { life: 0.95, maxLife: 0.95 });
+      this.spawnShockwaveRing(scEnd, 0xf59e0b, 0.35, 3.8, 0.65);
+    }
+    if (ev.isFlash) {
+      // Radiant Photon Flash expanding white-gold strobe dome
+      const flashDome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.45, 16, 12),
+        new THREE.MeshBasicMaterial({
+          color: 0xfef9c3,
+          transparent: true,
+          opacity: 0.72,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      flashDome.position.copy(_vec3B);
+      this.addVfxMesh(flashDome, { life: 0.48, maxLife: 0.48, expandRate: 6.2 });
+      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.25, 4.5, 0.52);
+    }
+    if (ev.isWeb) {
+      this.spawnShockwaveRing(_vec3B, 0x67e8f9, 0.22, 3.1, 0.55);
+    }
+    if (ev.isInsane && (!ev.label || !ev.label.toUpperCase().includes('INSANE'))) {
+      this.spawnShockwaveRing(_vec3B, 0xd946ef, 0.22, 3.4, 0.55);
+      this.spawnFloatingCallout(_vec3B, 'INSANE!', 'D6 MADNESS', 0xe879f9, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isNerveFail) {
+      this.spawnFloatingCallout(_vec3B, 'NERVE FAILED!', 'ALLY BROKEN', 0xc084fc, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isGraviton) {
+      this.spawnShockwaveRing(_vec3B, 0x818cf8, 0.3, 4.2, 0.62);
+      this.spawnShockwaveRing(_vec3B, 0xa855f7, 0.18, 2.8, 0.48);
+      this.spawnFloatingCallout(_vec3B, 'GRAV WELL!', '2x MOVE TERRAIN', 0x818cf8, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isStrayShot) {
+      this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.16, 2.4, 0.45);
+    }
+    if (ev.isWallSlam) {
+      this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.2, 3.2, 0.5);
+      for (let s = 0; s < 5; s++) {
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.25, (Math.random() - 0.5) * 0.3)),
+          kind: 'ember',
+          color: 0xfde047,
+          baseScale: 0.22,
+          expandRate: -0.3,
+          life: 0.5,
+          velocity: new THREE.Vector3((Math.random() - 0.5) * 2.6, 1.5 + Math.random() * 1.4, (Math.random() - 0.5) * 2.6),
+          gravity: -1.8,
+          drag: 1.5,
+          maxOpacity: 0.95,
+          fadeInFrac: 0.1,
+          additive: true,
+        });
+      }
+      this.spawnFloatingCallout(_vec3B, 'WALL SLAM!', '+1 BONUS DMG', 0xfbbf24, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isDoorBreach) {
+      const breachDome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.45, 14, 10),
+        new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 0.72,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      breachDome.position.copy(_vec3B);
+      this.addVfxMesh(breachDome, { life: 0.52, maxLife: 0.52, expandRate: 5.5 });
+      this.spawnShockwaveRing(_vec3B, 0xf97316, 0.3, 4.4, 0.58);
+      this.spawnShockwaveRing(_vec3B, 0xfde047, 0.18, 2.8, 0.44);
+    }
+    if (ev.isTrapBlast) {
+      const trapDome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.42, 16, 12),
+        new THREE.MeshBasicMaterial({
+          color: ev.color,
+          transparent: true,
+          opacity: 0.76,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      trapDome.position.copy(_vec3B);
+      this.addVfxMesh(trapDome, { life: 0.5, maxLife: 0.5, expandRate: 6.0 });
+      this.spawnShockwaveRing(_vec3B, ev.color, 0.25, 4.8, 0.6);
+      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.15, 2.9, 0.45);
+    }
+    if (ev.isPerils) {
+      const perilsSphere = new THREE.Mesh(
+        new THREE.SphereGeometry(0.42, 16, 12),
+        new THREE.MeshBasicMaterial({
+          color: 0xe11d48,
+          transparent: true,
+          opacity: 0.68,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      perilsSphere.position.copy(_vec3A);
+      this.addVfxMesh(perilsSphere, { life: 0.56, maxLife: 0.56, expandRate: 5.2 });
+      this.spawnShockwaveRing(_vec3A, 0xe11d48, 0.25, 4.6, 0.65);
+      this.spawnShockwaveRing(_vec3A, 0xc084fc, 0.18, 3.2, 0.52);
+    }
+    if (ev.isPsychicDeny && ev.denyFrom) {
+      const denyStart = tileToWorld(ev.denyFrom.x, ev.denyFrom.z, ev.denyFrom.y, this.arena);
+      denyStart.y += 1.05;
+      const denyDist = Math.max(0.25, denyStart.distanceTo(_vec3B));
+      const beamGeo = new THREE.CylinderGeometry(0.055, 0.055, denyDist, 8);
+      beamGeo.rotateX(Math.PI / 2);
+      const beam = new THREE.Mesh(
+        beamGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0x22d3ee,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      beam.position.lerpVectors(denyStart, _vec3B, 0.5);
+      beam.lookAt(_vec3B);
+      this.addVfxMesh(beam, { life: 0.62, maxLife: 0.62 });
+      this.spawnShockwaveRing(_vec3B, 0x22d3ee, 0.22, 4.0, 0.58);
+      this.spawnShockwaveRing(denyStart, 0x818cf8, 0.18, 2.4, 0.45);
+    }
+    if (ev.isAlarm) {
+      this.spawnShockwaveRing(_vec3B, 0xef4444, 0.45, 8.5, 0.85);
+      this.spawnFloatingCallout(_vec3B, 'ALARM RAISED!', 'SENTRIES ALERTED', 0xef4444, true, {
+        delay: 0.12,
+        offsetY: 0.55,
+      });
+    }
     if (ev.isJammed) {
       this.spawnFloatingCallout(_vec3A, 'OUT OF AMMO!', 'RELOAD', 0xef4444, false, {
         delay: 0.28,
@@ -4811,6 +5232,31 @@ export class NecromundaEngine {
       }
     });
 
+    this.gravitonMeshes.forEach((grp) => {
+      for (let i = 0; i < grp.children.length; i++) {
+        const ch = grp.children[i];
+        const spin = ch.userData.gravSpin as number | undefined;
+        if (spin) {
+          ch.rotation.z += spin * delta;
+        }
+        if (ch.userData.gravPulse) {
+          const pulse = 1 + Math.sin(elapsed * 3.6) * 0.14;
+          ch.scale.set(pulse, pulse, 1);
+          ch.position.y = 0.26 + Math.sin(elapsed * 2.8) * 0.08;
+        }
+      }
+    });
+
+    this.boobyTrapMeshes.forEach((grp) => {
+      for (let i = 0; i < grp.children.length; i++) {
+        const ch = grp.children[i];
+        if (ch.userData.trapBlink && ch instanceof THREE.Mesh) {
+          const mat = ch.material as THREE.MeshStandardMaterial;
+          mat.emissiveIntensity = 1.1 + Math.sin(elapsed * 5.2) * 0.85;
+        }
+      }
+    });
+
     if (this.rescueCageGroup && this.rescueCageBars.length > 0) {
       const targetScaleY = this.rescueCageFreed ? 0.05 : 1;
       const targetY = this.rescueCageFreed ? 1.62 : 0.86;
@@ -5062,6 +5508,8 @@ export class NecromundaEngine {
     this.hazardsGroup.clear();
     this.toxicGasMeshes.clear();
     this.swarmMeshes.clear();
+    this.gravitonMeshes.clear();
+    this.boobyTrapMeshes.clear();
     this.rescueCageGroup = null;
     this.rescueCageBars = [];
 
