@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Dices,
+  Flame,
   FlaskConical,
   HeartPulse,
   Lock,
@@ -24,6 +25,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {
+  getBiomeProfile,
+  LAYOUT_ARCHETYPES,
+  resolveTerritoryBiome,
+} from '../data/biomes';
 import {
   EQUIPMENT_SOURCE_LABELS,
   fighterCanAccessMarketSource,
@@ -231,6 +237,8 @@ export function CampaignHub({
     onActiveTabChange?.(activeTab);
   }, [activeTab, onActiveTabChange]);
   const [selectedTerritoryId, setSelectedTerritoryId] = useState<string>('sump_crossing');
+  const [hoveredTerritoryId, setHoveredTerritoryId] = useState<string | null>(null);
+  const [rivalryFilter, setRivalryFilter] = useState<'active' | 'settled'>('active');
   const [boardStyleOverride, setBoardStyleOverride] = useState<BoardStyle | null>(null);
   const [boardSizeOverride, setBoardSizeOverride] = useState<BoardSize | null>(null);
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficultyPref());
@@ -1003,20 +1011,85 @@ export function CampaignHub({
                 </div>
               )}
 
-              <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] lg:max-h-[410px] rounded-xl bg-[#0c1015] border border-[#1f2833] overflow-hidden">
+              <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] lg:max-h-[420px] rounded-xl bg-[#090d12] border border-[#1f2833] overflow-hidden">
                 <svg
                   viewBox="0 0 100 100"
-                  className="w-full h-full"
+                  className="w-full h-full select-none"
                   role="img"
-                  aria-label="Hive Primus Dominion Territory Map"
+                  aria-label="Hive Primus Dominion Turf Map"
                 >
+                  <defs>
+                    <radialGradient id="hiveSpireGlow" cx="50%" cy="50%" r="55%">
+                      <stop offset="0%" stopColor="#1e293b" stopOpacity="0.45" />
+                      <stop offset="65%" stopColor="#0f151d" stopOpacity="0.18" />
+                      <stop offset="100%" stopColor="#070a0e" stopOpacity="0" />
+                    </radialGradient>
+                  </defs>
+
+                  <rect x={0} y={0} width={100} height={100} fill="url(#hiveSpireGlow)" />
+
+                  {/* Hive Spire Concentric Structural Rings & Sector Grid */}
+                  {[18, 34, 48].map((r) => (
+                    <circle
+                      key={`ring_${r}`}
+                      cx={50}
+                      cy={50}
+                      r={r}
+                      fill="none"
+                      stroke="#16202c"
+                      strokeWidth="0.3"
+                      strokeDasharray={r === 34 ? '1.6 1.4' : undefined}
+                    />
+                  ))}
                   {[20, 40, 60, 80].map((v) => (
-                    <g key={v} stroke="#1a222c" strokeWidth="0.3">
+                    <g key={v} stroke="#141c26" strokeWidth="0.24">
                       <line x1={v} y1={0} x2={v} y2={100} />
                       <line x1={0} y1={v} x2={100} y2={v} />
                     </g>
                   ))}
 
+                  {/* Faceted Hexagonal Sector Turf Control Zones */}
+                  {campaign.territories.map((t) => {
+                    const owner = getOwnerInfo(t.ownerId);
+                    const isFocused = t.id === selectedTerritory.id || t.id === hoveredTerritoryId;
+                    const matchesFilter = isTerritoryMatchingFilter(t);
+                    const r = isFocused ? 11.2 : 9.8;
+                    const hexPts = Array.from({ length: 6 })
+                      .map((_, i) => {
+                        const a = (Math.PI / 3) * i - Math.PI / 6;
+                        return `${(t.mapX + Math.cos(a) * r).toFixed(2)},${(
+                          t.mapY +
+                          Math.sin(a) * r
+                        ).toFixed(2)}`;
+                      })
+                      .join(' ');
+                    return (
+                      <polygon
+                        key={`zone_${t.id}`}
+                        points={hexPts}
+                        fill={owner.color}
+                        fillOpacity={
+                          !matchesFilter && !isFocused
+                            ? 0.03
+                            : owner.isActivePlayer
+                            ? isFocused
+                              ? 0.22
+                              : 0.14
+                            : t.ownerId
+                            ? isFocused
+                              ? 0.18
+                              : 0.1
+                            : 0.04
+                        }
+                        stroke={owner.color}
+                        strokeOpacity={isFocused ? 0.65 : owner.isActivePlayer ? 0.35 : 0.18}
+                        strokeWidth={isFocused ? '0.55' : '0.32'}
+                        className="pointer-events-none"
+                      />
+                    );
+                  })}
+
+                  {/* Supply Conduits & Contested Raid Frontlines */}
                   {campaign.territories.map((t) =>
                     t.connections.map((targetId) => {
                       if (t.id > targetId) return null;
@@ -1024,25 +1097,71 @@ export function CampaignHub({
                       if (!other) return null;
                       const bothOwned =
                         t.ownerId === activePlayer.id && other.ownerId === activePlayer.id;
+                      const isFrontline =
+                        (t.ownerId === activePlayer.id && other.ownerId !== activePlayer.id) ||
+                        (other.ownerId === activePlayer.id && t.ownerId !== activePlayer.id);
+                      const isLinkedFocus =
+                        t.id === selectedTerritory.id ||
+                        other.id === selectedTerritory.id ||
+                        t.id === hoveredTerritoryId ||
+                        other.id === hoveredTerritoryId;
+
                       return (
-                        <line
-                          key={`${t.id}-${other.id}`}
-                          x1={t.mapX}
-                          y1={t.mapY}
-                          x2={other.mapX}
-                          y2={other.mapY}
-                          stroke={bothOwned ? '#e89b2d' : '#2d3a49'}
-                          strokeWidth={bothOwned ? '0.8' : '0.45'}
-                          strokeDasharray={bothOwned ? undefined : '1.4 1.2'}
-                        />
+                        <g key={`${t.id}-${other.id}`}>
+                          {bothOwned && (
+                            <line
+                              x1={t.mapX}
+                              y1={t.mapY}
+                              x2={other.mapX}
+                              y2={other.mapY}
+                              stroke="#e89b2d"
+                              strokeOpacity={0.28}
+                              strokeWidth="2.1"
+                            />
+                          )}
+                          <line
+                            x1={t.mapX}
+                            y1={t.mapY}
+                            x2={other.mapX}
+                            y2={other.mapY}
+                            stroke={
+                              bothOwned
+                                ? '#e89b2d'
+                                : isFrontline
+                                ? isLinkedFocus
+                                  ? '#f87171'
+                                  : '#b91c1c'
+                                : isLinkedFocus
+                                ? '#64748b'
+                                : '#263343'
+                            }
+                            strokeWidth={
+                              bothOwned ? '0.85' : isFrontline ? (isLinkedFocus ? '0.85' : '0.55') : '0.45'
+                            }
+                            strokeDasharray={bothOwned ? undefined : isFrontline ? '1.8 1.0' : '1.2 1.2'}
+                          />
+                        </g>
                       );
                     })
                   )}
 
+                  {/* Territory Stronghold Nodes */}
                   {campaign.territories.map((t) => {
                     const owner = getOwnerInfo(t.ownerId);
                     const isSelected = t.id === selectedTerritory.id;
+                    const isHovered = t.id === hoveredTerritoryId;
                     const matchesFilter = isTerritoryMatchingFilter(t);
+                    const hasRecentBattle = campaign.history.some((h) => h.territoryId === t.id);
+                    const hasActiveVendettaHere =
+                      Boolean(t.ownerId) &&
+                      t.ownerId !== activePlayer.id &&
+                      (campaign.rivalries || []).some(
+                        (r) =>
+                          r.status === 'active' &&
+                          ((r.aggressorGangId === t.ownerId && r.victimGangId === activePlayer.id) ||
+                            (r.victimGangId === t.ownerId && r.aggressorGangId === activePlayer.id))
+                      );
+
                     return (
                       <g
                         key={t.id}
@@ -1051,57 +1170,214 @@ export function CampaignHub({
                           setBoardStyleOverride(null);
                           setBoardSizeOverride(null);
                         }}
+                        onMouseEnter={() => setHoveredTerritoryId(t.id)}
+                        onMouseLeave={() => setHoveredTerritoryId((prev) => (prev === t.id ? null : prev))}
                         className="cursor-pointer"
                         opacity={matchesFilter || isSelected ? 1 : 0.24}
                       >
-                        {isSelected && (
+                        {(isSelected || isHovered) && (
                           <circle
                             cx={t.mapX}
                             cy={t.mapY}
-                            r="5.6"
+                            r={isSelected ? 5.8 : 5.1}
                             fill="none"
-                            stroke="#ffffff"
-                            strokeWidth="0.7"
+                            stroke={isSelected ? '#ffffff' : '#94a3b8'}
+                            strokeWidth={isSelected ? '0.7' : '0.45'}
                           />
                         )}
                         <circle
                           cx={t.mapX}
                           cy={t.mapY}
                           r="3.8"
-                          fill="#12171d"
+                          fill="#0f141b"
                           stroke={owner.color}
-                          strokeWidth={owner.isActivePlayer ? '1.3' : '0.9'}
+                          strokeWidth={owner.isActivePlayer ? '1.35' : '0.95'}
                         />
-                        <circle cx={t.mapX} cy={t.mapY} r="1.5" fill={owner.color} />
+                        <circle cx={t.mapX} cy={t.mapY} r="1.45" fill={owner.color} />
+
+                        {/* Vendetta or Recent Battle Corner Marker */}
+                        {hasActiveVendettaHere && (
+                          <g transform={`translate(${t.mapX + 3.6}, ${t.mapY - 3.6})`}>
+                            <circle r="1.75" fill="#7f1d1d" stroke="#ef4444" strokeWidth="0.4" />
+                            <path
+                              d="M-0.75,-0.75 L0.75,0.75 M0.75,-0.75 L-0.75,0.75"
+                              stroke="#fecaca"
+                              strokeWidth="0.45"
+                            />
+                          </g>
+                        )}
+                        {!hasActiveVendettaHere && hasRecentBattle && (
+                          <circle
+                            cx={t.mapX + 3.5}
+                            cy={t.mapY - 3.5}
+                            r="1.15"
+                            fill="#e89b2d"
+                            stroke="#090d12"
+                            strokeWidth="0.35"
+                          />
+                        )}
+
                         <text
                           x={t.mapX}
                           y={t.mapY + 7.2}
                           textAnchor="middle"
-                          fill={isSelected ? '#ffffff' : '#9fb0c2'}
-                          fontSize="2.7"
+                          fill={isSelected ? '#ffffff' : isHovered ? '#e2e8f0' : '#9fb0c2'}
+                          fontSize="2.65"
                           fontWeight={isSelected ? '700' : '500'}
                           fontFamily="Plus Jakarta Sans, sans-serif"
                         >
                           {t.name.split(' ').slice(0, 2).join(' ')}
                         </text>
+                        {(isSelected || isHovered) && (
+                          <text
+                            x={t.mapX}
+                            y={t.mapY + 10.1}
+                            textAnchor="middle"
+                            fill="#e89b2d"
+                            fontSize="2.1"
+                            fontWeight="600"
+                            fontFamily="monospace"
+                          >
+                            +{t.incomeCredits} Cr
+                          </text>
+                        )}
                       </g>
                     );
                   })}
                 </svg>
               </div>
 
-              {/* Clean unboxed legend */}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#94a3b8]">
-                <span className="text-[#e89b2d] font-medium">
-                  Amber: {hotSeat ? `${activePlayer.name}` : 'Your Turf'}
-                </span>
-                <span>·</span>
-                <span className="text-[#cbd5e1]">
-                  Colored: {hotSeat ? 'Other Players / Rivals' : 'Rival Houses'}
-                </span>
-                <span>·</span>
-                <span className="text-[#64748b]">Slate: Unclaimed</span>
-              </div>
+              {/* Turf Dominance Breakdown Bar */}
+              {(() => {
+                const total = Math.max(1, campaign.territories.length);
+                const ownedCnt = campaign.territories.filter((t) => t.ownerId === activePlayer.id).length;
+                const rivalCnt = campaign.territories.filter(
+                  (t) => t.ownerId && t.ownerId !== activePlayer.id
+                ).length;
+                const openCnt = total - ownedCnt - rivalCnt;
+                return (
+                  <div className="space-y-1.5">
+                    <div className="h-1.5 w-full rounded-full bg-[#1a222d] overflow-hidden flex">
+                      <div
+                        className="h-full bg-[#e89b2d]"
+                        style={{ width: `${(ownedCnt / total) * 100}%` }}
+                        title={`Your Turf: ${ownedCnt}`}
+                      />
+                      <div
+                        className="h-full bg-[#ef4444]"
+                        style={{ width: `${(rivalCnt / total) * 100}%` }}
+                        title={`Rival Turf: ${rivalCnt}`}
+                      />
+                      <div
+                        className="h-full bg-[#475569]"
+                        style={{ width: `${(openCnt / total) * 100}%` }}
+                        title={`Unclaimed: ${openCnt}`}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#94a3b8]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-tabular">
+                        <span className="text-[#e89b2d] font-semibold">
+                          {hotSeat ? activePlayer.name : 'Your Turf'}: {ownedCnt}
+                        </span>
+                        <span>·</span>
+                        <span className="text-[#fca5a5]">Rivals: {rivalCnt}</span>
+                        <span>·</span>
+                        <span className="text-[#94a3b8]">Open: {openCnt}</span>
+                      </div>
+                      <span className="text-[10px] text-[#7c8c9e]">
+                        Red × = Active Vendetta · Amber dot = Recent Clash
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Persistent Fighter Rivalries & Vendettas Ledger */}
+              {(() => {
+                const allRivalries = campaign.rivalries || [];
+                const activeRivalries = allRivalries.filter((r) => r.status === 'active');
+                const settledRivalries = allRivalries.filter((r) => r.status === 'settled');
+                const shownList = rivalryFilter === 'active' ? activeRivalries : settledRivalries;
+
+                return (
+                  <div className="pt-2.5 border-t border-[#202a36] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Flame className="w-3.5 h-3.5 text-[#ef4444]" />
+                        <h3 className="font-display text-xs font-bold text-white">
+                          Fighter Rivalries & Blood Feuds
+                        </h3>
+                        <span className="font-mono-tabular text-[10px] text-[#7c8c9e]">
+                          Hatred: Re-roll 1s vs Nemesis · +1 XP Takedown
+                        </span>
+                      </div>
+                      <div className="inline-flex rounded-lg bg-[#0e1114] border border-[#252f3b] p-0.5 gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setRivalryFilter('active')}
+                          className={`h-6 px-2 rounded text-[10px] font-semibold transition-colors ${
+                            rivalryFilter === 'active'
+                              ? 'bg-[#dc2626] text-white'
+                              : 'text-[#94a3b8] hover:text-white'
+                          }`}
+                        >
+                          Active ({activeRivalries.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRivalryFilter('settled')}
+                          className={`h-6 px-2 rounded text-[10px] font-semibold transition-colors ${
+                            rivalryFilter === 'settled'
+                              ? 'bg-[#16a34a] text-white'
+                              : 'text-[#94a3b8] hover:text-white'
+                          }`}
+                        >
+                          Settled ({settledRivalries.length})
+                        </button>
+                      </div>
+                    </div>
+
+                    {shownList.length === 0 ? (
+                      <div className="px-3 py-2.5 rounded-lg bg-[#0d1117] border border-[#1f2833] text-[11px] text-[#7c8c9e]">
+                        {rivalryFilter === 'active'
+                          ? 'No active vendettas yet. When fighters take each other Out of Action or inflict Lasting Injuries in battle, persistent blood feuds are forged here.'
+                          : 'No settled grudges recorded yet. Put a sworn nemesis Out of Action in a skirmish to settle the score.'}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-0.5">
+                        {shownList.map((riv) => (
+                          <div
+                            key={riv.id}
+                            className={`px-2.5 py-2 rounded-lg border text-[11px] space-y-1 ${
+                              riv.status === 'active'
+                                ? 'bg-[#1a1114] border-[#5b1d24]'
+                                : 'bg-[#0f1c15] border-[#1f4d32]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <HouseCrest houseId={riv.victimHouseId} size={18} className="shrink-0" />
+                                <span className="font-semibold text-white truncate">{riv.victimName}</span>
+                                <span className="text-[#ef4444] font-bold">vs</span>
+                                <span className="font-semibold text-[#fca5a5] truncate">{riv.aggressorName}</span>
+                                <HouseCrest houseId={riv.aggressorHouseId} size={18} className="shrink-0" />
+                              </div>
+                              <span className="font-mono-tabular text-[10px] text-[#7c8c9e] shrink-0">
+                                C{riv.cycleCreated}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#9fb0c2] leading-snug">
+                              {riv.status === 'settled'
+                                ? `Settled in Cycle ${riv.cycleSettled ?? riv.cycleCreated} by ${riv.settledByName || riv.victimName}`
+                                : riv.summary}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Selected Territory Dossier & Launch Skirmish */}
@@ -1155,18 +1431,68 @@ export function CampaignHub({
 
                     {(() => {
                       const bz = BADZONE_CONDITIONS[selectedTerritory.badzoneCondition || 'standard'];
+                      const resolvedBiome = resolveTerritoryBiome(selectedTerritory);
+                      const biomeProfile = getBiomeProfile(resolvedBiome.biomeId);
+                      const layoutProfile = LAYOUT_ARCHETYPES[resolvedBiome.layoutArchetype];
                       return (
-                        <div className="text-[11px] text-[#94a3b8] leading-snug flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
-                          <span className="truncate">
-                            <span className="font-semibold text-[#cbd5e1]">Badzone: </span>
-                            {bz.name}
-                          </span>
-                          <span
-                            className="font-mono-tabular text-[10px] font-semibold shrink-0"
-                            style={{ color: bz.accentColor }}
-                          >
-                            {bz.shortTag}
-                          </span>
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] text-[#94a3b8] leading-snug flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
+                            <span className="flex items-center gap-1.5 min-w-0 truncate">
+                              <span
+                                className="w-2 h-2 rounded-[1px] shrink-0"
+                                style={{ backgroundColor: biomeProfile.swatchHex }}
+                              />
+                              <span className="font-semibold text-[#cbd5e1] truncate">
+                                {biomeProfile.name}
+                              </span>
+                            </span>
+                            <span className="font-mono-tabular text-[10px] text-[#8c9baa] shrink-0">
+                              {layoutProfile.name}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#94a3b8] leading-snug flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#0e1114] border border-[#232c36]">
+                            <span className="truncate">
+                              <span className="font-semibold text-[#cbd5e1]">Badzone: </span>
+                              {bz.name}
+                            </span>
+                            <span
+                              className="font-mono-tabular text-[10px] font-semibold shrink-0"
+                              style={{ color: bz.accentColor }}
+                            >
+                              {bz.shortTag}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {(() => {
+                      const defGangId = chosenDefenderId || selectedTerritory.ownerId;
+                      const territoryVendettas =
+                        defGangId && defGangId !== activePlayer.id
+                          ? (campaign.rivalries || []).filter(
+                              (r) =>
+                                r.status === 'active' &&
+                                ((r.aggressorGangId === defGangId && r.victimGangId === activePlayer.id) ||
+                                  (r.victimGangId === defGangId && r.aggressorGangId === activePlayer.id))
+                            )
+                          : [];
+                      if (territoryVendettas.length === 0) return null;
+                      return (
+                        <div className="px-2.5 py-2 rounded-lg bg-[#211115] border border-[#6e212b] text-[11px] space-y-0.5">
+                          <div className="font-semibold text-[#fca5a5] flex items-center gap-1.5">
+                            <Flame className="w-3.5 h-3.5 text-[#ef4444] shrink-0" />
+                            <span>
+                              {territoryVendettas.length} Active Blood Feud
+                              {territoryVendettas.length > 1 ? 's' : ''} in this Sector
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[#e2e8f0] truncate">
+                            {territoryVendettas
+                              .slice(0, 2)
+                              .map((v) => `${v.victimName} vs ${v.aggressorName}`)
+                              .join(' · ')}
+                          </div>
                         </div>
                       );
                     })()}

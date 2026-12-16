@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Clapperboard,
   Cloud,
+  Compass,
   CornerUpLeft,
   Crosshair,
   DoorClosed,
@@ -68,6 +69,8 @@ import {
   WYRD_POWERS,
 } from '../data/wargear';
 import { soundFX } from '../engine/audio';
+import { DiceTray } from './DiceTray';
+import { TUTORIAL_STEPS, TutorialCoach } from './TutorialCoach';
 import {
   AreaPreviewSpec,
   HighlightTileSpec,
@@ -383,8 +386,20 @@ export function SkirmishView({
     actionLabel: string;
   } | null>(null);
   const [pendingTargetId, setPendingTargetId] = useState<string | null>(null);
+  const [hoveredFighterId, setHoveredFighterId] = useState<string | null>(null);
   const [pendingMoveTile, setPendingMoveTile] = useState<{ x: number; z: number } | null>(null);
   const [hoverTile, setHoverTile] = useState<{ x: number; z: number } | null>(null);
+  const [tutorialVisible, setTutorialVisible] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('necromunda_tutorial_v1') !== 'dismissed';
+    } catch {
+      return false;
+    }
+  });
+  const [tutorialStep, setTutorialStep] = useState<number>(() =>
+    initialState.phase === 'deploy' ? 0 : 1
+  );
+  const [hasMovedInTutorial, setHasMovedInTutorial] = useState(false);
   const [handoffPending, setHandoffPending] = useState<boolean>(false);
   const [skipHandoffPopups, setSkipHandoffPopups] = useState<boolean>(false);
   type CinematicBannerTone = 'player' | 'enemy' | 'round' | 'bottle' | 'hazard' | 'gold' | 'wyrd';
@@ -963,6 +978,102 @@ export function SkirmishView({
     };
   }, [pendingTargetId, selectedFighter, selectedWeapon, state]);
 
+  const liveHoverShotPreview = useMemo(() => {
+    if (
+      !hoveredFighterId ||
+      !isPlayerControl ||
+      isDeployPhase ||
+      !selectedFighter ||
+      !selectedWeapon ||
+      selectedFighter.team !== state.activeTeam ||
+      selectedFighter.activated ||
+      selectedFighter.condition !== 'standing' ||
+      selectedWeapon.category === 'Melee' ||
+      (state.actionMode !== 'shoot' && state.actionMode !== 'select')
+    ) {
+      return null;
+    }
+    const enemy = state.fighters.find((f) => f.id === hoveredFighterId);
+    if (!enemy || enemy.condition === 'out_of_action' || enemy.team === selectedFighter.team) {
+      return null;
+    }
+    return {
+      enemy,
+      evalShot: evaluateShot(state, selectedFighter, enemy, selectedWeapon),
+    };
+  }, [hoveredFighterId, isPlayerControl, isDeployPhase, selectedFighter, selectedWeapon, state]);
+
+  const activeShotPreview = pendingShotPreview || liveHoverShotPreview;
+  const isShotPreviewLocked = Boolean(pendingShotPreview);
+
+  const tutorialHighlight =
+    tutorialVisible && tutorialStep < TUTORIAL_STEPS.length
+      ? TUTORIAL_STEPS[tutorialStep].highlight
+      : null;
+
+  const dismissTutorial = useCallback(() => {
+    setTutorialVisible(false);
+    try {
+      localStorage.setItem('necromunda_tutorial_v1', 'dismissed');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Organic Tutorial Coach auto-progression reacting to live tabletop actions
+  useEffect(() => {
+    if (!tutorialVisible || tutorialStep >= TUTORIAL_STEPS.length) return;
+    if (tutorialStep === 0 && state.phase === 'battle') {
+      setTutorialStep(1);
+      return;
+    }
+    if (tutorialStep === 1 && hasMovedInTutorial) {
+      setTutorialStep(2);
+      return;
+    }
+    if (tutorialStep === 2 && (activeShotPreview || state.actionMode === 'shoot')) {
+      if (activeShotPreview) {
+        setTutorialStep(3);
+      }
+      return;
+    }
+    if (
+      tutorialStep === 3 &&
+      state.lastDiceRoll &&
+      state.lastDiceRoll.team === state.activeTeam
+    ) {
+      setTutorialStep(4);
+      return;
+    }
+    if (
+      tutorialStep === 4 &&
+      (state.round >= 2 ||
+        state.fighters.some((f) => f.team === 'player' && f.onOverwatch) ||
+        state.lastDiceRoll?.title === 'Close Combat' ||
+        state.lastDiceRoll?.title === 'Charge Clash')
+    ) {
+      setTutorialStep(5);
+      return;
+    }
+    if (
+      tutorialStep === 5 &&
+      (state.fighters.some((f) => f.team === 'player' && f.activated) || state.round >= 2)
+    ) {
+      setTutorialStep(6);
+    }
+  }, [
+    tutorialVisible,
+    tutorialStep,
+    state.phase,
+    state.actionMode,
+    state.lastDiceRoll,
+    state.round,
+    state.fighters,
+    state.activeTeam,
+    hasMovedInTutorial,
+    activeShotPreview,
+  ]);
+
   const inspectedEnemy = useMemo(() => {
     if (isDeployPhase || !selectedFighter || selectedFighter.team === state.activeTeam) return null;
     if (selectedFighter.condition === 'out_of_action') return null;
@@ -1149,6 +1260,7 @@ export function SkirmishView({
     const reach = getReachableTiles(s, current);
     const match = reach.find((r) => coordsMatch(r.x, r.z, x, z));
     if (!match) return;
+    setHasMovedInTutorial(true);
 
     if (match.path && match.path.length >= 2) {
       const waypoints = match.path.map((pt) => {
@@ -1288,6 +1400,10 @@ export function SkirmishView({
     setHoverTile(x !== null && z !== null ? { x, z } : null);
   }, []);
 
+  const handleHoverFighter = useCallback((fighterId: string | null) => {
+    setHoveredFighterId(fighterId);
+  }, []);
+
   const handleInspectFighter = useCallback(
     (fighterId: string) => {
       const s = stateRef.current;
@@ -1320,6 +1436,7 @@ export function SkirmishView({
       onSelectFighter: handleSelectFighter,
       onTapTile: handleTapTile,
       onHoverTile: handleHoverTile,
+      onHoverFighter: handleHoverFighter,
       onInspectFighter: handleInspectFighter,
       onInspectTile: handleInspectTile,
     });
@@ -1335,6 +1452,7 @@ export function SkirmishView({
     handleSelectFighter,
     handleTapTile,
     handleHoverTile,
+    handleHoverFighter,
     handleInspectFighter,
     handleInspectTile,
   ]);
@@ -1427,8 +1545,8 @@ export function SkirmishView({
       validShootTargets.forEach((v) =>
         highlights.push({ x: v.enemy.x, z: v.enemy.z, kind: 'target' })
       );
-      if (pendingShotPreview && pendingShotPreview.evalShot.splashVictimIds.length > 0) {
-        pendingShotPreview.evalShot.splashVictimIds.forEach((vid) => {
+      if (activeShotPreview && activeShotPreview.evalShot.splashVictimIds.length > 0) {
+        activeShotPreview.evalShot.splashVictimIds.forEach((vid) => {
           const victim = state.fighters.find((f) => f.id === vid);
           if (victim) highlights.push({ x: victim.x, z: victim.z, kind: 'blast' });
         });
@@ -1470,13 +1588,13 @@ export function SkirmishView({
     let movePathSpec: MovePathPreviewSpec | null = null;
 
     if (
-      state.actionMode === 'shoot' &&
+      (state.actionMode === 'shoot' || state.actionMode === 'select') &&
       isPlayerControl &&
       selectedFighter &&
       selectedWeapon &&
-      pendingShotPreview
+      activeShotPreview
     ) {
-      const ev = pendingShotPreview.evalShot;
+      const ev = activeShotPreview.evalShot;
       const status: LosPreviewSpec['status'] = !ev.canShoot
         ? 'blocked'
         : ev.coverPenalty < 0
@@ -1489,12 +1607,14 @@ export function SkirmishView({
           elevation: selectedFighter.elevation,
         },
         to: {
-          x: pendingShotPreview.enemy.x,
-          z: pendingShotPreview.enemy.z,
-          elevation: pendingShotPreview.enemy.elevation,
+          x: activeShotPreview.enemy.x,
+          z: activeShotPreview.enemy.z,
+          elevation: activeShotPreview.enemy.elevation,
         },
         status,
         blockerPoint: ev.blockerPoint,
+        strayRiskPoint: ev.strayRiskPoint,
+        isVendetta: Boolean(ev.vendettaRivalry),
       };
       if (ev.canShoot && (selectedWeapon.traits.includes('Blast') || ev.isTemplate)) {
         areaSpec = {
@@ -1541,7 +1661,7 @@ export function SkirmishView({
     interactableObjective,
     canAttackCoreNow,
     inspectedEnemyThreat,
-    pendingShotPreview,
+    activeShotPreview,
     isPlayerControl,
     selectedFighter,
     selectedWeapon,
@@ -3082,6 +3202,28 @@ export function SkirmishView({
             <span className="hidden lg:inline">Log</span>
           </button>
           <button
+            onClick={() => {
+              soundFX.playClick();
+              setTutorialVisible((v) => {
+                const next = !v;
+                if (next && tutorialStep >= TUTORIAL_STEPS.length) {
+                  setTutorialStep(state.phase === 'deploy' ? 0 : 1);
+                }
+                return next;
+              });
+            }}
+            aria-label="Toggle guided tutorial coach"
+            title="Guided Tactical Tutorial Coach"
+            className={`min-h-[40px] min-w-[40px] sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              tutorialVisible
+                ? 'bg-[#e89b2d] text-[#0e1114]'
+                : 'text-[#cbd5e1] hover:text-white hover:bg-[#1e2630]'
+            }`}
+          >
+            <Compass className="w-4 h-4" />
+            <span className="hidden lg:inline">Coach</span>
+          </button>
+          <button
             onClick={() => setShowRules(true)}
             aria-label="Rules reference"
             className="min-h-[40px] px-2.5 flex items-center gap-1 rounded-lg text-xs font-medium text-[#cbd5e1] hover:text-white hover:bg-[#1e2630] transition-colors whitespace-nowrap"
@@ -3790,9 +3932,28 @@ export function SkirmishView({
         </div>
       )}
 
-      {/* Tactical Shot Preview & Confirmation Card (3-step roll pipeline + probability bar + target cycling) */}
-      {pendingShotPreview && isPlayerControl && selectedWeapon && (() => {
-        const ev = pendingShotPreview.evalShot;
+      {/* Guided Tactical Tutorial Coach (top-left subtle non-blocking ribbon) */}
+      <div className="fixed top-[60px] left-3 z-20 pointer-events-none">
+        <TutorialCoach
+          visible={tutorialVisible && state.status === 'active'}
+          stepIndex={tutorialStep}
+          state={state}
+          onSkipStep={() => setTutorialStep((s) => Math.min(TUTORIAL_STEPS.length, s + 1))}
+          onDismiss={dismissTutorial}
+        />
+      </div>
+
+      {/* Animated Tabletop Dice Tray (bottom-right tactical margin on desktop, top-right below bar on mobile) */}
+      <div className="fixed top-[60px] right-3 md:top-auto md:bottom-4 md:right-4 z-20 pointer-events-none">
+        <DiceTray
+          roll={state.lastDiceRoll || state.lastVfx?.diceRoll || null}
+          hidden={state.status !== 'active' || isDeployPhase}
+        />
+      </div>
+
+      {/* Live 3D Shot Odds Preview & Confirmation Card (Hover or Locked Target) */}
+      {activeShotPreview && isPlayerControl && selectedWeapon && (() => {
+        const ev = activeShotPreview.evalShot;
         const splashFighters = ev.splashVictimIds
           .map((id) => state.fighters.find((f) => f.id === id))
           .filter((f): f is SkirmishFighter => Boolean(f));
@@ -3806,7 +3967,7 @@ export function SkirmishView({
             : { text: 'text-[#f87171]', bar: 'bg-[#ef4444]', label: 'Long Shot' };
 
         const targetIdx = validShootTargets.findIndex(
-          (v) => v.enemy.id === pendingShotPreview.enemy.id
+          (v) => v.enemy.id === activeShotPreview.enemy.id
         );
         const cycleTarget = (dir: -1 | 1) => {
           if (validShootTargets.length <= 1) return;
@@ -3820,16 +3981,24 @@ export function SkirmishView({
         };
 
         return (
-          <div className="absolute bottom-[204px] sm:bottom-[190px] left-1/2 -translate-x-1/2 z-20 w-[min(510px,94vw)]">
+          <div
+            className={`absolute bottom-[204px] sm:bottom-[190px] left-1/2 -translate-x-1/2 z-20 w-[min(510px,94vw)] ${
+              isShotPreviewLocked ? '' : 'pointer-events-none'
+            }`}
+          >
             <div
-              className={`p-3 rounded-xl bg-[#141a22]/96 border space-y-2 ${
-                ev.canShoot ? 'border-[#e89b2d]' : 'border-[#ef4444]'
+              className={`p-3 rounded-xl bg-[#0d1117]/95 border space-y-2 ${
+                ev.vendettaRivalry
+                  ? 'border-[#ef4444]'
+                  : ev.canShoot
+                  ? 'border-[#e89b2d]'
+                  : 'border-[#ef4444]'
               }`}
             >
               {/* Header: Target identity, wounds, range & prev/next target cycle */}
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0 flex items-center gap-2">
-                  {validShootTargets.length > 1 && (
+                  {isShotPreviewLocked && validShootTargets.length > 1 && (
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
@@ -3850,37 +4019,49 @@ export function SkirmishView({
                     </div>
                   )}
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">
-                      {pendingShotPreview.enemy.name}{' '}
-                      <span className="font-mono-tabular font-normal text-[#f87171]">
-                        ({pendingShotPreview.enemy.currentWounds}/{pendingShotPreview.enemy.stats.w}W)
+                    <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                      <span className="truncate">{activeShotPreview.enemy.name}</span>
+                      <span className="font-mono-tabular font-normal text-[#f87171] shrink-0">
+                        ({activeShotPreview.enemy.currentWounds}/{activeShotPreview.enemy.stats.w}W)
                       </span>
+                      {ev.vendettaRivalry && (
+                        <span className="font-mono-tabular text-[10px] font-bold text-[#f87171] shrink-0">
+                          · NEMESIS
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] font-mono-tabular text-[#94a3b8] truncate">
+                      {!isShotPreviewLocked ? 'Live 3D Preview · ' : ''}
                       {ev.canShoot
                         ? `${ev.rangeBand} · ${Math.round(ev.distance * 2)}"`
                         : `${Math.round(ev.distance * 2)}"`}
-                      {validShootTargets.length > 1 && targetIdx >= 0
+                      {isShotPreviewLocked && validShootTargets.length > 1 && targetIdx >= 0
                         ? ` · Target ${targetIdx + 1}/${validShootTargets.length}`
                         : ''}
                     </div>
                   </div>
                 </div>
 
-                {ev.canShoot ? (
-                  <button
-                    onClick={() => handleConfirmFire(pendingShotPreview.enemy.id)}
-                    className="min-h-[42px] px-4 rounded-lg bg-[#dc2626] hover:bg-[#ef4444] text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    {ev.apCost === 2 ? 'Fire (2 AP)' : 'Fire Now'}
-                  </button>
+                {isShotPreviewLocked ? (
+                  ev.canShoot ? (
+                    <button
+                      onClick={() => handleConfirmFire(activeShotPreview.enemy.id)}
+                      className="min-h-[42px] px-4 rounded-lg bg-[#dc2626] hover:bg-[#ef4444] text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      {ev.apCost === 2 ? 'Fire (2 AP)' : 'Fire Now'}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setPendingTargetId(null)}
+                      className="min-h-[38px] px-3 rounded-lg bg-[#1e2630] hover:bg-[#2a3440] text-[#cbd5e1] text-xs font-medium whitespace-nowrap shrink-0"
+                    >
+                      Clear
+                    </button>
+                  )
                 ) : (
-                  <button
-                    onClick={() => setPendingTargetId(null)}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#1e2630] hover:bg-[#2a3440] text-[#cbd5e1] text-xs font-medium whitespace-nowrap shrink-0"
-                  >
-                    Clear
-                  </button>
+                  <span className="text-[11px] font-mono-tabular text-[#94a3b8] whitespace-nowrap shrink-0">
+                    {ev.canShoot ? 'Click to lock target' : 'Blocked'}
+                  </span>
                 )}
               </div>
 
@@ -3946,6 +4127,12 @@ export function SkirmishView({
                     )}
                   </div>
 
+                  {ev.vendettaRivalry && (
+                    <div className="text-[11px] font-semibold text-[#fca5a5] truncate">
+                      Vendetta Hatred: Re-roll natural 1s to Hit · +1 XP Takedown ({ev.vendettaRivalry.summary})
+                    </div>
+                  )}
+
                   {(ev.targetPriorityWarn || ev.shootingIntoMelee || ev.strayRiskFighterName || splashFighters.length > 0) && (
                     <div className="text-[11px] font-semibold space-y-0.5">
                       {(ev.targetPriorityWarn || ev.shootingIntoMelee || ev.strayRiskFighterName) && (
@@ -3987,7 +4174,7 @@ export function SkirmishView({
       })()}
 
       {/* Two-Tap Move Confirmation + Live Cover / LOS / Overwatch Preview Strip */}
-      {movePreviewTactics && !pendingShotPreview && isPlayerControl && (
+      {movePreviewTactics && !activeShotPreview && isPlayerControl && (
         <div
           className={`absolute bottom-[206px] sm:bottom-[192px] left-1/2 -translate-x-1/2 z-20 ${
             pendingMoveTile ? 'w-[min(510px,94vw)]' : 'pointer-events-none max-w-[94vw]'
@@ -5555,7 +5742,7 @@ export function SkirmishView({
                               state.actionMode === 'move'
                                 ? 'bg-[#38bdf8] text-[#0e1114]'
                                 : 'bg-[#1c2530] hover:bg-[#253140] text-white disabled:opacity-40'
-                            }`}
+                            } ${tutorialHighlight === 'move' ? 'ring-2 ring-[#e89b2d]' : ''}`}
                           >
                             <Footprints className="w-3.5 h-3.5 shrink-0" />
                             <span>{isCrawling ? 'Crawl · 1' : 'Move · 1'}</span>
@@ -5586,7 +5773,7 @@ export function SkirmishView({
                                   : canShootNow && currentWeaponShootTargets.length > 0
                                   ? 'bg-[#261b1e] hover:bg-[#3a2328] border border-[#7f1d1d] text-white'
                                   : 'bg-[#1c2530] hover:bg-[#253140] text-white disabled:opacity-40'
-                              }`}
+                              } ${tutorialHighlight === 'shoot' ? 'ring-2 ring-[#e89b2d]' : ''}`}
                             >
                               <Crosshair className="w-3.5 h-3.5 shrink-0" />
                               <span className="whitespace-nowrap">
@@ -5612,7 +5799,9 @@ export function SkirmishView({
                             onClick={handleAim}
                             disabled={selectedFighter.condition !== 'standing' || selectedFighter.aimed || fighterEngaged}
                             title="Aim (1 AP): +1 to Hit on next ranged shot this activation (4)"
-                            className="min-h-[44px] rounded-lg bg-[#1c2530] hover:bg-[#253140] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
+                            className={`min-h-[44px] rounded-lg bg-[#1c2530] hover:bg-[#253140] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                              tutorialHighlight === 'aim' ? 'ring-2 ring-[#e89b2d]' : ''
+                            }`}
                           >
                             <Eye className="w-3.5 h-3.5 shrink-0" />
                             <span>{selectedFighter.aimed ? 'Aimed' : 'Aim · 1'}</span>
@@ -5679,7 +5868,9 @@ export function SkirmishView({
                             (selectedFighter.condition === 'pinned' || selectedFighter.onFire))
                             ? 'col-span-2'
                             : ''
-                        } min-h-[44px] rounded-lg bg-[#182028] border border-[#2d3846] hover:bg-[#24303e] text-[#cbd5e1] text-xs font-medium flex items-center justify-center gap-1 transition-colors`}
+                        } min-h-[44px] rounded-lg bg-[#182028] border border-[#2d3846] hover:bg-[#24303e] text-[#cbd5e1] text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
+                          tutorialHighlight === 'end' ? 'ring-2 ring-[#e89b2d]' : ''
+                        }`}
                       >
                         <SkipForward className="w-3.5 h-3.5 shrink-0" />
                         <span>Done</span>

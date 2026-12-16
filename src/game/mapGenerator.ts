@@ -1,11 +1,21 @@
+import {
+  getBiomeProfile,
+  LANDMARK_LABELS,
+  LAYOUT_ARCHETYPES,
+  SECTOR_BIOME_LIST,
+} from '../data/biomes';
 import { BOARD_SIZES, BOOK_MISSIONS } from '../data/missions';
 import {
   ArenaBlueprint,
+  ArenaLandmark,
   ArenaTile,
   BoardSize,
   BoardStyle,
   CardinalDir,
+  LandmarkType,
+  LayoutArchetypeId,
   MissionId,
+  SectorBiomeId,
 } from '../types/game';
 
 // Deterministic Mulberry32 PRNG for reproducible & re-rollable procedural maps
@@ -19,13 +29,6 @@ function createRng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-
-const UNDERHIVE_THEMES = [
-  { fogColor: 0x0e1217, keyLightColor: 0xffb366, sumpColor: 0x39ff14 }, // Acid Sump
-  { fogColor: 0x0c1416, keyLightColor: 0xffc680, sumpColor: 0x00e5a0 }, // Chem Canal
-  { fogColor: 0x111116, keyLightColor: 0xf5a65b, sumpColor: 0xff6b2b }, // Zone Conduit
-  { fogColor: 0x16100d, keyLightColor: 0xff8c42, sumpColor: 0xff4d00 }, // Slag Forge
-];
 
 function idxOf(x: number, z: number, w: number): number {
   return z * w + x;
@@ -992,6 +995,7 @@ function generateSectorMechanicus(
   w: number,
   d: number,
   missionId: MissionId,
+  layoutArchetype: LayoutArchetypeId,
   rng: () => number
 ) {
   const areaScale = (w * d) / 144;
@@ -1096,8 +1100,81 @@ function generateSectorMechanicus(
     }
   };
 
-  // 1. Mission-flavored Elevated Multi-Level Gantry Networks + Skybridges
-  if (missionId === 'looters' || missionId === 'sabotage' || missionId === 'king_of_the_spire') {
+  // 1. Layout-Archetype & Mission-flavored Elevated Multi-Level Gantry Networks + Skybridges
+  if (layoutArchetype === 'vertical_spire') {
+    // Terraced central ziggurat rising to Level 2 spire crown with 4-way flank catwalks
+    const cw = Math.max(5, Math.round(w * 0.46));
+    const cd = Math.max(5, Math.round(d * 0.44));
+    const cx0 = Math.floor((w - cw) / 2);
+    const cz0 = Math.floor((d - cd) / 2);
+    placePlatform(cx0, cz0, cw, cd, 1);
+
+    const tw = Math.max(3, Math.round(cw * 0.52));
+    const td = Math.max(3, Math.round(cd * 0.52));
+    placePlatform(Math.floor((w - tw) / 2), Math.floor((d - td) / 2), tw, td, 2);
+
+    // East & West elevated sniper ledges linked by narrow catwalks
+    const sideW = 2;
+    const midZ = Math.floor(d / 2);
+    placePlatform(0, Math.max(2, midZ - 2), sideW, 5, 1);
+    placePlatform(w - sideW, Math.max(2, midZ - 2), sideW, 5, 1);
+    if (cx0 > sideW) {
+      placePlatform(sideW, midZ, cx0 - sideW, 1, 1);
+      placePlatform(cx0 + cw, midZ, w - sideW - (cx0 + cw), 1, 1);
+    }
+  } else if (layoutArchetype === 'bridge_choke') {
+    // Central hazard canal spanned by 2-3 reinforced crossings & flanking pier gantries
+    const midZ = Math.floor(d / 2);
+    const canalRows = d >= 16 ? [midZ - 1, midZ] : [midZ];
+    const midX = Math.floor(w / 2);
+    const bridgeCols = new Set<number>([
+      midX - 1,
+      midX,
+      Math.max(1, Math.floor(w * 0.18)),
+      Math.min(w - 2, Math.floor(w * 0.82)),
+    ]);
+    for (const cz of canalRows) {
+      for (let x = 0; x < w; x++) {
+        if (bridgeCols.has(x)) continue;
+        const t = getAt(tiles, w, d, x, cz);
+        if (t) {
+          t.type = 'sump';
+          t.propType = 'vat';
+          t.elevation = 0;
+        }
+      }
+    }
+    // North & South elevated dockside piers overlooking the canal crossings
+    const pierW = Math.max(3, Math.round(w * 0.24));
+    placePlatform(1, Math.max(2, canalRows[0] - 3), pierW, 2, 1);
+    placePlatform(w - pierW - 1, Math.max(2, canalRows[0] - 3), pierW, 2, 1);
+    placePlatform(1, Math.min(d - 4, canalRows[canalRows.length - 1] + 2), pierW, 2, 1);
+    placePlatform(w - pierW - 1, Math.min(d - 4, canalRows[canalRows.length - 1] + 2), pierW, 2, 1);
+    // Overhead skybridge on one flank
+    const skyX = rng() < 0.5 ? 2 : w - 3;
+    placePlatform(
+      skyX,
+      Math.max(2, canalRows[0] - 1),
+      1,
+      canalRows.length + 2,
+      1
+    );
+  } else if (layoutArchetype === 'courtyard_plaza') {
+    // Fortified 4-corner perimeter bastions overlooking a central courtyard plaza
+    const bw = Math.max(3, Math.round(w * 0.24));
+    const bd = Math.max(3, Math.round(d * 0.22));
+    placePlatform(0, 2, bw, bd, 1);
+    placePlatform(w - bw, 2, bw, bd, 1);
+    placePlatform(0, d - bd - 2, bw, bd, 1);
+    placePlatform(w - bw, d - bd - 2, bw, bd, 1);
+    // Corner Level-2 watchposts on diagonal corners
+    placePlatform(0, 2, 2, 2, 2);
+    placePlatform(w - 2, d - 4, 2, 2, 2);
+    // Flanking parapet catwalks along West & East rims
+    const midSpan = Math.max(2, d - (bd + 2) * 2);
+    placePlatform(0, 2 + bd, 2, midSpan, 1);
+    placePlatform(w - 2, 2 + bd, 2, midSpan, 1);
+  } else if (missionId === 'looters' || missionId === 'sabotage' || missionId === 'king_of_the_spire') {
     const cw = Math.max(4, Math.round(w * 0.34));
     const cd = Math.max(4, Math.round(d * 0.34));
     const cx0 = Math.floor((w - cw) / 2);
@@ -1502,10 +1579,157 @@ function placeBoardHazards(
   }
 }
 
+function applyZoneMortalisArchetype(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  layoutArchetype: LayoutArchetypeId
+) {
+  if (layoutArchetype === 'standard') return;
+  const midX = Math.floor(w / 2);
+  const midZ = Math.floor(d / 2);
+
+  if (layoutArchetype === 'bridge_choke') {
+    // Carve an indoor sump culvert across mid-board with 3 reinforced crossings
+    const bridges = new Set([midX, Math.max(1, Math.floor(w * 0.2)), Math.min(w - 2, Math.floor(w * 0.8))]);
+    for (let x = 1; x < w - 1; x++) {
+      const t = getAt(tiles, w, d, x, midZ);
+      if (!t) continue;
+      if (bridges.has(x)) {
+        t.type = 'floor';
+        t.propType = 'none';
+        t.cover = 'none';
+      } else if (t.type === 'floor' && t.propType === 'none') {
+        const prev = { ...t };
+        t.type = 'sump';
+        t.propType = 'vat';
+        if (!isBoardConnected(tiles, w, d)) {
+          Object.assign(t, prev);
+        }
+      }
+    }
+  } else if (layoutArchetype === 'courtyard_plaza') {
+    // Open a vaulted central plaza chamber surrounded by Zone Mortalis corridors
+    for (let z = midZ - 2; z <= midZ + 2; z++) {
+      for (let x = midX - 2; x <= midX + 2; x++) {
+        const t = getAt(tiles, w, d, x, z);
+        if (!t || z <= 1 || z >= d - 2) continue;
+        if (Math.abs(x - midX) <= 1 && Math.abs(z - midZ) <= 1) {
+          t.type = 'floor';
+          t.propType = 'none';
+          t.cover = 'none';
+        }
+      }
+    }
+  } else if (layoutArchetype === 'vertical_spire') {
+    // Add a raised interior mezzanine command platform with stair access
+    for (let z = midZ - 1; z <= midZ + 1; z++) {
+      for (let x = midX - 1; x <= midX + 1; x++) {
+        const t = getAt(tiles, w, d, x, z);
+        if (!t) continue;
+        t.type = 'gantry';
+        t.elevation = 1;
+        t.propType = 'none';
+        t.cover = 'none';
+      }
+    }
+    const stairCands: [number, number, CardinalDir][] = [
+      [midX, midZ - 2, 's'],
+      [midX, midZ + 2, 'n'],
+      [midX - 2, midZ, 'e'],
+      [midX + 2, midZ, 'w'],
+    ];
+    for (const [sx, sz, dir] of stairCands) {
+      const st = getAt(tiles, w, d, sx, sz);
+      if (st && st.elevation === 0 && st.type !== 'sump') {
+        st.type = 'floor';
+        st.propType = 'none';
+        st.cover = 'none';
+        st.hasStairs = true;
+        st.stairDir = dir;
+        break;
+      }
+    }
+  }
+}
+
+function placeHeroLandmark(
+  tiles: ArenaTile[],
+  w: number,
+  d: number,
+  biomeId: SectorBiomeId,
+  layoutArchetype: LayoutArchetypeId
+): ArenaLandmark {
+  const biome = getBiomeProfile(biomeId);
+  const type: LandmarkType =
+    layoutArchetype === 'bridge_choke' ? 'sump_sluice_bridge' : biome.defaultLandmark;
+
+  const midX = Math.floor(w / 2);
+  const midZ = Math.floor(d / 2);
+  let anchorX = midX;
+  let anchorZ = midZ;
+
+  // Prefer a non-objective tile near board center for crisp framing
+  const offsets: [number, number][] = [
+    [0, 0],
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [-1, -1],
+  ];
+  for (const [dx, dz] of offsets) {
+    const t = getAt(tiles, w, d, midX + dx, midZ + dz);
+    if (!t || t.objective || t.hasStairs || t.hasLadder || t.propType === 'doorway') continue;
+    if (type === 'sump_sluice_bridge') {
+      if (t.type === 'floor' || t.type === 'gantry') {
+        anchorX = t.x;
+        anchorZ = t.z;
+        break;
+      }
+    } else {
+      anchorX = t.x;
+      anchorZ = t.z;
+      break;
+    }
+  }
+
+  // Ground-anchored solid cores occupy their single anchor tile for accurate cover & LOS
+  if (type === 'plasma_reactor' || type === 'fungal_monolith') {
+    const coreTile = getAt(tiles, w, d, anchorX, anchorZ);
+    if (
+      coreTile &&
+      !coreTile.objective &&
+      !coreTile.hasStairs &&
+      !coreTile.hasLadder &&
+      coreTile.propType !== 'doorway' &&
+      coreTile.elevation === 0
+    ) {
+      const prev = { ...coreTile };
+      coreTile.type = 'blocked';
+      coreTile.cover = 'full';
+      coreTile.propType = 'pillar';
+      if (!isBoardConnected(tiles, w, d)) {
+        Object.assign(coreTile, prev);
+      }
+    }
+  }
+
+  return {
+    type,
+    centerX: anchorX,
+    centerZ: anchorZ,
+    label: LANDMARK_LABELS[type],
+  };
+}
+
 export function generateProceduralArena(params: {
   missionId: MissionId;
   boardStyle: BoardStyle;
   boardSize?: BoardSize;
+  biomeId?: SectorBiomeId;
+  layoutArchetype?: LayoutArchetypeId;
   seed?: number;
   sectorName?: string;
 }): ArenaBlueprint {
@@ -1516,7 +1740,12 @@ export function generateProceduralArena(params: {
   const d = sizeSpec.tiles;
   const seed = params.seed ?? Math.floor(Math.random() * 899999 + 100000);
   const rng = createRng(seed);
-  const theme = UNDERHIVE_THEMES[seed % UNDERHIVE_THEMES.length];
+
+  const biomeId: SectorBiomeId =
+    params.biomeId ?? SECTOR_BIOME_LIST[seed % SECTOR_BIOME_LIST.length].id;
+  const biome = getBiomeProfile(biomeId);
+  const layoutArchetype: LayoutArchetypeId = params.layoutArchetype ?? 'standard';
+  const layoutSpec = LAYOUT_ARCHETYPES[layoutArchetype];
 
   const tiles: ArenaTile[] = [];
   for (let z = 0; z < d; z++) {
@@ -1534,8 +1763,9 @@ export function generateProceduralArena(params: {
 
   if (params.boardStyle === 'zone_mortalis') {
     generateZoneMortalis(tiles, w, d, params.missionId, rng);
+    applyZoneMortalisArchetype(tiles, w, d, layoutArchetype);
   } else {
-    generateSectorMechanicus(tiles, w, d, params.missionId, rng);
+    generateSectorMechanicus(tiles, w, d, params.missionId, layoutArchetype, rng);
   }
 
   // Eliminate any remaining open 3x3 kill zones across the board
@@ -1546,6 +1776,9 @@ export function generateProceduralArena(params: {
 
   // Place Book Mission objectives on valid reachable tiles first so transit lanes protect them
   placeMissionObjectives(tiles, w, d, params.missionId, rng);
+
+  // Anchor the sector's signature Hero Centerpiece Landmark near board center
+  const landmark = placeHeroLandmark(tiles, w, d, biomeId, layoutArchetype);
 
   // Build protected BFS walkable transit corridor mask (deployment lanes, doorways, stairs, objectives)
   const laneMask = buildWalkableLaneMask(tiles, w, d);
@@ -1563,11 +1796,14 @@ export function generateProceduralArena(params: {
   const styleLabel = params.boardStyle === 'zone_mortalis' ? 'Zone Mortalis' : 'Sector Mechanicus';
 
   return {
-    id: `proc_${params.missionId}_${params.boardStyle}_${boardSize}_${seed}`,
-    name: params.sectorName || `${mission.name} — ${styleLabel}`,
-    subtitle: `${mission.bookRef} · ${styleLabel} · ${sizeSpec.label} ${sizeSpec.shortLabel} · Seed #${seed}`,
+    id: `proc_${params.missionId}_${params.boardStyle}_${biomeId}_${layoutArchetype}_${boardSize}_${seed}`,
+    name: params.sectorName || `${biome.name} — ${mission.name}`,
+    subtitle: `${biome.name} · ${layoutSpec.shortName} · ${styleLabel} · ${sizeSpec.shortLabel} · #${seed}`,
     boardStyle: params.boardStyle,
     boardSize,
+    biomeId,
+    layoutArchetype,
+    landmark,
     missionId: params.missionId,
     seed,
     maxSightlineInches: maxRun * 2,
@@ -1575,9 +1811,10 @@ export function generateProceduralArena(params: {
     stairCount,
     width: w,
     depth: d,
-    fogColor: theme.fogColor,
-    keyLightColor: theme.keyLightColor,
-    sumpColor: theme.sumpColor,
+    fogColor: biome.fogColor,
+    keyLightColor: biome.keyLightColor,
+    sumpColor: biome.sumpColor,
+    accentColor: biome.accentColor,
     tiles,
   };
 }

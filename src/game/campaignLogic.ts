@@ -51,6 +51,7 @@ import {
   DramatisPersonaeId,
   ExoticBeastId,
   Fighter,
+  FighterRivalry,
   FighterRole,
   FighterVariantId,
   GuildAllianceId,
@@ -1433,6 +1434,107 @@ export function resolvePostBattle(
     ? `${attackerGang.name} won at ${skirmish.territoryName} (+${attackerRes.summary.creditsEarned} Cr${territoryClaimed ? ', Claimed Turf' : ''}).`
     : `${attackerGang.name} pushed back at ${skirmish.territoryName} (+${attackerRes.summary.creditsEarned} Cr salvage).`;
 
+  // 6b. Resolve Persistent Fighter Rivalries & Vendettas from Takedowns & Injuries
+  const existingRivalries: FighterRivalry[] = (campaign.rivalries || []).map((r) => ({ ...r }));
+  const settledRivalries: FighterRivalry[] = [];
+  const newRivalries: FighterRivalry[] = [];
+
+  const skirmishById = new Map(skirmish.fighters.map((f) => [f.id, f]));
+  const allFighterReports = [
+    ...attackerRes.summary.fighterReports,
+    ...(defenderSummary?.fighterReports || []),
+  ];
+  const reportByFighterId = new Map(allFighterReports.map((fr) => [fr.fighterId, fr]));
+
+  const playerGangId = attackerGang.id;
+  const enemyGangId = defenderId || 'rival_0';
+
+  for (const ev of skirmish.killFeed || []) {
+    if (ev.killerTeam === 'hazard' || !ev.killerId) continue;
+    const killerSf = skirmishById.get(ev.killerId);
+    const victimSf = skirmishById.get(ev.victimId);
+    if (!killerSf || !victimSf) continue;
+
+    const killerSrcId = killerSf.sourceFighterId;
+    const victimSrcId = victimSf.sourceFighterId;
+    const killerGangId = killerSf.team === 'player' ? playerGangId : enemyGangId;
+    const victimGangId = victimSf.team === 'player' ? playerGangId : enemyGangId;
+
+    // Check if this takedown settles an active vendetta!
+    let settledAny = false;
+    for (const riv of existingRivalries) {
+      if (riv.status !== 'active') continue;
+      const directRevenge =
+        (riv.victimFighterId === killerSrcId && riv.aggressorFighterId === victimSrcId) ||
+        (riv.aggressorFighterId === killerSrcId && riv.victimFighterId === victimSrcId);
+      const gangAvenged =
+        (riv.reason === 'killed' || riv.reason === 'captured') &&
+        riv.victimGangId === killerGangId &&
+        riv.aggressorFighterId === victimSrcId;
+      if (directRevenge || gangAvenged) {
+        riv.status = 'settled';
+        riv.cycleSettled = campaign.cycle;
+        riv.settledByName = killerSf.name;
+        settledRivalries.push({ ...riv });
+        settledAny = true;
+      }
+    }
+
+    if (settledAny) continue;
+
+    // Forge a new rivalry if not already active between this pair
+    const alreadyActive =
+      existingRivalries.some(
+        (r) =>
+          r.status === 'active' &&
+          ((r.aggressorFighterId === killerSrcId && r.victimFighterId === victimSrcId) ||
+            (r.aggressorFighterId === victimSrcId && r.victimFighterId === killerSrcId))
+      ) ||
+      newRivalries.some(
+        (r) =>
+          (r.aggressorFighterId === killerSrcId && r.victimFighterId === victimSrcId) ||
+          (r.aggressorFighterId === victimSrcId && r.victimFighterId === killerSrcId)
+      );
+    if (alreadyActive) continue;
+
+    const victimReport = reportByFighterId.get(victimSrcId);
+    const reason: FighterRivalry['reason'] = victimReport?.died
+      ? 'killed'
+      : victimReport?.injuryRolled?.bitterEnmity
+      ? 'bitter_enmity'
+      : victimReport?.injuryRolled
+      ? 'lasting_injury'
+      : 'ooa';
+
+    const summary =
+      reason === 'killed'
+        ? `${killerSf.name} slew ${victimSf.name} with ${ev.weaponName} at ${skirmish.territoryName}`
+        : reason === 'bitter_enmity'
+        ? `${killerSf.name} left ${victimSf.name} scarred with Bitter Enmity (${ev.weaponName})`
+        : reason === 'lasting_injury'
+        ? `${killerSf.name} inflicted ${victimReport?.injuryRolled?.name || 'Lasting Injury'} on ${victimSf.name}`
+        : `${killerSf.name} put ${victimSf.name} Out of Action (${ev.weaponName}) at ${skirmish.territoryName}`;
+
+    const forged: FighterRivalry = {
+      id: `riv_${campaign.cycle}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      cycleCreated: campaign.cycle,
+      aggressorFighterId: killerSrcId,
+      aggressorName: killerSf.name,
+      aggressorGangId: killerGangId,
+      aggressorHouseId: killerSf.houseId,
+      victimFighterId: victimSrcId,
+      victimName: victimSf.name,
+      victimGangId: victimGangId,
+      victimHouseId: victimSf.houseId,
+      reason,
+      summary,
+      status: 'active',
+    };
+    newRivalries.push(forged);
+  }
+
+  const nextRivalries = [...newRivalries, ...existingRivalries].slice(0, 32);
+
   const updatedCampaign = syncActivePlayerToRoot({
     ...campaign,
     players: updatedPlayers,
@@ -1443,12 +1545,14 @@ export function resolvePostBattle(
     battlesWon: campaign.battlesWon + (attackerWon ? 1 : 0),
     territories,
     rivals: updatedRivals,
+    rivalries: nextRivalries,
     underhellsThreat: nextUnderhellsThreat,
     history: [
       {
         cycle: campaign.cycle,
         summary: historySummary,
         outcome: (attackerWon ? 'win' : 'loss') as 'win' | 'loss' | 'event',
+        territoryId: skirmish.territoryId,
       },
       ...campaign.history,
     ].slice(0, 24),
@@ -1480,6 +1584,8 @@ export function resolvePostBattle(
       awards: battleAwards,
       killFeed: skirmish.killFeed || [],
       rivalEvent,
+      newRivalries: newRivalries.length > 0 ? newRivalries : undefined,
+      settledRivalries: settledRivalries.length > 0 ? settledRivalries : undefined,
     },
   };
 }

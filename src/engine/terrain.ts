@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { ArenaBlueprint, ArenaTile } from '../types/game';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { getBiomeProfile } from '../data/biomes';
+import { ArenaBlueprint, ArenaLandmark, ArenaTile } from '../types/game';
 import { ProceduralTextureSet } from './textures';
 
 export const TILE_SIZE = 2.0;
@@ -101,9 +103,12 @@ export function buildArenaTerrain(
     return item;
   };
 
-  // --- SHARED PBR MATERIALS (PROCEDURAL ALBEDO + BUMP MAPS) ---
+  const biome = getBiomeProfile(arena.biomeId);
+
+  // --- SHARED PBR MATERIALS (BIOME-TINTED PROCEDURAL ALBEDO + BUMP MAPS) ---
   const floorMat = track(
     new THREE.MeshStandardMaterial({
+      color: biome.floorTint,
       map: textures.floorAlbedo,
       bumpMap: textures.floorBump,
       bumpScale: 0.045,
@@ -113,6 +118,7 @@ export function buildArenaTerrain(
   );
   const gantryMat = track(
     new THREE.MeshStandardMaterial({
+      color: biome.gantryTint,
       map: textures.gantryAlbedo,
       bumpMap: textures.gantryBump,
       bumpScale: 0.04,
@@ -122,11 +128,57 @@ export function buildArenaTerrain(
   );
   const bulkheadMat = track(
     new THREE.MeshStandardMaterial({
+      color: biome.bulkheadTint,
       map: textures.bulkheadAlbedo,
       bumpMap: textures.bulkheadBump,
       bumpScale: 0.05,
       roughness: 0.72,
       metalness: 0.44,
+    })
+  );
+  const biomeGlowMat = track(
+    new THREE.MeshStandardMaterial({
+      color: biome.accentColor,
+      emissive: biome.accentColor,
+      emissiveIntensity: 1.45,
+      roughness: 0.24,
+      metalness: 0.28,
+    })
+  );
+  const fungalCapMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x22d3ee,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.25,
+      roughness: 0.36,
+      metalness: 0.08,
+    })
+  );
+  const fungalStemMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x2b3640,
+      roughness: 0.88,
+      metalness: 0.05,
+    })
+  );
+  const bazaarTarpMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x9a4626,
+      map: textures.fabricAlbedo,
+      bumpMap: textures.fabricBump,
+      bumpScale: 0.055,
+      roughness: 0.9,
+      metalness: 0.04,
+    })
+  );
+  const vaultBrassMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xb48a3e,
+      map: textures.metalAlbedo,
+      bumpMap: textures.metalBump,
+      bumpScale: 0.028,
+      roughness: 0.38,
+      metalness: 0.84,
     })
   );
   const steelMat = track(
@@ -2286,7 +2338,458 @@ export function buildArenaTerrain(
       terrainGroup.add(hl);
       highlightMeshes.set(`${tile.x},${tile.z}`, hl);
     }
+
+    // --- BIOME-SPECIFIC ARCHITECTURAL DRESSING (AUTO-BATCHED AT END!) ---
+    const bHash = ((tile.x * 73856093) ^ (tile.z * 19349663) ^ (arena.seed * 83492791)) >>> 0;
+    const biomeId = arena.biomeId;
+    if (biomeId === 'fungal_warren') {
+      if (
+        (tile.propType === 'pillar' || tile.propType === 'bulkhead' || tile.propType === 'high_wall') &&
+        bHash % 3 === 0
+      ) {
+        const fGrp = new THREE.Group();
+        for (let m = 0; m < 3; m++) {
+          const ang = (bHash % 6) + m * 1.9;
+          const rOff = 0.52 + (m % 2) * 0.22;
+          const stemH = 0.24 + (m % 3) * 0.14;
+          const stem = new THREE.Mesh(
+            track(new THREE.CylinderGeometry(0.04, 0.065, stemH, 7)),
+            fungalStemMat
+          );
+          stem.position.set(Math.cos(ang) * rOff, stemH * 0.5, Math.sin(ang) * rOff);
+          const cap = new THREE.Mesh(
+            track(new THREE.SphereGeometry(0.14 + m * 0.04, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.56)),
+            fungalCapMat
+          );
+          cap.position.set(Math.cos(ang) * rOff, stemH, Math.sin(ang) * rOff);
+          fGrp.add(stem, cap);
+        }
+        fGrp.position.set(pos.x, ySurface, pos.z);
+        terrainGroup.add(fGrp);
+      }
+    } else if (biomeId === 'slag_foundry') {
+      if (tile.type === 'floor' && tile.propType === 'none' && !tile.objective && bHash % 9 === 0) {
+        // Recessed glowing slag heat-vent grate set flush into foundry floor
+        const grateFrame = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.76, 0.03, 0.76)),
+          darkIronMat
+        );
+        grateFrame.position.set(pos.x, ySurface + 0.015, pos.z);
+        const emberSlot = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.56, 0.022, 0.56)),
+          biomeGlowMat
+        );
+        emberSlot.position.set(pos.x, ySurface + 0.012, pos.z);
+        terrainGroup.add(grateFrame, emberSlot);
+      }
+    } else if (biomeId === 'sump_docks') {
+      if (tile.type === 'floor' && tile.propType === 'none' && !tile.objective && bHash % 10 === 0) {
+        // Heavy cast-iron dock mooring bollard tucked near tile corner
+        const bx = pos.x + (bHash % 2 === 0 ? 0.72 : -0.72);
+        const bz = pos.z + (bHash % 4 < 2 ? 0.72 : -0.72);
+        const bollardBase = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.16, 0.2, 0.1, 10)),
+          darkIronMat
+        );
+        bollardBase.position.set(bx, ySurface + 0.05, bz);
+        const bollardPost = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.1, 0.12, 0.36, 10)),
+          steelMat
+        );
+        bollardPost.position.set(bx, ySurface + 0.22, bz);
+        const bollardCap = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.14, 0.1, 0.08, 10)),
+          hazardMat
+        );
+        bollardCap.position.set(bx, ySurface + 0.42, bz);
+        terrainGroup.add(bollardBase, bollardPost, bollardCap);
+      }
+    } else if (biomeId === 'underhive_bazaar') {
+      if ((tile.propType === 'container' || tile.propType === 'bulkhead') && bHash % 3 === 0) {
+        // Corrugated bazaar awning tarp + glowing warm amber market lantern
+        const awning = new THREE.Mesh(
+          track(new THREE.BoxGeometry(1.5, 0.06, 0.78)),
+          bazaarTarpMat
+        );
+        awning.position.set(pos.x, ySurface + 1.88, pos.z + 0.62);
+        awning.rotation.x = 0.28;
+        const lantern = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.18, 0.22, 0.18)),
+          biomeGlowMat
+        );
+        lantern.position.set(pos.x + 0.56, ySurface + 1.62, pos.z + 0.86);
+        terrainGroup.add(awning, lantern);
+      }
+    } else if (biomeId === 'promethium_refinery') {
+      if ((tile.propType === 'pillar' || tile.propType === 'bulkhead') && bHash % 4 === 0) {
+        // Pressurized vertical manifold pipe + crimson shutoff valve wheel
+        const vPipe = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.1, 0.1, 2.0, 10)),
+          rustMat
+        );
+        vPipe.position.set(pos.x + 0.54, ySurface + 1.0, pos.z + 0.48);
+        const valve = new THREE.Mesh(
+          track(new THREE.TorusGeometry(0.18, 0.032, 8, 14)),
+          fuelRedMat
+        );
+        valve.position.set(pos.x + 0.54, ySurface + 1.15, pos.z + 0.62);
+        terrainGroup.add(vPipe, valve);
+      }
+    } else if (biomeId === 'archeotech_vault') {
+      if (tile.type === 'floor' && tile.propType === 'none' && !tile.objective && bHash % 7 === 0) {
+        // Illuminated archeotech power conduit inlaid in deck floor
+        const channel = new THREE.Mesh(
+          track(new THREE.BoxGeometry(bHash % 2 === 0 ? 1.8 : 0.12, 0.02, bHash % 2 === 0 ? 0.12 : 1.8)),
+          biomeGlowMat
+        );
+        channel.position.set(pos.x, ySurface + 0.012, pos.z);
+        terrainGroup.add(channel);
+      } else if (tile.propType === 'pillar' && bHash % 2 === 0) {
+        // Tarnished gothic brass crown ring on Archeotech pillars
+        const ring = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.56, 0.62, 0.18, 8)),
+          vaultBrassMat
+        );
+        ring.position.set(pos.x, ySurface + 2.35, pos.z);
+        terrainGroup.add(ring);
+      }
+    }
   });
+
+  // --- HERO CENTERPIECE LANDMARK BUILDER ---
+  const buildHeroLandmark = (lm: ArenaLandmark) => {
+    const anchorTile = arena.tiles.find((t) => t.x === lm.centerX && t.z === lm.centerZ);
+    const elev = anchorTile ? anchorTile.elevation : 0;
+    const pos = tileToWorld(lm.centerX, lm.centerZ, elev, arena);
+    const baseY = elev * ELEVATION_STEP;
+    const lmGroup = new THREE.Group();
+    lmGroup.position.set(pos.x, baseY, pos.z);
+
+    if (lm.type === 'plasma_reactor') {
+      // Towering multi-ring Plasma Generator Core with rotating containment coils
+      const plinth = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.82, 0.94, 0.42, 12)),
+        darkIronMat
+      );
+      plinth.position.y = 0.21;
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      lmGroup.add(plinth);
+
+      const core = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.42, 0.46, 3.2, 16)),
+        biomeGlowMat
+      );
+      core.position.y = 1.95;
+      lmGroup.add(core);
+
+      const crown = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.76, 0.62, 0.48, 12)),
+        steelMat
+      );
+      crown.position.y = 3.72;
+      crown.castShadow = true;
+      lmGroup.add(crown);
+
+      // 3 arched heavy industrial buttresses
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const strut = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.24, 3.5, 0.32)),
+          darkIronMat
+        );
+        strut.position.set(Math.cos(a) * 0.72, 1.8, Math.sin(a) * 0.72);
+        strut.rotation.y = -a;
+        strut.castShadow = true;
+        lmGroup.add(strut);
+      }
+
+      // Twin animated electromagnetic rings (auto-rotated by engine's spinningFans loop!)
+      const spinPivot = new THREE.Group();
+      spinPivot.position.y = 2.05;
+      const ringA = new THREE.Mesh(
+        track(new THREE.TorusGeometry(0.68, 0.065, 8, 24)),
+        vaultBrassMat
+      );
+      ringA.rotation.x = Math.PI / 2.2;
+      const ringB = new THREE.Mesh(
+        track(new THREE.TorusGeometry(0.76, 0.055, 8, 24)),
+        hazardMat
+      );
+      ringB.rotation.x = -Math.PI / 2.4;
+      ringB.position.y = 0.55;
+      spinPivot.add(ringA, ringB);
+      lmGroup.add(spinPivot);
+      spinningFans.push(spinPivot);
+    } else if (lm.type === 'cargo_crane') {
+      // Overhead Industrial Sump Gantry Crane straddling the tile (open walkable space below!)
+      [-1.55, 1.55].forEach((lx) => {
+        const leg = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 4.4, 0.36)), darkIronMat);
+        leg.position.set(lx, 2.2, 0);
+        leg.castShadow = true;
+        const foot = new THREE.Mesh(track(new THREE.BoxGeometry(0.54, 0.24, 0.58)), hazardMat);
+        foot.position.set(lx, 0.12, 0);
+        lmGroup.add(leg, foot);
+      });
+      const boom = new THREE.Mesh(track(new THREE.BoxGeometry(4.2, 0.38, 0.44)), hazardMat);
+      boom.position.set(0, 4.35, 0);
+      boom.castShadow = true;
+      const trolley = new THREE.Mesh(track(new THREE.BoxGeometry(0.68, 0.28, 0.56)), steelMat);
+      trolley.position.set(0.35, 4.08, 0);
+      lmGroup.add(boom, trolley);
+
+      // Suspended shipping container hanging safely overhead (y = 2.7..3.6)
+      [-0.22, 0.22].forEach((cx) => {
+        const cable = new THREE.Mesh(track(new THREE.CylinderGeometry(0.025, 0.025, 0.85, 6)), steelMat);
+        cable.position.set(0.35 + cx, 3.65, 0);
+        lmGroup.add(cable);
+      });
+      const hangingBox = new THREE.Mesh(track(new THREE.BoxGeometry(1.15, 0.68, 0.64)), containerMat);
+      hangingBox.position.set(0.35, 3.02, 0);
+      hangingBox.rotation.y = 0.16;
+      hangingBox.castShadow = true;
+      lmGroup.add(hangingBox);
+
+      const craneBeacon = new THREE.Mesh(
+        track(new THREE.SphereGeometry(0.14, 10, 8)),
+        biomeGlowMat
+      );
+      craneBeacon.position.set(-1.55, 4.65, 0);
+      lmGroup.add(craneBeacon);
+      beaconLights.push(craneBeacon);
+    } else if (lm.type === 'watchtower') {
+      // Salvage Bazaar Hab-Watchtower straddling overhead with glowing lantern crown & dish
+      [
+        [-0.78, -0.78],
+        [0.78, -0.78],
+        [-0.78, 0.78],
+        [0.78, 0.78],
+      ].forEach(([px, pz]) => {
+        const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.09, 0.11, 3.9, 8)), darkIronMat);
+        post.position.set(px, 1.95, pz);
+        post.castShadow = true;
+        lmGroup.add(post);
+      });
+      const deck = new THREE.Mesh(track(new THREE.BoxGeometry(1.82, 0.18, 1.82)), gantryMat);
+      deck.position.y = 3.25;
+      deck.castShadow = true;
+      const shack = new THREE.Mesh(track(new THREE.BoxGeometry(1.25, 1.05, 1.25)), bulkheadMat);
+      shack.position.y = 3.85;
+      shack.castShadow = true;
+      const roof = new THREE.Mesh(track(new THREE.BoxGeometry(1.65, 0.12, 1.65)), bazaarTarpMat);
+      roof.position.y = 4.44;
+      roof.rotation.z = 0.08;
+      const lanternCore = new THREE.Mesh(track(new THREE.BoxGeometry(0.48, 0.36, 1.32)), biomeGlowMat);
+      lanternCore.position.y = 3.92;
+      const signBoard = new THREE.Mesh(track(new THREE.BoxGeometry(1.35, 0.52, 0.08)), signMat);
+      signBoard.position.set(0, 3.05, 0.94);
+      lmGroup.add(deck, shack, roof, lanternCore, signBoard);
+
+      // Slow-rotating radar dish atop watchtower
+      const dishPivot = new THREE.Group();
+      dishPivot.position.set(0.35, 4.72, 0);
+      const dish = new THREE.Mesh(
+        track(new THREE.SphereGeometry(0.38, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45)),
+        steelMat
+      );
+      dish.rotation.x = Math.PI * 0.75;
+      dishPivot.add(dish);
+      lmGroup.add(dishPivot);
+      spinningFans.push(dishPivot);
+    } else if (lm.type === 'fungal_monolith') {
+      // Colossal Bioluminescent Spore-Tree erupting from cracked ferrocrete
+      const rubble = new THREE.Mesh(track(new THREE.DodecahedronGeometry(0.84, 1)), darkIronMat);
+      rubble.scale.set(1.1, 0.42, 1.1);
+      rubble.position.y = 0.22;
+      lmGroup.add(rubble);
+
+      const trunk = new THREE.Mesh(track(new THREE.CylinderGeometry(0.28, 0.56, 3.4, 10)), fungalStemMat);
+      trunk.position.y = 1.75;
+      trunk.rotation.z = 0.06;
+      trunk.castShadow = true;
+      lmGroup.add(trunk);
+
+      // Layered glowing mushroom canopy tiers
+      const tiers: [number, number, number, number][] = [
+        [0, 3.45, 0, 1.35],
+        [0.68, 2.65, 0.42, 0.78],
+        [-0.64, 2.25, -0.45, 0.72],
+        [0.18, 1.55, -0.62, 0.52],
+      ];
+      tiers.forEach(([tx, ty, tz, rad]) => {
+        const cap = new THREE.Mesh(
+          track(new THREE.SphereGeometry(rad, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.52)),
+          fungalCapMat
+        );
+        cap.scale.set(1, 0.58, 1);
+        cap.position.set(tx, ty, tz);
+        cap.castShadow = true;
+        lmGroup.add(cap);
+      });
+    } else if (lm.type === 'sump_sluice_bridge') {
+      // Heavy Steel Truss Archway & Raised Sluice Gate straddling central crossing (walkable below!)
+      [-1.18, 1.18].forEach((px) => {
+        const pier = new THREE.Mesh(track(new THREE.BoxGeometry(0.36, 3.45, 0.54)), darkIronMat);
+        pier.position.set(px, 1.72, 0);
+        pier.castShadow = true;
+        const winch = new THREE.Mesh(track(new THREE.CylinderGeometry(0.22, 0.22, 0.44, 12)), rustMat);
+        winch.rotation.z = Math.PI / 2;
+        winch.position.set(px, 3.55, 0);
+        lmGroup.add(pier, winch);
+      });
+      const trussBeam = new THREE.Mesh(track(new THREE.BoxGeometry(2.8, 0.42, 0.48)), hazardMat);
+      trussBeam.position.set(0, 3.25, 0);
+      trussBeam.castShadow = true;
+      const gateTeeth = new THREE.Mesh(track(new THREE.BoxGeometry(2.05, 0.34, 0.16)), steelMat);
+      gateTeeth.position.set(0, 2.86, 0);
+      const sluiceSign = new THREE.Mesh(track(new THREE.BoxGeometry(1.15, 0.44, 0.08)), signMat);
+      sluiceSign.position.set(0, 3.25, 0.28);
+      const bridgeLamp = new THREE.Mesh(track(new THREE.SphereGeometry(0.13, 10, 8)), biomeGlowMat);
+      bridgeLamp.position.set(0, 3.62, 0);
+      lmGroup.add(trussBeam, gateTeeth, sluiceSign, bridgeLamp);
+      beaconLights.push(bridgeLamp);
+    }
+
+    terrainGroup.add(lmGroup);
+  };
+
+  if (arena.landmark) {
+    buildHeroLandmark(arena.landmark);
+  }
+
+  // --- STATIC TERRAIN GEOMETRY BATCHER (COLLAPSES ~500+ DRAW CALLS DOWN TO ~15-20!) ---
+  const dynamicRoots = new Set<THREE.Object3D>();
+  tileProxies.forEach((o) => dynamicRoots.add(o));
+  inspectProxies.forEach((o) => dynamicRoots.add(o));
+  highlightMeshes.forEach((o) => dynamicRoots.add(o));
+  sumpMeshes.forEach((o) => dynamicRoots.add(o));
+  objectiveBeacons.forEach((o) => dynamicRoots.add(o));
+  objectiveMeshes.forEach((o) => dynamicRoots.add(o));
+  barrelMeshes.forEach((o) => dynamicRoots.add(o));
+  fragileTileMeshes.forEach((o) => dynamicRoots.add(o));
+  spinningFans.forEach((o) => dynamicRoots.add(o));
+  steamPuffs.forEach((p) => dynamicRoots.add(p.mesh));
+  beaconLights.forEach((o) => dynamicRoots.add(o));
+  if (generatorRig) dynamicRoots.add(generatorRig.group);
+  doorMeshes.forEach((rig) => {
+    dynamicRoots.add(rig.slab);
+    if (rig.slab.parent && rig.slab.parent !== terrainGroup) {
+      dynamicRoots.add(rig.slab.parent);
+    }
+  });
+
+  const batchStaticTerrainMeshes = () => {
+    terrainGroup.updateMatrixWorld(true);
+    const buckets = new Map<
+      string,
+      {
+        mat: THREE.Material;
+        castShadow: boolean;
+        receiveShadow: boolean;
+        geos: THREE.BufferGeometry[];
+      }
+    >();
+    const meshesToDetach: THREE.Mesh[] = [];
+
+    const walk = (node: THREE.Object3D) => {
+      if (dynamicRoots.has(node)) return;
+      if (node instanceof THREE.Mesh) {
+        if (
+          !node.visible ||
+          !node.geometry ||
+          Array.isArray(node.material) ||
+          node.material === invisibleProxyMat
+        ) {
+          return;
+        }
+        const raw = node.geometry.index ? node.geometry.toNonIndexed() : node.geometry.clone();
+        raw.applyMatrix4(node.matrixWorld);
+
+        // Flip triangle winding if negative-scale transform was applied
+        if (node.matrixWorld.determinant() < 0) {
+          const flipAttr = (attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined) => {
+            if (!attr) return;
+            const itemSize = attr.itemSize;
+            const arr = attr.array as Float32Array;
+            for (let i = 0; i < attr.count; i += 3) {
+              const i1 = (i + 1) * itemSize;
+              const i2 = (i + 2) * itemSize;
+              for (let k = 0; k < itemSize; k++) {
+                const tmp = arr[i1 + k];
+                arr[i1 + k] = arr[i2 + k];
+                arr[i2 + k] = tmp;
+              }
+            }
+          };
+          flipAttr(raw.attributes.position);
+          flipAttr(raw.attributes.normal);
+          flipAttr(raw.attributes.uv);
+        }
+
+        const posCount = raw.attributes.position.count;
+        if (!raw.attributes.normal) {
+          raw.computeVertexNormals();
+        }
+        if (!raw.attributes.uv) {
+          raw.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posCount * 2), 2));
+        }
+
+        // Normalize strictly to position/normal/uv so mergeGeometries never fails on mismatched attributes
+        const keep = new Set(['position', 'normal', 'uv']);
+        for (const attrName of Object.keys(raw.attributes)) {
+          if (!keep.has(attrName)) {
+            raw.deleteAttribute(attrName);
+          }
+        }
+        raw.morphAttributes = {};
+
+        const key = `${node.material.uuid}_${node.castShadow ? 1 : 0}_${node.receiveShadow ? 1 : 0}`;
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            mat: node.material,
+            castShadow: node.castShadow,
+            receiveShadow: node.receiveShadow,
+            geos: [],
+          };
+          buckets.set(key, bucket);
+        }
+        bucket.geos.push(raw);
+        meshesToDetach.push(node);
+        return;
+      }
+
+      for (let i = 0; i < node.children.length; i++) {
+        walk(node.children[i]);
+      }
+    };
+
+    for (let i = 0; i < terrainGroup.children.length; i++) {
+      walk(terrainGroup.children[i]);
+    }
+
+    for (const m of meshesToDetach) {
+      m.parent?.remove(m);
+    }
+
+    buckets.forEach((bucket) => {
+      if (bucket.geos.length === 0) return;
+      const merged =
+        bucket.geos.length === 1 ? bucket.geos[0] : mergeGeometries(bucket.geos, false);
+      if (bucket.geos.length > 1) {
+        bucket.geos.forEach((g) => g.dispose());
+      }
+      if (!merged) return;
+      merged.computeBoundingSphere();
+      track(merged);
+      const batchMesh = new THREE.Mesh(merged, bucket.mat);
+      batchMesh.castShadow = bucket.castShadow;
+      batchMesh.receiveShadow = bucket.receiveShadow;
+      terrainGroup.add(batchMesh);
+    });
+  };
+
+  batchStaticTerrainMeshes();
 
   return {
     terrainGroup,

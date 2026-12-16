@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { getBiomeProfile } from '../data/biomes';
 import { ArenaBlueprint, SkirmishFighter, SkirmishState, SkirmishVfxEvent } from '../types/game';
 import {
   animateConditionVisuals,
@@ -58,6 +59,8 @@ export interface LosPreviewSpec {
   to: { x: number; z: number; elevation: number };
   status: 'clear' | 'cover' | 'blocked';
   blockerPoint?: { x: number; z: number; elevation: number };
+  strayRiskPoint?: { x: number; z: number; elevation: number };
+  isVendetta?: boolean;
 }
 
 export interface AreaPreviewSpec {
@@ -71,6 +74,7 @@ export interface EngineCallbacks {
   onSelectFighter: (fighterId: string) => void;
   onTapTile: (x: number, z: number) => void;
   onHoverTile?: (x: number | null, z: number | null) => void;
+  onHoverFighter?: (fighterId: string | null) => void;
   onInspectFighter?: (fighterId: string) => void;
   onInspectTile?: (x: number, z: number) => void;
 }
@@ -636,6 +640,7 @@ export class NecromundaEngine {
   private longPressFired = false;
   private lastHoverTime = 0;
   private lastHoverKey = '';
+  private lastHoverFighterId: string | null = null;
   private resizeObserver: ResizeObserver;
 
   constructor(
@@ -721,8 +726,9 @@ export class NecromundaEngine {
       this.killCamOrbitTimer = 0;
     });
 
-    // 5. High-Contrast Underhive Chiaroscuro Lighting Rig + Volumetric God-Ray Pools
-    this.hemiLight = new THREE.HemisphereLight(0x7ba4cc, 0x24160e, 0.48);
+    // 5. High-Contrast Underhive Chiaroscuro Lighting Rig + Biome Atmosphere + Volumetric God-Ray Pools
+    const biome = getBiomeProfile(arena.biomeId);
+    this.hemiLight = new THREE.HemisphereLight(biome.hemiSkyColor, biome.hemiGroundColor, 0.56);
     this.scene.add(this.hemiLight);
 
     const lightScaleSqrt = Math.sqrt(this.boardScale);
@@ -744,8 +750,9 @@ export class NecromundaEngine {
     this.keyLight.shadow.normalBias = 0.022;
     this.scene.add(this.keyLight);
 
-    // Cool sump rim backlight for crisp miniature silhouette separation against deep shadows
-    this.rimLight = new THREE.DirectionalLight(0x5eead4, 1.55);
+    // Biome-keyed rim backlight for crisp miniature silhouette separation against deep shadows
+    const rimTint = new THREE.Color(0x5eead4).lerp(new THREE.Color(biome.accentColor), 0.42);
+    this.rimLight = new THREE.DirectionalLight(rimTint, 1.55);
     this.rimLight.position.set(-16 * this.boardScale, 10.5 * lightScaleSqrt, -14 * this.boardScale);
     this.scene.add(this.rimLight);
 
@@ -754,11 +761,11 @@ export class NecromundaEngine {
     this.sumpGlow.position.set(0, 1.5, 0);
     this.scene.add(this.sumpGlow);
 
-    this.forgeGlowWest = new THREE.PointLight(0xff7d32, 1.4, 18 * this.boardScale, 1.85);
+    this.forgeGlowWest = new THREE.PointLight(biome.accentColor, 1.4, 18 * this.boardScale, 1.85);
     this.forgeGlowWest.position.set(-(boardW * 0.5 + 1.5), 4.0, -(boardD * 0.4));
     this.scene.add(this.forgeGlowWest);
 
-    this.forgeGlowEast = new THREE.PointLight(0xff9a3c, 1.2, 18 * this.boardScale, 1.85);
+    this.forgeGlowEast = new THREE.PointLight(arena.keyLightColor, 1.2, 18 * this.boardScale, 1.85);
     this.forgeGlowEast.position.set(boardW * 0.5 + 1.5, 3.8, boardD * 0.4);
     this.scene.add(this.forgeGlowEast);
 
@@ -777,7 +784,11 @@ export class NecromundaEngine {
 
     // 6. Procedural Textures, Volumetric VFX Maps & Terrain
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.textures = createProceduralTextures(maxAniso, arena.sumpColor);
+    this.textures = createProceduralTextures(maxAniso, arena.sumpColor, {
+      top: biome.signTop,
+      bottom: biome.signBottom,
+      borderHex: biome.swatchHex,
+    });
     this.volSmokeTex = createVolumetricCloudTexture();
     this.volFireTex = createVolumetricFireTexture();
     this.volEmberTex = createVolumetricEmberTexture();
@@ -785,7 +796,7 @@ export class NecromundaEngine {
     this.plasmaScarTex = createPlasmaBurnTexture(maxAniso);
     this.chemPoolTex = createChemPoolTexture(maxAniso);
 
-    // Floating Underhive ash embers & warm furnace sparks (soft circular additive sprites)
+    // Floating Underhive ash embers / fungal spores / furnace sparks (soft circular additive sprites)
     const baseMoteCount = this.isSoftwareGl ? 90 : 185;
     const moteCount = Math.min(300, Math.round(baseMoteCount * lightScaleSqrt));
     const moteSpread = boardSpan + 10;
@@ -798,7 +809,7 @@ export class NecromundaEngine {
     const moteGeo = new THREE.BufferGeometry();
     moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
     const moteMat = new THREE.PointsMaterial({
-      color: 0xffb366,
+      color: arena.biomeId === 'fungal_warren' ? 0x67e8f9 : arena.biomeId === 'archeotech_vault' ? 0x93c5fd : biome.accentColor,
       map: this.volEmberTex,
       size: 0.36,
       transparent: true,
@@ -1254,7 +1265,13 @@ export class NecromundaEngine {
       }
     }
 
-    if (this.dioramaMode || !this.callbacks.onHoverTile || e.pointerType === 'touch') return;
+    if (
+      this.dioramaMode ||
+      (!this.callbacks.onHoverTile && !this.callbacks.onHoverFighter) ||
+      e.pointerType === 'touch'
+    ) {
+      return;
+    }
     const now = performance.now();
     if (now - this.lastHoverTime < 22) return;
     this.lastHoverTime = now;
@@ -1264,17 +1281,32 @@ export class NecromundaEngine {
     _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(_pointerNdc, this.camera);
 
-    const tileHits = this.raycaster.intersectObjects(this.terrain.tileProxies, false);
-    if (tileHits.length > 0) {
-      const { x, z } = this.pickQuarterCoord(tileHits[0]);
-      const key = `${Math.round(x * 4)},${Math.round(z * 4)}`;
-      if (key !== this.lastHoverKey) {
-        this.lastHoverKey = key;
-        this.callbacks.onHoverTile(x, z);
+    if (this.callbacks.onHoverFighter) {
+      const fighterProxies: THREE.Object3D[] = [];
+      this.miniatures.forEach((m) => {
+        if (m.group.visible) fighterProxies.push(m.hitProxy);
+      });
+      const fHits = this.raycaster.intersectObjects(fighterProxies, false);
+      const hitFId = fHits.length > 0 ? (fHits[0].object.userData.fighterId as string) || null : null;
+      if (hitFId !== this.lastHoverFighterId) {
+        this.lastHoverFighterId = hitFId;
+        this.callbacks.onHoverFighter(hitFId);
       }
-    } else if (this.lastHoverKey !== '') {
-      this.lastHoverKey = '';
-      this.callbacks.onHoverTile(null, null);
+    }
+
+    if (this.callbacks.onHoverTile) {
+      const tileHits = this.raycaster.intersectObjects(this.terrain.tileProxies, false);
+      if (tileHits.length > 0) {
+        const { x, z } = this.pickQuarterCoord(tileHits[0]);
+        const key = `${Math.round(x * 4)},${Math.round(z * 4)}`;
+        if (key !== this.lastHoverKey) {
+          this.lastHoverKey = key;
+          this.callbacks.onHoverTile(x, z);
+        }
+      } else if (this.lastHoverKey !== '') {
+        this.lastHoverKey = '';
+        this.callbacks.onHoverTile(null, null);
+      }
     }
   };
 
@@ -2015,7 +2047,7 @@ export class NecromundaEngine {
     const old = this.miniatures.get(fighterId);
     if (!f || !old || old.detailTier === desiredTier) return;
 
-    const next = createFighterMiniature(f, this.textures.baseAlbedo, desiredTier);
+    const next = createFighterMiniature(f, this.textures.baseAlbedo, desiredTier, this.arena.biomeId);
     next.group.position.copy(old.group.position);
     next.group.rotation.y = old.group.rotation.y;
     next.group.visible = old.group.visible;
@@ -2101,7 +2133,7 @@ export class NecromundaEngine {
           this.modelDetail === 'auto'
             ? this.computeTargetDetailTier(camDist, isHero)
             : resolveStaticDetailTier(this.modelDetail, 'standard');
-        handle = createFighterMiniature(f, this.textures.baseAlbedo, initTier);
+        handle = createFighterMiniature(f, this.textures.baseAlbedo, initTier, this.arena.biomeId);
         handle.targetPos.copy(this.lodPosScratch);
         handle.group.position.copy(this.lodPosScratch);
         handle.group.rotation.y = f.facing;
@@ -2476,6 +2508,46 @@ export class NecromundaEngine {
         reticle.rotation.x = -Math.PI / 2;
         reticle.position.set(_vec3B.x, _vec3B.y - 0.88, _vec3B.z);
         this.previewGroup.add(reticle);
+
+        if (los.isVendetta) {
+          const vendettaRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.56, 0.68, 24),
+            new THREE.MeshBasicMaterial({
+              color: 0xef4444,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0.92,
+              depthWrite: false,
+            })
+          );
+          vendettaRing.rotation.x = -Math.PI / 2;
+          vendettaRing.position.set(_vec3B.x, _vec3B.y - 0.86, _vec3B.z);
+          this.previewGroup.add(vendettaRing);
+        }
+      }
+
+      // Stray Shot risk halo on intervening fighter along line of fire
+      if (los.strayRiskPoint && los.status !== 'blocked') {
+        tileToWorld(
+          los.strayRiskPoint.x,
+          los.strayRiskPoint.z,
+          los.strayRiskPoint.elevation,
+          this.arena,
+          _vec3C
+        );
+        const strayRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.46, 0.58, 20),
+          new THREE.MeshBasicMaterial({
+            color: 0xf59e0b,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.88,
+            depthWrite: false,
+          })
+        );
+        strayRing.rotation.x = -Math.PI / 2;
+        strayRing.position.set(_vec3C.x, _vec3C.y + 0.08, _vec3C.z);
+        this.previewGroup.add(strayRing);
       }
     }
 
@@ -4253,6 +4325,62 @@ export class NecromundaEngine {
     }
     if (ev.isStrayShot) {
       this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.16, 2.4, 0.45);
+    }
+    if (ev.isWallSlam) {
+      this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.2, 3.2, 0.5);
+      for (let s = 0; s < 5; s++) {
+        this.spawnVolumetricPuff({
+          pos: _vec3B.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.25, (Math.random() - 0.5) * 0.3)),
+          kind: 'ember',
+          color: 0xfde047,
+          baseScale: 0.22,
+          expandRate: -0.3,
+          life: 0.5,
+          velocity: new THREE.Vector3((Math.random() - 0.5) * 2.6, 1.5 + Math.random() * 1.4, (Math.random() - 0.5) * 2.6),
+          gravity: -1.8,
+          drag: 1.5,
+          maxOpacity: 0.95,
+          fadeInFrac: 0.1,
+          additive: true,
+        });
+      }
+      this.spawnFloatingCallout(_vec3B, 'WALL SLAM!', '+1 BONUS DMG', 0xfbbf24, false, {
+        delay: secondaryDelay,
+        compact: true,
+      });
+      secondaryDelay += 0.16;
+    }
+    if (ev.isDoorBreach) {
+      const breachDome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.45, 14, 10),
+        new THREE.MeshBasicMaterial({
+          color: 0xf97316,
+          transparent: true,
+          opacity: 0.72,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      breachDome.position.copy(_vec3B);
+      this.addVfxMesh(breachDome, { life: 0.52, maxLife: 0.52, expandRate: 5.5 });
+      this.spawnShockwaveRing(_vec3B, 0xf97316, 0.3, 4.4, 0.58);
+      this.spawnShockwaveRing(_vec3B, 0xfde047, 0.18, 2.8, 0.44);
+    }
+    if (ev.isTrapBlast) {
+      const trapDome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.42, 16, 12),
+        new THREE.MeshBasicMaterial({
+          color: ev.color,
+          transparent: true,
+          opacity: 0.76,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      trapDome.position.copy(_vec3B);
+      this.addVfxMesh(trapDome, { life: 0.5, maxLife: 0.5, expandRate: 6.0 });
+      this.spawnShockwaveRing(_vec3B, ev.color, 0.25, 4.8, 0.6);
+      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.15, 2.9, 0.45);
     }
     if (ev.isWallSlam) {
       this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.2, 3.2, 0.5);

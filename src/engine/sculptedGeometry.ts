@@ -440,36 +440,175 @@ function buildSculptedTorsoGeo(arch: BodyArchetype, segScale = 1.0): THREE.Buffe
 }
 
 function buildSculptedBootGeo(): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.092, 0.0);
-  shape.lineTo(-0.018, 0.0);
-  shape.lineTo(-0.008, 0.013); // deep heel arch recess
-  shape.lineTo(0.052, 0.013);
-  shape.lineTo(0.064, 0.0);
-  shape.lineTo(0.154, 0.0);
-  shape.quadraticCurveTo(0.17, 0.015, 0.162, 0.04);
-  shape.quadraticCurveTo(0.146, 0.065, 0.098, 0.076);
-  shape.quadraticCurveTo(0.06, 0.088, 0.05, 0.132);
-  shape.lineTo(-0.07, 0.132);
-  shape.quadraticCurveTo(-0.088, 0.072, -0.092, 0.0);
-  shape.closePath();
+  const parts: THREE.BufferGeometry[] = [];
 
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.094,
-    bevelEnabled: true,
-    bevelThickness: 0.02,
-    bevelSize: 0.017,
-    bevelSegments: 8,
-    curveSegments: 28,
-  });
-  geo.translate(0, 0, -0.047);
-  geo.rotateY(-Math.PI / 2);
-  geo.computeVertexNormals();
-  return bakeSurfaceAO(geo, (_x, y, _z, _nx, ny) => {
-    // Darken sole welt seam & heel recess
-    const soleBand = y < 0.024 ? 0.72 : 1.0;
-    return soleBand * (ny < -0.2 ? 0.78 : 1.0);
-  });
+  // 1. True 3D contoured anatomical combat boot foot/vamp/toe-box lofted along Z (heel -> arch -> ball -> rounded toe)
+  // Sole heel and forefoot rest strictly flush on y = 0.000!
+  const zSegs = 22;
+  const ringSegs = 20;
+  const stride = ringSegs + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const zStart = -0.094;
+  const zEnd = 0.168;
+
+  for (let iz = 0; iz <= zSegs; iz++) {
+    const t = iz / zSegs; // 0 = rear heel cap, 0.34 = midfoot waist, 0.68 = ball of foot, 1.0 = rounded toe tip
+    const z = THREE.MathUtils.lerp(zStart, zEnd, t);
+
+    // Anatomical foot width profile: narrow heel -> pinched arch waist -> flared ball -> smooth rounded toe!
+    const heelCap = t < 0.08 ? Math.sin((t / 0.08) * Math.PI * 0.5) : 1.0;
+    const toeCap = t > 0.72 ? Math.cos(((t - 0.72) / 0.28) * Math.PI * 0.5) : 1.0;
+    const archPinch = Math.exp(-Math.pow((t - 0.36) / 0.14, 2)) * 0.0085;
+    const ballFlare = Math.exp(-Math.pow((t - 0.66) / 0.17, 2)) * 0.0115;
+    const halfW = Math.max(0.003, (0.048 - archPinch + ballFlare) * Math.pow(heelCap, 0.52) * Math.pow(toeCap, 0.56));
+
+    // Slight medial/lateral asymmetry (big toe side slightly fuller forward)
+    const centerX = Math.sin(t * Math.PI) * 0.0035;
+
+    // Contoured sole bottom Y: flat heel (y=0) -> arched midfoot cutout (y=0.015) -> flat forefoot (y=0) -> toe spring
+    const archLift = Math.exp(-Math.pow((t - 0.38) / 0.095, 2)) * 0.0155;
+    const toeSpring = t > 0.86 ? Math.pow((t - 0.86) / 0.14, 1.7) * 0.015 : 0;
+    const heelBevel = t < 0.05 ? Math.pow((0.05 - t) / 0.05, 1.6) * 0.012 : 0;
+    const botY = archLift + toeSpring + heelBevel;
+
+    // Sculpted upper vamp height: tall heel counter -> smooth concave instep -> domed armored toe box!
+    let topY: number;
+    if (t < 0.34) {
+      topY = THREE.MathUtils.lerp(0.088, 0.098, t / 0.34) * (0.68 + 0.32 * Math.pow(heelCap, 0.45));
+    } else if (t < 0.68) {
+      const u = (t - 0.34) / 0.34;
+      topY = THREE.MathUtils.lerp(0.098, 0.059, Math.pow(u, 0.82));
+    } else {
+      const u = (t - 0.68) / 0.32;
+      topY = THREE.MathUtils.lerp(0.059, botY + 0.009, Math.pow(u, 1.42));
+    }
+    const weltY = botY + Math.min(0.017, (topY - botY) * 0.38);
+
+    for (let ir = 0; ir <= ringSegs; ir++) {
+      const u = ir / ringSegs; // 0..1 around cross-section perimeter
+      let x = 0;
+      let y = 0;
+      let ao = 0.96;
+
+      if (u <= 0.22) {
+        // Flat bottom tread sole (-X to +X)
+        const f = u / 0.22; // 0..1
+        const s = (f - 0.5) * 2; // -1..+1
+        x = centerX + s * halfW * 0.92;
+        y = botY;
+        ao = 0.68;
+      } else if (u <= 0.34) {
+        // Right rubber/steel sole welt bevel rising outward slightly
+        const f = (u - 0.22) / 0.12;
+        const bulge = Math.sin(f * Math.PI) * 0.0045;
+        x = centerX + halfW * (0.92 + f * 0.08) + bulge;
+        y = THREE.MathUtils.lerp(botY, weltY, f);
+        ao = 0.78 + f * 0.12;
+      } else if (u <= 0.88) {
+        // Smoothly domed upper quarter -> rounded vamp/instep -> opposite quarter (0..PI arch)
+        const f = (u - 0.34) / 0.54;
+        const ang = f * Math.PI; // 0 (+X side) -> PI/2 (top crest) -> PI (-X side)
+        const cosA = Math.cos(ang);
+        const sinA = Math.sin(ang);
+        // Sculpted narrower instep ridge near top, fuller rounded cheeks near welt
+        const archWidth = Math.pow(Math.abs(cosA), 0.86) * Math.sign(cosA);
+        const crownPinch = t > 0.25 && t < 0.72 ? 0.92 : 0.98;
+        x = centerX + archWidth * halfW * (1.0 - sinA * (1 - crownPinch));
+        y = weltY + Math.pow(sinA, 0.82) * Math.max(0.004, topY - weltY);
+        const weltCrease = Math.exp(-Math.pow(sinA / 0.18, 2)) * 0.14;
+        ao = THREE.MathUtils.clamp(0.90 + sinA * 0.12 - weltCrease, 0.7, 1.05);
+      } else {
+        // Left rubber/steel sole welt bevel descending back to flat sole
+        const f = (u - 0.88) / 0.12;
+        const bulge = Math.sin(f * Math.PI) * 0.0045;
+        x = centerX - halfW * (1.0 - f * 0.08) - bulge;
+        y = THREE.MathUtils.lerp(weltY, botY, f);
+        ao = 0.90 - f * 0.12;
+      }
+
+      positions.push(x, y, z);
+      uvs.push(u * 1.4, t * 1.8);
+      colors.push(ao, ao, ao);
+    }
+  }
+
+  for (let iz = 0; iz < zSegs; iz++) {
+    for (let ir = 0; ir < ringSegs; ir++) {
+      const a = iz * stride + ir;
+      const b = a + 1;
+      const c = (iz + 1) * stride + ir;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  // Close tiny front toe & rear heel end caps cleanly
+  const capRing = (ringIdx: number, zCenter: number, yCenter: number, invert: boolean) => {
+    const cIdx = positions.length / 3;
+    positions.push(0, yCenter, zCenter);
+    uvs.push(0.5, invert ? 0 : 1);
+    colors.push(0.84, 0.84, 0.84);
+    const base = ringIdx * stride;
+    for (let ir = 0; ir < ringSegs; ir++) {
+      if (invert) indices.push(cIdx, base + ir, base + ir + 1);
+      else indices.push(cIdx, base + ir + 1, base + ir);
+    }
+  };
+  capRing(0, zStart, 0.036, true);
+  capRing(zSegs, zEnd, 0.022, false);
+
+  const footGeo = new THREE.BufferGeometry();
+  footGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  footGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  footGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  footGeo.setIndex(indices);
+  footGeo.computeVertexNormals();
+  // Verify outward normals on top vamp & flip if needed
+  const topSampleIdx = Math.floor(zSegs * 0.6) * stride + Math.floor(ringSegs * 0.61);
+  if (footGeo.attributes.normal.getY(topSampleIdx) < 0) {
+    const idxArr = footGeo.index!.array as Uint16Array | Uint32Array;
+    for (let i = 0; i < idxArr.length; i += 3) {
+      const tmp = idxArr[i + 1];
+      idxArr[i + 1] = idxArr[i + 2];
+      idxArr[i + 2] = tmp;
+    }
+    footGeo.index!.needsUpdate = true;
+    footGeo.computeVertexNormals();
+  }
+  parts.push(normalizeForMerge(footGeo, 1.0));
+
+  // 2. Contoured ankle/shin boot shaft merging seamlessly down into the heel counter and instep vamp
+  const shaftGeo = smoothLathe(
+    [
+      [0.056, 0.042],
+      [0.052, 0.068],
+      [0.049, 0.098],
+      [0.055, 0.124],
+      [0.053, 0.136],
+    ],
+    18,
+    20,
+    1.08,
+    (_x, _y, _z, angle, _r, yNorm) => {
+      const front = Math.max(0, Math.cos(angle));
+      const back = Math.max(0, -Math.cos(angle));
+      // Slight anterior tongue slope & Achilles tendon pinch at rear ankle
+      const dz = front * (1 - yNorm) * 0.012 - back * Math.sin(yNorm * Math.PI) * 0.006;
+      const ao = yNorm > 0.85 ? 0.92 : 0.96 - back * 0.08;
+      return { dx: 0, dy: 0, dz, ao };
+    }
+  );
+  shaftGeo.translate(0, 0, -0.014);
+  parts.push(normalizeForMerge(shaftGeo, 1.0));
+
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  merged.computeVertexNormals();
+  return merged;
 }
 
 function buildFittedCuirassGeo(): THREE.BufferGeometry {
@@ -657,60 +796,74 @@ function buildSculptedPauldronGeo(): THREE.BufferGeometry {
 }
 
 /**
- * Sculpted 5-digit gripping hand: anatomical palm, knuckle ridge, curled thumb & 4 articulated fingers
- * merged into a single cached BufferGeometry with baked inter-finger shadow crevices.
+ * Bold Heroic 28mm 5-digit gripping hand/gauntlet: sculpted wrist cuff, broad knuckle-ridged palm,
+ * strong opposable thumb, and 4 chunky articulated fingers curled cleanly around the weapon grip cavity!
  */
 function buildSculptedHandGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
 
-  // 1. Contoured anatomical palm
+  // 1. Sculpted wrist-glove cuff bridging seamlessly into the distal forearm
+  const cuff = new THREE.CylinderGeometry(0.036, 0.039, 0.032, 12);
+  cuff.scale(1.06, 1.0, 0.88);
+  cuff.translate(0, 0.028, 0.002);
+  bakeSurfaceAO(cuff, (_x, y) => (y > 0.034 ? 0.84 : 0.96));
+  parts.push(normalizeForMerge(cuff, 0.96));
+
+  // 2. Broad heroic anatomical palm & metacarpal backplate
   const palmShape = new THREE.Shape();
-  palmShape.moveTo(-0.025, 0.036);
-  palmShape.lineTo(0.027, 0.036);
-  palmShape.quadraticCurveTo(0.036, 0.008, 0.031, -0.022);
-  palmShape.lineTo(-0.027, -0.022);
-  palmShape.quadraticCurveTo(-0.033, 0.008, -0.025, 0.036);
+  palmShape.moveTo(-0.034, 0.034);
+  palmShape.lineTo(0.036, 0.034);
+  palmShape.quadraticCurveTo(0.048, 0.004, 0.042, -0.032);
+  palmShape.lineTo(-0.038, -0.032);
+  palmShape.quadraticCurveTo(-0.046, 0.004, -0.034, 0.034);
   palmShape.closePath();
 
   const palm = new THREE.ExtrudeGeometry(palmShape, {
-    depth: 0.036,
+    depth: 0.034,
     bevelEnabled: true,
-    bevelThickness: 0.01,
-    bevelSize: 0.008,
+    bevelThickness: 0.012,
+    bevelSize: 0.01,
     bevelSegments: 5,
     curveSegments: 14,
   });
-  palm.translate(0, 0, -0.018);
-  bakeSurfaceAO(palm, (_x, y) => (y < -0.01 ? 0.85 : 1.0));
+  palm.translate(0, -0.002, -0.016);
+  bakeSurfaceAO(palm, (_x, y, z) => (y < -0.016 ? 0.86 : z > 0.012 ? 0.88 : 1.02));
   parts.push(normalizeForMerge(palm, 1.0));
 
-  // 2. Four curled fingers gripping around weapon handle
+  // 3. Sculpted knuckle-boss ridge across distal dorsal palm
+  const knuckleRidge = new THREE.CapsuleGeometry(0.013, 0.064, 5, 10);
+  knuckleRidge.rotateZ(Math.PI / 2);
+  knuckleRidge.translate(0.002, -0.034, -0.012);
+  bakeSurfaceAO(knuckleRidge);
+  parts.push(normalizeForMerge(knuckleRidge, 1.04));
+
+  // 4. Four bold heroic curled fingers wrapping tightly around the weapon grip cavity (y ~ -0.038, z ~ +0.022)
   const fingerOffsets = [
-    { x: -0.021, len: 0.038, r: 0.0072 }, // index
-    { x: -0.007, len: 0.042, r: 0.0076 }, // middle
-    { x: 0.007, len: 0.04, r: 0.0073 },   // ring
-    { x: 0.02, len: 0.034, r: 0.0066 },   // pinky
+    { x: -0.028, len: 0.056, r: 0.0108 }, // index
+    { x: -0.009, len: 0.062, r: 0.0114 }, // middle
+    { x: 0.010, len: 0.059, r: 0.0110 },  // ring
+    { x: 0.028, len: 0.050, r: 0.0100 },  // pinky
   ];
   fingerOffsets.forEach((f, idx) => {
     const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(f.x, -0.02, 0.014),
-      new THREE.Vector3(f.x, -0.02 - f.len * 0.55, 0.026),
-      new THREE.Vector3(f.x, -0.02 - f.len * 0.92, 0.008),
-      new THREE.Vector3(f.x, -0.02 - f.len * 0.72, -0.014),
+      new THREE.Vector3(f.x, -0.028, 0.004),
+      new THREE.Vector3(f.x, -0.028 - f.len * 0.44, 0.036),
+      new THREE.Vector3(f.x, -0.028 - f.len * 0.82, 0.030),
+      new THREE.Vector3(f.x, -0.028 - f.len * 0.78, 0.004),
     ]);
-    const fGeo = new THREE.TubeGeometry(curve, 10, f.r, 8, false);
-    // Slight darker AO on inner curled fingers for crisp digit separation
-    bakeSurfaceAO(fGeo, (_x, _y, z) => (z < 0.006 ? 0.72 : 0.96 - (idx % 2) * 0.05));
+    const fGeo = new THREE.TubeGeometry(curve, 12, f.r, 8, false);
+    bakeSurfaceAO(fGeo, (_x, _y, z) => (z < 0.014 ? 0.72 : 0.98 - (idx % 2) * 0.04));
     parts.push(normalizeForMerge(fGeo, 1.0));
   });
 
-  // 3. Opposable thumb wrapping across front-inner palm
+  // 5. Strong opposable thumb wrapping across the top-inner side of the grip
   const thumbCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.028, 0.012, 0.01),
-    new THREE.Vector3(-0.036, -0.012, 0.026),
-    new THREE.Vector3(-0.018, -0.028, 0.034),
+    new THREE.Vector3(-0.036, 0.012, 0.008),
+    new THREE.Vector3(-0.048, -0.012, 0.034),
+    new THREE.Vector3(-0.022, -0.024, 0.048),
+    new THREE.Vector3(0.002, -0.028, 0.044),
   ]);
-  const thumbGeo = new THREE.TubeGeometry(thumbCurve, 10, 0.0088, 8, false);
+  const thumbGeo = new THREE.TubeGeometry(thumbCurve, 12, 0.0122, 8, false);
   bakeSurfaceAO(thumbGeo);
   parts.push(normalizeForMerge(thumbGeo, 0.98));
 

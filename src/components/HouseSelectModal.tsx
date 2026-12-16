@@ -8,6 +8,13 @@ import { generateProceduralArena } from '../game/mapGenerator';
 import { loadAiDifficultyPref, saveAiDifficultyPref } from '../game/skirmishPersistence';
 import { BADZONE_CONDITION_LIST, CAMPAIGN_MODE_LIST, CAMPAIGN_MODES } from '../data/expansionContent';
 import {
+  getBiomeProfile,
+  LANDMARK_LABELS,
+  LAYOUT_ARCHETYPE_LIST,
+  LAYOUT_ARCHETYPES,
+  SECTOR_BIOME_LIST,
+} from '../data/biomes';
+import {
   AiDifficulty,
   ArenaBlueprint,
   BadzoneConditionId,
@@ -16,9 +23,11 @@ import {
   CampaignMode,
   Fighter,
   HouseId,
+  LayoutArchetypeId,
   MissionId,
   PlayMode,
   SavedGang,
+  SectorBiomeId,
 } from '../types/game';
 import { HouseCrest } from './HouseCrest';
 
@@ -78,10 +87,12 @@ export function HouseSelectModal({
     { houseId: 'genestealer', gangName: getDefaultGangName('genestealer'), savedGangId: '' },
   ]);
 
-  // Procedural Mission, Board Style & Board Size (Skirmish)
+  // Procedural Mission, Board Style, Size, Biome & Layout (Skirmish)
   const [missionId, setMissionId] = useState<MissionId>('stand_off');
   const [boardStyle, setBoardStyle] = useState<BoardStyle>(BOOK_MISSIONS.stand_off.defaultStyle);
   const [boardSize, setBoardSize] = useState<BoardSize>(BOOK_MISSIONS.stand_off.defaultSize);
+  const [selectedBiome, setSelectedBiome] = useState<'auto' | SectorBiomeId>('auto');
+  const [selectedLayout, setSelectedLayout] = useState<LayoutArchetypeId>('standard');
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficultyPref());
   const [pitchBlack, setPitchBlack] = useState<boolean>(false);
   const [badzoneCondition, setBadzoneCondition] = useState<BadzoneConditionId>('standard');
@@ -100,10 +111,15 @@ export function HouseSelectModal({
         missionId,
         boardStyle,
         boardSize,
+        biomeId: selectedBiome === 'auto' ? undefined : selectedBiome,
+        layoutArchetype: selectedLayout,
         seed: mapSeed,
       }),
-    [missionId, boardStyle, boardSize, mapSeed]
+    [missionId, boardStyle, boardSize, selectedBiome, selectedLayout, mapSeed]
   );
+
+  const previewBiome = getBiomeProfile(previewArena.biomeId);
+  const previewLayout = LAYOUT_ARCHETYPES[previewArena.layoutArchetype || 'standard'];
 
   const visibleHouses = HOUSE_LIST.filter(
     (h) => filter === 'all' || h.category === filter
@@ -709,6 +725,68 @@ export function HouseSelectModal({
                       </div>
                     </div>
 
+                    {/* Sector Biome Picker */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-[#8c9baa]">Sector Biome</span>
+                        <span className="text-[#cbd5e1] truncate">
+                          {previewBiome.name}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 p-0.5 bg-[#0e1114] border border-[#252f3b] rounded-lg">
+                        <button
+                          onClick={() => setSelectedBiome('auto')}
+                          title="Automatically match biome to the rolled seed"
+                          className={`px-2 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+                            selectedBiome === 'auto'
+                              ? 'bg-[#e89b2d] text-[#0e1114]'
+                              : 'text-[#94a3b8] hover:text-white'
+                          }`}
+                        >
+                          Auto
+                        </button>
+                        {SECTOR_BIOME_LIST.map((b) => (
+                          <button
+                            key={b.id}
+                            onClick={() => setSelectedBiome(b.id)}
+                            title={b.description}
+                            className={`px-2 py-1 text-[11px] font-semibold rounded transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                              selectedBiome === b.id
+                                ? 'bg-[#222c38] text-white border border-[#e89b2d]'
+                                : 'text-[#94a3b8] hover:text-white border border-transparent'
+                            }`}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-[1px] shrink-0"
+                              style={{ backgroundColor: b.swatchHex }}
+                            />
+                            <span>{b.shortName}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Layout Archetype Picker */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#8c9baa]">Layout Archetype</span>
+                      <div className="flex flex-wrap items-center gap-0.5 p-0.5 bg-[#0e1114] border border-[#252f3b] rounded-lg">
+                        {LAYOUT_ARCHETYPE_LIST.map((arch) => (
+                          <button
+                            key={arch.id}
+                            onClick={() => setSelectedLayout(arch.id)}
+                            title={arch.summary}
+                            className={`px-2 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap shrink-0 ${
+                              selectedLayout === arch.id
+                                ? 'bg-[#e89b2d] text-[#0e1114]'
+                                : 'text-[#94a3b8] hover:text-white'
+                            }`}
+                          >
+                            {arch.shortName}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                       {BOOK_MISSION_LIST.map((m) => (
                         <button
@@ -728,15 +806,78 @@ export function HouseSelectModal({
                       ))}
                     </div>
 
-                    <div className="px-2.5 py-2 rounded-lg bg-[#0e1114] border border-[#252f3b] flex items-center justify-between gap-2 text-[11px]">
-                      <div className="min-w-0">
-                        <div className="text-white font-medium truncate">{activeMission.summary}</div>
-                        <div className="font-mono-tabular text-[10px] text-[#8c9baa]">
-                          {activeSizeSpec.inches}"×{activeSizeSpec.inches}" ({previewArena.width}×{previewArena.depth}) · {activeSizeSpec.maxRounds} Rds · Max LOS{' '}
-                          {pitchBlack ? '6" (Pitch Black)' : `${previewArena.maxSightlineInches}"`} · {previewArena.wallCount} Walls ·{' '}
+                    {/* Live 2D Tactical Blueprint Preview + Arena Metadata */}
+                    <div className="px-2.5 py-2 rounded-lg bg-[#0e1114] border border-[#252f3b] flex items-center gap-3 text-[11px]">
+                      <svg
+                        viewBox={`0 0 ${previewArena.width} ${previewArena.depth}`}
+                        className="w-16 h-16 shrink-0 rounded bg-[#090c10] border border-[#222c38]"
+                        aria-label="Tactical arena blueprint preview"
+                      >
+                        {previewArena.tiles.map((t) => {
+                          const fill =
+                            t.type === 'sump'
+                              ? `#${previewArena.sumpColor.toString(16).padStart(6, '0')}`
+                              : t.type === 'blocked'
+                              ? '#334155'
+                              : t.elevation >= 2
+                              ? '#64748b'
+                              : t.elevation === 1
+                              ? '#3f4f63'
+                              : '#17202b';
+                          return (
+                            <rect
+                              key={`${t.x}_${t.z}`}
+                              x={t.x + 0.06}
+                              y={t.z + 0.06}
+                              width={0.88}
+                              height={0.88}
+                              fill={fill}
+                              fillOpacity={t.type === 'sump' ? 0.62 : 1}
+                            />
+                          );
+                        })}
+                        {previewArena.tiles
+                          .filter((t) => t.objective)
+                          .map((t) => (
+                            <circle
+                              key={`obj_${t.x}_${t.z}`}
+                              cx={t.x + 0.5}
+                              cy={t.z + 0.5}
+                              r={0.34}
+                              fill="#eab308"
+                            />
+                          ))}
+                        {previewArena.landmark && (
+                          <g
+                            transform={`translate(${previewArena.landmark.centerX + 0.5}, ${previewArena.landmark.centerZ + 0.5})`}
+                          >
+                            <circle
+                              r={0.95}
+                              fill="none"
+                              stroke={previewBiome.swatchHex}
+                              strokeWidth={0.18}
+                            />
+                            <polygon
+                              points="0,-0.55 0.55,0 0,0.55 -0.55,0"
+                              fill={previewBiome.swatchHex}
+                            />
+                          </g>
+                        )}
+                      </svg>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-white font-medium truncate">
+                          {previewBiome.name} · {previewLayout.name}
+                          {previewArena.landmark
+                            ? ` · ${LANDMARK_LABELS[previewArena.landmark.type]}`
+                            : ''}
+                        </div>
+                        <div className="text-[#94a3b8] text-[10px] truncate">{activeMission.summary}</div>
+                        <div className="font-mono-tabular text-[10px] text-[#7c8c9e] truncate">
+                          {activeSizeSpec.inches}"×{activeSizeSpec.inches}" ({previewArena.width}×{previewArena.depth}) · {activeSizeSpec.maxRounds} Rds · LOS{' '}
+                          {pitchBlack ? '6"' : `${previewArena.maxSightlineInches}"`} · {previewArena.wallCount}W ·{' '}
                           {boardStyle === 'zone_mortalis'
-                            ? 'Bulkhead Tunnels'
-                            : `${previewArena.stairCount} Stairs/Ladders`} · #{previewArena.seed}
+                            ? 'Bulkheads'
+                            : `${previewArena.stairCount} Stairs`} · #{previewArena.seed}
                         </div>
                       </div>
                       <button

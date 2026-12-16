@@ -28,15 +28,19 @@ export interface SurfaceTextureBank {
   fabricMap: THREE.CanvasTexture;
   fabricBump: THREE.CanvasTexture;
   fabricNormal: THREE.CanvasTexture;
+  fabricRoughness: THREE.CanvasTexture;
   leatherMap: THREE.CanvasTexture;
   leatherBump: THREE.CanvasTexture;
   leatherNormal: THREE.CanvasTexture;
+  leatherRoughness: THREE.CanvasTexture;
   armorMap: THREE.CanvasTexture;
   armorBump: THREE.CanvasTexture;
   armorNormal: THREE.CanvasTexture;
+  armorRoughness: THREE.CanvasTexture;
   metalMap: THREE.CanvasTexture;
   metalBump: THREE.CanvasTexture;
   metalNormal: THREE.CanvasTexture;
+  metalRoughness: THREE.CanvasTexture;
   skinMap: THREE.CanvasTexture;
   skinBump: THREE.CanvasTexture;
   skinNormal: THREE.CanvasTexture;
@@ -112,6 +116,37 @@ function deriveBumpFromCanvas(source: HTMLCanvasElement, contrast = 1.35): HTMLC
     dd[i + 3] = 255;
   }
   oCtx.putImageData(dstData, 0, 0);
+  return out;
+}
+
+/**
+ * Derives a linear-space grayscale roughness map from a height/bump canvas:
+ * recessed pores, cloth grooves, and grime pits become matte (maxRough) while
+ * raised scratches, worn edges, and brushed ridges stay glossier (minRough).
+ */
+function deriveRoughnessFromBump(
+  bumpCanvas: HTMLCanvasElement,
+  minRough: number,
+  maxRough: number
+): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = bumpCanvas.width;
+  out.height = bumpCanvas.height;
+  const sCtx = bumpCanvas.getContext('2d')!;
+  const oCtx = out.getContext('2d')!;
+  const sd = sCtx.getImageData(0, 0, bumpCanvas.width, bumpCanvas.height).data;
+  const dst = oCtx.createImageData(bumpCanvas.width, bumpCanvas.height);
+  const dd = dst.data;
+  for (let i = 0; i < sd.length; i += 4) {
+    const h = sd[i] / 255; // 0 = deep recess, 1 = raised ridge/scratch
+    const rVal = maxRough + (minRough - maxRough) * h;
+    const byte = Math.max(0, Math.min(255, Math.round(rVal * 255)));
+    dd[i] = byte;
+    dd[i + 1] = byte;
+    dd[i + 2] = byte;
+    dd[i + 3] = 255;
+  }
+  oCtx.putImageData(dst, 0, 0);
   return out;
 }
 
@@ -656,15 +691,19 @@ export function getSurfaceTextureBank(maxAnisotropy = 4): SurfaceTextureBank {
     fabricMap: configureColorTexture(fab.albedo, maxAnisotropy, 3, 3),
     fabricBump: configureDataTexture(fab.bump, maxAnisotropy, 3, 3),
     fabricNormal: configureDataTexture(deriveNormalFromBump(fab.bump, 2.8), maxAnisotropy, 3, 3),
+    fabricRoughness: configureDataTexture(deriveRoughnessFromBump(fab.bump, 0.78, 0.98), maxAnisotropy, 3, 3),
     leatherMap: configureColorTexture(lth.albedo, maxAnisotropy, 2, 2),
     leatherBump: configureDataTexture(lth.bump, maxAnisotropy, 2, 2),
     leatherNormal: configureDataTexture(deriveNormalFromBump(lth.bump, 2.6), maxAnisotropy, 2, 2),
+    leatherRoughness: configureDataTexture(deriveRoughnessFromBump(lth.bump, 0.56, 0.92), maxAnisotropy, 2, 2),
     armorMap: configureColorTexture(arm.albedo, maxAnisotropy, 2, 2),
     armorBump: configureDataTexture(arm.bump, maxAnisotropy, 2, 2),
     armorNormal: configureDataTexture(deriveNormalFromBump(arm.bump, 2.4), maxAnisotropy, 2, 2),
+    armorRoughness: configureDataTexture(deriveRoughnessFromBump(arm.bump, 0.42, 0.96), maxAnisotropy, 2, 2),
     metalMap: configureColorTexture(mtl.albedo, maxAnisotropy, 2, 2),
     metalBump: configureDataTexture(mtl.bump, maxAnisotropy, 2, 2),
     metalNormal: configureDataTexture(deriveNormalFromBump(mtl.bump, 2.2), maxAnisotropy, 2, 2),
+    metalRoughness: configureDataTexture(deriveRoughnessFromBump(mtl.bump, 0.34, 0.88), maxAnisotropy, 2, 2),
     skinMap: configureColorTexture(skn.albedo, maxAnisotropy, 2, 2),
     skinBump: configureDataTexture(skn.bump, maxAnisotropy, 2, 2),
     skinNormal: configureDataTexture(deriveNormalFromBump(skn.bump, 1.35), maxAnisotropy, 2, 2),
@@ -932,7 +971,11 @@ function makePipeCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
-function makeSignageCanvas(): HTMLCanvasElement {
+function makeSignageCanvas(
+  topText = 'SECTOR 14',
+  bottomText = 'SUMP HAZARD',
+  borderHex = '#d48d1e'
+): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 128;
@@ -943,18 +986,18 @@ function makeSignageCanvas(): HTMLCanvasElement {
   ctx.fillRect(0, 0, 256, 128);
 
   // Warning border
-  ctx.strokeStyle = '#d48d1e';
+  ctx.strokeStyle = borderHex;
   ctx.lineWidth = 8;
   ctx.strokeRect(8, 8, 240, 112);
 
   // Stencil text
   ctx.fillStyle = '#e6b450';
-  ctx.font = 'bold 34px monospace';
+  ctx.font = 'bold 30px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('SECTOR 14', 128, 62);
-  ctx.fillStyle = '#d14334';
-  ctx.font = 'bold 20px monospace';
-  ctx.fillText('SUMP HAZARD', 128, 96);
+  ctx.fillText(topText, 128, 60);
+  ctx.fillStyle = borderHex;
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText(bottomText, 128, 96);
 
   // Weathered grime streaks
   for (let i = 0; i < 35; i++) {
@@ -1029,7 +1072,8 @@ function makeBaseCanvas(): HTMLCanvasElement {
 
 export function createProceduralTextures(
   maxAnisotropy: number,
-  sumpColor = 0x39ff14
+  sumpColor = 0x39ff14,
+  signage?: { top: string; bottom: string; borderHex: string }
 ): ProceduralTextureSet {
   const floorCanvas = makeFloorCanvas();
   const gantryCanvas = makeGantryCanvas();
@@ -1038,7 +1082,11 @@ export function createProceduralTextures(
   const sumpCanvas = makeSumpCanvas(sumpColor);
   const baseCanvas = makeBaseCanvas();
   const pipeCanvas = makePipeCanvas();
-  const signageCanvas = makeSignageCanvas();
+  const signageCanvas = makeSignageCanvas(
+    signage?.top,
+    signage?.bottom,
+    signage?.borderHex
+  );
   const metalC = makeBrushedMetalCanvases();
   const crateC = makeCrateCanvases();
   const fabricC = makeFabricCanvases();

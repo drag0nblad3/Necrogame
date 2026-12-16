@@ -39,7 +39,8 @@ export function getPortraitFaceTexture(
   hairHex: number,
   accentHex: number,
   variant: number,
-  tier: ModelDetailTier
+  tier: ModelDetailTier,
+  battleScarLevel: 0 | 1 | 2 = 0
 ): THREE.CanvasTexture {
   // Quantize inputs slightly so cache stays compact across large gangs
   const qSkin = skinHex & 0xf8f8f8;
@@ -47,7 +48,7 @@ export function getPortraitFaceTexture(
   const qAccent = accentHex & 0xf0f0f0;
   const vKey = ((variant % 4) + 4) % 4;
   const size = tier === 'low' ? 256 : 512;
-  const cacheKey = `${houseId}|${qSkin}|${qHair}|${qAccent}|${vKey}|${size}`;
+  const cacheKey = `${houseId}|${qSkin}|${qHair}|${qAccent}|${vKey}|${size}|s${battleScarLevel}`;
   const cached = portraitFaceCache.get(cacheKey);
   if (cached) return cached;
 
@@ -150,25 +151,75 @@ export function getPortraitFaceTexture(
       // Temple recess shadow
       drawSoftBlob(cx + side * W * 0.125, H * 0.44, W * 0.04, H * 0.055, warmShadow, 0.22);
 
-      // Deep orbital eye-socket wash (frames the 3D eyeball cleanly at every zoom!)
+      // Deep orbital eye-socket wash (frames the recessed eye socket cleanly at every zoom!)
       drawSoftBlob(ex, H * 0.498, W * 0.034, H * 0.032, warmShadow, 0.56);
       drawSoftBlob(ex, H * 0.492, W * 0.026, H * 0.02, deepCrease, 0.48);
 
-      // Upper lash line & outer corner crease
-      ctx.strokeStyle = rgbStr(deepCrease[0], deepCrease[1], deepCrease[2], 0.82);
-      ctx.lineWidth = Math.max(1.6, W * 0.0052);
+      // Painted expressive eye (sclera, colored iris, pupil & crisp catchlight)
+      const eyeW = W * 0.0185;
+      const eyeH = H * 0.0105;
+      ctx.fillStyle =
+        houseId === 'chaos_helot' || houseId === 'corpsegrinder'
+          ? 'rgba(225, 206, 198, 0.94)'
+          : houseId === 'genestealer'
+          ? 'rgba(224, 212, 232, 0.94)'
+          : 'rgba(236, 232, 224, 0.95)';
+      ctx.beginPath();
+      ctx.ellipse(ex, H * 0.498, eyeW, eyeH, side * -0.05, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Iris tuned to faction palette
+      const irisColor =
+        houseId === 'escher'
+          ? 'rgb(44, 152, 134)'
+          : houseId === 'vansaar' || houseId === 'spyrers'
+          ? 'rgb(56, 168, 214)'
+          : houseId === 'chaos_helot' || houseId === 'corpsegrinder'
+          ? 'rgb(168, 42, 34)'
+          : houseId === 'genestealer'
+          ? 'rgb(142, 74, 186)'
+          : houseId === 'delaque'
+          ? 'rgb(64, 96, 108)'
+          : vKey % 2 === 0
+          ? 'rgb(74, 102, 118)'
+          : 'rgb(104, 72, 46)';
+      ctx.fillStyle = irisColor;
+      ctx.beginPath();
+      ctx.arc(ex, H * 0.498, W * 0.0086, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Dark pupil + bright specular catchlight
+      ctx.fillStyle = 'rgb(14, 14, 18)';
+      ctx.beginPath();
+      ctx.arc(ex, H * 0.498, W * 0.0044, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 252, 246, 0.88)';
+      ctx.beginPath();
+      ctx.arc(ex + W * 0.0032, H * 0.494, W * 0.0022, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Upper lash line & lower lid crease
+      ctx.strokeStyle = rgbStr(deepCrease[0], deepCrease[1], deepCrease[2], 0.88);
+      ctx.lineWidth = Math.max(1.8, W * 0.0056);
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(ex - side * W * 0.024, H * 0.496);
-      ctx.quadraticCurveTo(ex, H * 0.474, ex + side * W * 0.026, H * 0.494);
+      ctx.moveTo(ex - side * W * 0.023, H * 0.498);
+      ctx.quadraticCurveTo(ex, H * 0.478, ex + side * W * 0.024, H * 0.496);
       ctx.stroke();
 
-      // Subtle painted eyebrow shadow beneath the 3D brow arch
-      ctx.strokeStyle = rgbStr(hair[0], hair[1], hair[2], 0.62);
-      ctx.lineWidth = Math.max(2.2, W * 0.0095);
+      ctx.strokeStyle = rgbStr(warmShadow[0], warmShadow[1], warmShadow[2], 0.52);
+      ctx.lineWidth = Math.max(1.0, W * 0.0028);
       ctx.beginPath();
-      ctx.moveTo(ex - side * W * 0.026, H * 0.415);
-      ctx.quadraticCurveTo(ex + side * W * 0.004, H * 0.396, ex + side * W * 0.032, H * 0.412);
+      ctx.moveTo(ex - side * W * 0.019, H * 0.506);
+      ctx.quadraticCurveTo(ex, H * 0.514, ex + side * W * 0.020, H * 0.505);
+      ctx.stroke();
+
+      // Defined sculpted eyebrow hair stroke
+      ctx.strokeStyle = rgbStr(hair[0], hair[1], hair[2], 0.84);
+      ctx.lineWidth = Math.max(2.6, W * 0.0108);
+      ctx.beginPath();
+      ctx.moveTo(ex - side * W * 0.028, H * 0.422);
+      ctx.quadraticCurveTo(ex + side * W * 0.004, H * 0.398, ex + side * W * 0.034, H * 0.415);
       ctx.stroke();
     });
 
@@ -177,7 +228,7 @@ export function getPortraitFaceTexture(
     [-1, 1].forEach((side) => {
       drawSoftBlob(cx + side * W * 0.0155, H * 0.648, W * 0.0085, H * 0.0065, deepCrease, 0.72);
       // Nasolabial fold line
-      ctx.strokeStyle = rgbStr(warmShadow[0], warmShadow[1], warmShadow[2], 0.24);
+      ctx.strokeStyle = rgbStr(warmShadow[0], warmShadow[1], warmShadow[2], 0.26);
       ctx.lineWidth = Math.max(1.2, W * 0.004);
       ctx.beginPath();
       ctx.moveTo(cx + side * W * 0.024, H * 0.642);
@@ -186,8 +237,7 @@ export function getPortraitFaceTexture(
     });
 
     // 4. Crisp sculpted lips & mouth parting shadow
-    // Upper lip (cupid's bow)
-    ctx.fillStyle = rgbStr(lipBase[0], lipBase[1], lipBase[2], houseId === 'escher' ? 0.78 : 0.46);
+    ctx.fillStyle = rgbStr(lipBase[0], lipBase[1], lipBase[2], houseId === 'escher' ? 0.82 : 0.48);
     ctx.beginPath();
     ctx.moveTo(cx - W * 0.036, H * 0.768);
     ctx.quadraticCurveTo(cx - W * 0.014, H * 0.728, cx, H * 0.744);
@@ -195,17 +245,15 @@ export function getPortraitFaceTexture(
     ctx.closePath();
     ctx.fill();
 
-    // Lower lip fullness + subtle lip highlight
     const lowerLipCol = mixRgb(lipBase, highlight, 0.22);
-    ctx.fillStyle = rgbStr(lowerLipCol[0], lowerLipCol[1], lowerLipCol[2], houseId === 'escher' ? 0.82 : 0.44);
+    ctx.fillStyle = rgbStr(lowerLipCol[0], lowerLipCol[1], lowerLipCol[2], houseId === 'escher' ? 0.84 : 0.46);
     ctx.beginPath();
     ctx.moveTo(cx - W * 0.032, H * 0.772);
     ctx.quadraticCurveTo(cx, H * 0.818, cx + W * 0.032, H * 0.772);
     ctx.closePath();
     ctx.fill();
 
-    // Dark mouth parting crease + chin cleft shadow
-    ctx.strokeStyle = rgbStr(deepCrease[0], deepCrease[1], deepCrease[2], 0.85);
+    ctx.strokeStyle = rgbStr(deepCrease[0], deepCrease[1], deepCrease[2], 0.86);
     ctx.lineWidth = Math.max(1.5, W * 0.0048);
     ctx.beginPath();
     ctx.moveTo(cx - W * 0.037, H * 0.769);
@@ -213,20 +261,35 @@ export function getPortraitFaceTexture(
     ctx.stroke();
     drawSoftBlob(cx, H * 0.832, W * 0.028, H * 0.014, warmShadow, 0.42);
 
-    // 5. HOUSE-SPECIFIC SIGNATURE PORTRAIT DETAILS (readable up close & at mid-zoom)
+    // 5. HOUSE-SPECIFIC SIGNATURE PORTRAIT DETAILS ACROSS ALL 15 FACTIONS
+    const paintStubble = (strength = 0.34, fullBeard = false) => {
+      const stubbleColor = mixRgb(skin, hair, fullBeard ? 0.68 : 0.48);
+      drawSoftBlob(cx, H * 0.862, W * 0.102, H * 0.092, stubbleColor, strength);
+      [-1, 1].forEach((s) => {
+        drawSoftBlob(cx + s * W * 0.084, H * 0.788, W * 0.062, H * 0.072, stubbleColor, strength * 0.9);
+      });
+      // Stippled stubble grain
+      const dots = fullBeard ? 260 : 140;
+      ctx.fillStyle = rgbStr(hair[0], hair[1], hair[2], fullBeard ? 0.56 : 0.34);
+      for (let d = 0; d < dots; d++) {
+        const dx = cx + (nextR() - 0.5) * W * 0.21;
+        const dy = H * (0.72 + nextR() * 0.22);
+        if (Math.abs(dx - cx) < W * 0.044 && dy > H * 0.73 && dy < H * 0.805) continue;
+        ctx.fillRect(dx, dy, Math.max(1, W * 0.0028), Math.max(1, H * 0.0038));
+      }
+    };
+
     if (houseId === 'escher') {
-      // Sharp kohl winged eyeliner + vibrant hive-queen war-paint cheek streaks
       [-1, 1].forEach((side) => {
         const ex = cx + side * W * 0.0573;
-        ctx.strokeStyle = 'rgba(18, 12, 24, 0.92)';
+        ctx.strokeStyle = 'rgba(18, 12, 24, 0.94)';
         ctx.lineWidth = Math.max(2.2, W * 0.0068);
         ctx.beginPath();
         ctx.moveTo(ex - side * W * 0.025, H * 0.495);
         ctx.quadraticCurveTo(ex + side * W * 0.005, H * 0.468, ex + side * W * 0.044, H * 0.474);
         ctx.stroke();
 
-        // Twin war-paint stripes across upper cheek
-        ctx.strokeStyle = rgbStr(accent[0], accent[1], accent[2], 0.82);
+        ctx.strokeStyle = rgbStr(accent[0], accent[1], accent[2], 0.84);
         ctx.lineWidth = Math.max(2.2, W * 0.0075);
         ctx.beginPath();
         ctx.moveTo(ex + side * W * 0.004, H * 0.578);
@@ -240,15 +303,15 @@ export function getPortraitFaceTexture(
         }
       });
     } else if (houseId === 'goliath') {
-      // Weathered diagonal forge-scar across brow/cheek + heavy frown furrow + dermal forehead studs
+      paintStubble(0.28, false);
       const scarSide = vKey % 2 === 0 ? 1 : -1;
-      ctx.strokeStyle = 'rgba(128, 42, 38, 0.72)';
-      ctx.lineWidth = Math.max(2.0, W * 0.006);
+      ctx.strokeStyle = 'rgba(128, 42, 38, 0.76)';
+      ctx.lineWidth = Math.max(2.0, W * 0.0062);
       ctx.beginPath();
       ctx.moveTo(cx + scarSide * W * 0.036, H * 0.35);
       ctx.lineTo(cx + scarSide * W * 0.086, H * 0.62);
       ctx.stroke();
-      ctx.strokeStyle = rgbStr(highlight[0], highlight[1], highlight[2], 0.45);
+      ctx.strokeStyle = rgbStr(highlight[0], highlight[1], highlight[2], 0.48);
       ctx.lineWidth = Math.max(1.0, W * 0.003);
       ctx.beginPath();
       ctx.moveTo(cx + scarSide * W * 0.039, H * 0.35);
@@ -256,33 +319,29 @@ export function getPortraitFaceTexture(
       ctx.stroke();
 
       // Glabella scowl furrow & dermal forehead rivets
-      ctx.strokeStyle = rgbStr(deepCrease[0], deepCrease[1], deepCrease[2], 0.62);
+      ctx.strokeStyle = rgbStr(deepCrease[0], deepCrease[1], deepCrease[2], 0.68);
       ctx.lineWidth = Math.max(1.6, W * 0.0045);
       [-1, 1].forEach((s) => {
         ctx.beginPath();
         ctx.moveTo(cx + s * W * 0.011, H * 0.39);
         ctx.lineTo(cx + s * W * 0.009, H * 0.445);
         ctx.stroke();
-        // Steel dermal stud
-        ctx.fillStyle = 'rgba(165, 174, 184, 0.85)';
+        ctx.fillStyle = 'rgba(176, 184, 194, 0.88)';
         ctx.beginPath();
-        ctx.arc(cx + s * W * 0.032, H * 0.315, W * 0.0065, 0, Math.PI * 2);
+        ctx.arc(cx + s * W * 0.032, H * 0.315, W * 0.007, 0, Math.PI * 2);
         ctx.fill();
       });
     } else if (houseId === 'orlock' || houseId === 'squats') {
-      // Rugged jaw stubble & underhive oil/grime smudge across cheekbone
-      const stubbleColor = mixRgb(skin, hair, 0.42);
-      drawSoftBlob(cx, H * 0.855, W * 0.095, H * 0.088, stubbleColor, 0.32);
-      [-1, 1].forEach((s) => {
-        drawSoftBlob(cx + s * W * 0.082, H * 0.785, W * 0.058, H * 0.068, stubbleColor, 0.28);
-      });
+      paintStubble(houseId === 'squats' ? 0.52 : 0.38, houseId === 'squats');
       if (houseId === 'orlock' && vKey % 2 === 1) {
-        // Soot/grease smudge across right cheek
-        drawSoftBlob(cx + W * 0.068, H * 0.62, W * 0.036, H * 0.02, [40, 36, 32], 0.36);
+        drawSoftBlob(cx + W * 0.068, H * 0.62, W * 0.036, H * 0.02, [40, 36, 32], 0.38);
+      }
+      if (houseId === 'squats') {
+        // Thick weathered brows + ruddy nose bridge
+        drawSoftBlob(cx, H * 0.605, W * 0.032, H * 0.024, cheekWarm, 0.34);
       }
     } else if (houseId === 'delaque') {
-      // Gaunt shadowed temples + dark espionage cyber-circuit ink lines
-      ctx.strokeStyle = rgbStr(accent[0], accent[1], accent[2], 0.55);
+      ctx.strokeStyle = rgbStr(accent[0], accent[1], accent[2], 0.58);
       ctx.lineWidth = Math.max(1.3, W * 0.0038);
       [-1, 1].forEach((s) => {
         ctx.beginPath();
@@ -291,9 +350,8 @@ export function getPortraitFaceTexture(
         ctx.lineTo(cx + s * W * 0.145, H * 0.48);
         ctx.stroke();
       });
-    } else if (houseId === 'vansaar') {
-      // Sleek luminous radiation-suit bio-circuit traces on temples
-      ctx.strokeStyle = rgbStr(accent[0], accent[1], accent[2], 0.78);
+    } else if (houseId === 'vansaar' || houseId === 'spyrers') {
+      ctx.strokeStyle = rgbStr(accent[0], accent[1], accent[2], 0.82);
       ctx.lineWidth = Math.max(1.5, W * 0.0042);
       [-1, 1].forEach((s) => {
         ctx.beginPath();
@@ -301,16 +359,16 @@ export function getPortraitFaceTexture(
         ctx.lineTo(cx + s * W * 0.125, H * 0.455);
         ctx.lineTo(cx + s * W * 0.15, H * 0.455);
         ctx.stroke();
-        ctx.fillStyle = rgbStr(accent[0], accent[1], accent[2], 0.92);
+        ctx.fillStyle = rgbStr(accent[0], accent[1], accent[2], 0.94);
         ctx.beginPath();
         ctx.arc(cx + s * W * 0.125, H * 0.455, W * 0.0055, 0, Math.PI * 2);
         ctx.fill();
       });
     } else if (houseId === 'cawdor') {
-      // Ash/soot smears + penitent ash cross on forehead
-      drawSoftBlob(cx - W * 0.06, H * 0.66, W * 0.042, H * 0.028, [34, 28, 24], 0.42);
-      drawSoftBlob(cx + W * 0.052, H * 0.72, W * 0.036, H * 0.024, [34, 28, 24], 0.34);
-      ctx.strokeStyle = 'rgba(32, 26, 22, 0.62)';
+      paintStubble(0.28, false);
+      drawSoftBlob(cx - W * 0.06, H * 0.66, W * 0.042, H * 0.028, [34, 28, 24], 0.44);
+      drawSoftBlob(cx + W * 0.052, H * 0.72, W * 0.036, H * 0.024, [34, 28, 24], 0.36);
+      ctx.strokeStyle = 'rgba(32, 26, 22, 0.68)';
       ctx.lineWidth = Math.max(2.0, W * 0.0065);
       ctx.beginPath();
       ctx.moveTo(cx, H * 0.285);
@@ -319,16 +377,121 @@ export function getPortraitFaceTexture(
       ctx.lineTo(cx + W * 0.024, H * 0.322);
       ctx.stroke();
     } else if (houseId === 'genestealer') {
-      // Subtle xenos violet/indigo brow ridge mottling & cranial veins
-      drawSoftBlob(cx, H * 0.31, W * 0.088, H * 0.068, [96, 56, 134], 0.34);
+      drawSoftBlob(cx, H * 0.31, W * 0.088, H * 0.068, [96, 56, 134], 0.38);
       [-1, 1].forEach((s) => {
-        ctx.strokeStyle = 'rgba(88, 42, 128, 0.52)';
-        ctx.lineWidth = Math.max(1.4, W * 0.004);
+        ctx.strokeStyle = 'rgba(88, 42, 128, 0.58)';
+        ctx.lineWidth = Math.max(1.5, W * 0.0044);
         ctx.beginPath();
         ctx.moveTo(cx + s * W * 0.068, H * 0.36);
         ctx.quadraticCurveTo(cx + s * W * 0.095, H * 0.31, cx + s * W * 0.048, H * 0.25);
         ctx.stroke();
       });
+    } else if (houseId === 'corpsegrinder' || houseId === 'chaos_helot') {
+      // Ritual crimson warpaint bands across eyes/cheeks + forehead brand
+      [-1, 1].forEach((s) => {
+        drawSoftBlob(cx + s * W * 0.062, H * 0.515, W * 0.048, H * 0.028, [138, 18, 24], 0.56);
+      });
+      ctx.strokeStyle = 'rgba(148, 22, 28, 0.78)';
+      ctx.lineWidth = Math.max(1.8, W * 0.0052);
+      ctx.beginPath();
+      ctx.moveTo(cx - W * 0.025, H * 0.30);
+      ctx.lineTo(cx + W * 0.025, H * 0.36);
+      ctx.moveTo(cx + W * 0.025, H * 0.30);
+      ctx.lineTo(cx - W * 0.025, H * 0.36);
+      ctx.moveTo(cx, H * 0.285);
+      ctx.lineTo(cx, H * 0.375);
+      ctx.stroke();
+    } else if (houseId === 'enforcers' || houseId === 'venators') {
+      paintStubble(0.32, false);
+      // Crisp tactical brow scar or precinct barcode tattoo on temple
+      ctx.strokeStyle = 'rgba(24, 30, 38, 0.56)';
+      ctx.lineWidth = Math.max(1.2, W * 0.0034);
+      for (let b = 0; b < 4; b++) {
+        ctx.beginPath();
+        ctx.moveTo(cx + W * (0.102 + b * 0.007), H * 0.42);
+        ctx.lineTo(cx + W * (0.102 + b * 0.007), H * 0.465);
+        ctx.stroke();
+      }
+    } else if (houseId === 'nomads') {
+      // Sun-baked ash-dust cheek paint & ochre desert glare streaks below eyes
+      [-1, 1].forEach((s) => {
+        ctx.strokeStyle = 'rgba(182, 134, 62, 0.74)';
+        ctx.lineWidth = Math.max(2.2, W * 0.007);
+        ctx.beginPath();
+        ctx.moveTo(cx + s * W * 0.032, H * 0.565);
+        ctx.lineTo(cx + s * W * 0.095, H * 0.545);
+        ctx.stroke();
+      });
+    } else if (houseId === 'outcasts') {
+      paintStubble(0.34, false);
+      drawSoftBlob(cx - W * 0.055, H * 0.62, W * 0.046, H * 0.032, [44, 38, 32], 0.36);
+    }
+
+    // 9. Veteran Scars & Lasting-Injury Facial Weathering (0 extra triangles / draw calls!)
+    if (battleScarLevel >= 1) {
+      const side = vKey % 2 === 0 ? 1 : -1;
+      // Diagonal healed crimson-pale slash across brow & cheek
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(128, 36, 38, 0.78)';
+      ctx.lineWidth = Math.max(2.2, W * 0.0068);
+      ctx.beginPath();
+      ctx.moveTo(cx + side * W * 0.032, H * 0.36);
+      ctx.quadraticCurveTo(
+        cx + side * W * 0.064,
+        H * 0.51,
+        cx + side * W * 0.088,
+        H * 0.67
+      );
+      ctx.stroke();
+
+      // Raised pale scar ridge highlight
+      ctx.strokeStyle = 'rgba(235, 196, 186, 0.52)';
+      ctx.lineWidth = Math.max(1.0, W * 0.0028);
+      ctx.beginPath();
+      ctx.moveTo(cx + side * W * 0.035, H * 0.365);
+      ctx.quadraticCurveTo(
+        cx + side * W * 0.067,
+        H * 0.515,
+        cx + side * W * 0.091,
+        H * 0.672
+      );
+      ctx.stroke();
+
+      // Fine surgical staple / stitch ticks along scar
+      ctx.strokeStyle = 'rgba(42, 34, 34, 0.72)';
+      ctx.lineWidth = Math.max(1.1, W * 0.0028);
+      for (let st = 0; st < 4; st++) {
+        const t = 0.2 + st * 0.2;
+        const sx = cx + side * W * (0.032 + t * 0.056);
+        const sy = H * (0.36 + t * 0.31);
+        ctx.beginPath();
+        ctx.moveTo(sx - W * 0.009, sy + H * 0.004);
+        ctx.lineTo(sx + W * 0.009, sy - H * 0.004);
+        ctx.stroke();
+      }
+
+      if (battleScarLevel >= 2) {
+        // Lasting Injury: weathered leather tactical eyepatch & diagonal head strap
+        const eyeX = cx - side * W * 0.057;
+        const eyeY = H * 0.498;
+        ctx.strokeStyle = 'rgba(26, 22, 20, 0.92)';
+        ctx.lineWidth = Math.max(3.0, W * 0.011);
+        ctx.beginPath();
+        ctx.moveTo(cx - side * W * 0.24, H * 0.38);
+        ctx.lineTo(eyeX, eyeY);
+        ctx.lineTo(cx + side * W * 0.22, H * 0.62);
+        ctx.stroke();
+
+        ctx.fillStyle = '#1b1715';
+        ctx.beginPath();
+        ctx.ellipse(eyeX, eyeY, W * 0.036, H * 0.029, -side * 0.14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(138, 114, 84, 0.65)';
+        ctx.lineWidth = Math.max(1.2, W * 0.003);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
   }
 

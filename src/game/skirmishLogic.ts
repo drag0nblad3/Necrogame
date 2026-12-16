@@ -31,9 +31,13 @@ import {
   CampaignMode,
   ChaosPatronId,
   CombatLogEntry,
+  DiceDieResult,
+  DiceRollBreakdown,
+  DiceRollStage,
   FaithActId,
   Fighter,
   FighterBattleStats,
+  FighterRivalry,
   GravitonZone,
   GuildAllianceId,
   HouseId,
@@ -516,6 +520,9 @@ export function toSkirmishFighter(
     killsThisBattle: 0,
     xpEarnedThisBattle: 0,
     xp: source.xp,
+    advances: source.advances ?? 0,
+    careerKills: source.kills ?? 0,
+    lastingInjuries: (source.injuries || []).map((inj) => inj.name),
     battleStats: createEmptyBattleStats(),
   };
 }
@@ -648,6 +655,7 @@ export function createSkirmishState(params: {
   enemyDomeRunner?: boolean;
   selectedCrewIds?: string[];
   stealthMode?: boolean;
+  activeRivalries?: FighterRivalry[];
 }): SkirmishState {
   const playMode = params.playMode || 'solo';
   const inferredSize =
@@ -1013,8 +1021,40 @@ export function createSkirmishState(params: {
     logs: initLogs,
     killFeed: [],
     lastVfx: null,
+    lastDiceRoll: null,
+    activeRivalries: params.activeRivalries ? params.activeRivalries.filter((r) => r.status === 'active') : [],
     aiThinking: false,
   };
+}
+
+export function findActiveNemesisRivalry(
+  state: SkirmishState,
+  attacker: SkirmishFighter,
+  target: SkirmishFighter
+): FighterRivalry | null {
+  const list = state.activeRivalries;
+  if (!list || list.length === 0) return null;
+  const attackerGangId = attacker.team === 'player' ? state.playerGangId : state.enemyGangId;
+  // Direct personal vendetta: target harmed attacker (or mutual grudge)
+  const personal = list.find(
+    (r) =>
+      r.status === 'active' &&
+      ((r.victimFighterId === attacker.sourceFighterId && r.aggressorFighterId === target.sourceFighterId) ||
+        (r.aggressorFighterId === attacker.sourceFighterId && r.victimFighterId === target.sourceFighterId))
+  );
+  if (personal) return personal;
+  // Gang blood feud: target killed or captured one of attacker's gangmates
+  if (attackerGangId) {
+    const gangFeud = list.find(
+      (r) =>
+        r.status === 'active' &&
+        (r.reason === 'killed' || r.reason === 'captured') &&
+        r.victimGangId === attackerGangId &&
+        r.aggressorFighterId === target.sourceFighterId
+    );
+    if (gangFeud) return gangFeud;
+  }
+  return null;
 }
 
 export function swapDeployedFighter(
@@ -1579,6 +1619,8 @@ export interface ShotEvaluation {
   splashVictimIds: string[];
   activeBonuses: string[];
   strayRiskFighterName?: string;
+  strayRiskPoint?: { x: number; z: number; elevation: number };
+  vendettaRivalry?: FighterRivalry;
   isGraviton?: boolean;
 }
 
@@ -2629,10 +2671,16 @@ export function evaluateShot(
   if (strayCandidate) {
     activeBonuses.push(`Stray Risk: ${strayCandidate.name}`);
   }
+  const vendettaRivalry = findActiveNemesisRivalry(state, attacker, target) || undefined;
+  if (vendettaRivalry) {
+    activeBonuses.push('Vendetta Hatred (Re-roll 1s)');
+  }
 
   const totalMod = rangeMod + coverPenalty + highGroundBonus + aimBonus + houseMod;
   const needed = Math.min(6, Math.max(2, attacker.stats.bs - totalMod));
-  const hitChancePct = Math.round(((7 - needed) / 6) * 100);
+  const baseHitProb = (7 - needed) / 6;
+  const effectiveHitProb = vendettaRivalry ? baseHitProb + (1 / 6) * baseHitProb : baseHitProb;
+  const hitChancePct = Math.min(99, Math.round(effectiveHitProb * 100));
 
   return {
     canShoot: true,
@@ -2655,6 +2703,10 @@ export function evaluateShot(
     splashVictimIds,
     activeBonuses,
     strayRiskFighterName: strayCandidate?.name,
+    strayRiskPoint: strayCandidate
+      ? { x: strayCandidate.x, z: strayCandidate.z, elevation: strayCandidate.elevation }
+      : undefined,
+    vendettaRivalry,
     isGraviton: isGraviton || undefined,
   };
 }
@@ -6032,10 +6084,38 @@ export function executeReload(state: SkirmishState, fighterId: string): Skirmish
       : f
   );
 
+  const reloadDice: DiceRollBreakdown = {
+    id: `dice_reload_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: 'Ammo Reload Check',
+    subtitle: weapon.name,
+    team: fighter.team,
+    attackerName: fighter.name,
+    weaponName: weapon.name,
+    outcomeLabel: success ? 'Weapon Reloaded' : 'Jam Persists',
+    outcomeTone: success ? 'success' : 'jam',
+    stages: [
+      {
+        id: 'ammo',
+        label: 'Ammo Check',
+        targetLabel: `${weapon.ammo}+${bonus ? ` (+${bonus})` : ''}`,
+        dice: [
+          {
+            kind: 'ammo',
+            value: roll,
+            target: weapon.ammo,
+            outcome: success ? 'success' : 'jam',
+            symbol: success ? undefined : 'ammo',
+          },
+        ],
+      },
+    ],
+  };
+
   return advanceTurnIfNeeded({
     ...state,
     fighters,
     actionMode: 'select',
+    lastDiceRoll: reloadDice,
     logs: appendLog(state, {
       round: state.round,
       team: fighter.team,
@@ -6214,17 +6294,23 @@ function resolveShootCore(
   const isSilent = weapon.traits.includes('Silent');
 
   const atkAncestry = attacker.team === 'player' ? state.playerAncestry : state.enemyAncestry;
+  const activeVendetta = shot.vendettaRivalry || findActiveNemesisRivalry(state, attacker, target);
   let hitRoll = isTemplate ? 6 : d6();
-  // Ironhead Gunnery Clan Ancestry & Ballistics Expert: re-roll natural 1s to Hit!
+  let hitRerolledFrom: number | undefined = undefined;
+  // Ironhead Gunnery Clan Ancestry, Ballistics Expert & Vendetta Hatred: re-roll natural 1s to Hit!
   if (
     !isTemplate &&
     hitRoll === 1 &&
-    ((isRapidFire && attacker.houseId === 'squats' && atkAncestry === 'gunnery') ||
+    (Boolean(activeVendetta) ||
+      (isRapidFire && attacker.houseId === 'squats' && atkAncestry === 'gunnery') ||
       (attacker.aimed && hasSkill(attacker, 'ballistics_expert')))
   ) {
+    hitRerolledFrom = 1;
     hitRoll = d6();
     preNotes.push(
-      hasSkill(attacker, 'ballistics_expert')
+      activeVendetta
+        ? `Vendetta Hatred re-rolled natural 1 -> ${hitRoll}`
+        : hasSkill(attacker, 'ballistics_expert')
         ? `Ballistics Expert re-rolled 1 -> ${hitRoll}`
         : `Gunnery Clan re-rolled natural 1 -> ${hitRoll}`
     );
@@ -6235,6 +6321,8 @@ function resolveShootCore(
 
   // Rapid Fire, Fast Shot, and Gunfighter bonus hits
   let numHits = 0;
+  let rfRollVal: number | null = null;
+  let rfNeedVal: number | null = null;
   if (scoredHit) {
     numHits = 1;
     if (isRapidFire) {
@@ -6245,7 +6333,9 @@ function resolveShootCore(
         attacker.outcastArchetype === 'gunslinger'
           ? 3
           : 4;
-      if (d6() >= rfNeed) numHits = 2;
+      rfNeedVal = rfNeed;
+      rfRollVal = d6();
+      if (rfRollVal >= rfNeed) numHits = 2;
     } else if (hasSkill(attacker, 'fast_shot') && !isTemplate && d6() >= 5) {
       numHits = 2;
     } else if (
@@ -6277,6 +6367,8 @@ function resolveShootCore(
 
   let ammoFailed = false;
   let arachnidClearedJam = false;
+  let ammoRawRoll: number | null = null;
+  let ammoEffTarget = weapon.ammo;
   if ((hitRoll === 1 || (isTemplate && d6() === 1)) && !weapon.traits.includes('Plentiful')) {
     const ammoJackBonus = (attacker.team === 'player' ? state.playerAmmoJack : state.enemyAmmoJack) ? 1 : 0;
     const attackerAlliance = attacker.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
@@ -6302,10 +6394,13 @@ function resolveShootCore(
       ammoJackBonus +
       ranLoAmmoBonus +
       gunneryAmmoBonus;
-    let ammoCheck = d6() + ammoBonus;
+    ammoRawRoll = d6();
+    let ammoCheck = ammoRawRoll + ammoBonus;
     if (ammoCheck < weapon.ammo && attacker.legendaryName === 'bullet_lord') {
-      ammoCheck = d6() + ammoBonus;
+      ammoRawRoll = d6();
+      ammoCheck = ammoRawRoll + ammoBonus;
     }
+    ammoEffTarget = Math.max(2, weapon.ammo - ammoBonus);
     if (ammoCheck < weapon.ammo) {
       if (attacker.exoticBeast === 'cyber_arachnid' && !attacker.arachnidUsed) {
         arachnidClearedJam = true;
@@ -6315,6 +6410,10 @@ function resolveShootCore(
       }
     }
   }
+
+  const shootWoundDice: DiceDieResult[] = [];
+  const shootSaveDice: DiceDieResult[] = [];
+  const shootInjuryDice: DiceDieResult[] = [];
 
   // Unstable weapon overheat on natural 1 to Hit (1-3 on D6 = S5 AP-2 self-hit!)
   let attackerSelfWounds = attacker.currentWounds;
@@ -6577,8 +6676,16 @@ function resolveShootCore(
     if (isWeb) {
       // Web bypasses armor saves & wounds: wound roll cocoons target in Webbed silk!
       const wRoll = d6();
+      const webHit = wRoll >= shot.woundNeed;
+      shootWoundDice.push({
+        kind: 'd6',
+        value: wRoll,
+        target: shot.woundNeed,
+        outcome: webHit ? 'success' : 'fail',
+        note: 'Web',
+      });
       rollSummary += ` · Web ${wRoll}/${shot.woundNeed}+`;
-      if (wRoll >= shot.woundNeed) {
+      if (webHit) {
         if (target.webbed || target.condition === 'seriously_injured') {
           newWounds = 0;
           newCondition = 'out_of_action';
@@ -6598,13 +6705,28 @@ function resolveShootCore(
       for (let h = 0; h < numHits; h++) {
         const autoWound = isShock && !isTemplate && hitRoll === 6 && h === 0;
         const wRoll = autoWound ? 6 : d6();
+        const wounded = autoWound || wRoll >= shot.woundNeed;
+        shootWoundDice.push({
+          kind: 'd6',
+          value: wRoll,
+          target: shot.woundNeed,
+          outcome: autoWound ? 'crit' : wounded ? 'success' : 'fail',
+          symbol: autoWound ? 'auto' : undefined,
+        });
         rollSummary += autoWound ? ' · Shock Auto-Wnd' : ` · Wnd ${wRoll}/${shot.woundNeed}+`;
-        if (autoWound || wRoll >= shot.woundNeed) {
+        if (wounded) {
           const effSaveNeed = precisionBypass && h === 0 ? 7 : shot.saveNeed;
           if (effSaveNeed <= 6) {
             const svRoll = d6();
+            const saved = svRoll >= effSaveNeed;
+            shootSaveDice.push({
+              kind: 'd6',
+              value: svRoll,
+              target: effSaveNeed,
+              outcome: saved ? 'success' : 'fail',
+            });
             rollSummary += ` · Sv ${svRoll}/${effSaveNeed}+`;
-            if (svRoll < effSaveNeed) {
+            if (!saved) {
               totalUnsaved += perHitDamage;
             } else {
               savedAny = true;
@@ -6908,16 +7030,20 @@ function resolveShootCore(
           newCondition = 'out_of_action';
           newOnFire = false;
           killed = true;
+          shootInjuryDice.push({ kind: 'injury', value: Math.min(6, injRoll), outcome: 'crit', symbol: 'ooa' });
           outcomeText = `OUT OF ACTION! (${weapon.name} dealt ${totalUnsaved} damage)`;
         } else if (injRoll >= 3) {
           newCondition = 'seriously_injured';
+          shootInjuryDice.push({ kind: 'injury', value: Math.min(6, injRoll), outcome: 'success', symbol: 'serious' });
           outcomeText = `Seriously Injured! (${weapon.name})`;
         } else if (isPulverise && d6() >= 4) {
           newCondition = 'seriously_injured';
+          shootInjuryDice.push({ kind: 'injury', value: Math.min(6, injRoll), outcome: 'success', symbol: 'serious', note: 'Pulverise' });
           traitNotes.push('Pulverise upgraded Flesh Wound -> Serious Injury!');
           outcomeText = `Pulverised into Serious Injury! (${weapon.name})`;
         } else {
           newFleshWounds += 1;
+          shootInjuryDice.push({ kind: 'injury', value: Math.min(6, injRoll), outcome: 'neutral', symbol: 'flesh' });
           if (target.stats.t - newFleshWounds <= 0) {
             newCondition = 'out_of_action';
             newOnFire = false;
@@ -7241,10 +7367,15 @@ function resolveShootCore(
     }
   }
 
+  const vendettaKillXp = killed && activeVendetta ? 1 : 0;
+  if (vendettaKillXp > 0) {
+    traitNotes.push('Vendetta Settled (+1 XP!)');
+  }
+
   const fighters = state.fighters.map((f) => {
     if (f.id === attackerId) {
       const baseXpGain = (killed ? 2 : numHits > 0 ? 1 : 0) + extraKills * 2;
-      const bonusXp = baseXpGain > 0 && mentorAura ? 1 : 0;
+      const bonusXp = (baseXpGain > 0 && mentorAura ? 1 : 0) + vendettaKillXp;
       return {
         ...f,
         facing,
@@ -7479,6 +7610,109 @@ function resolveShootCore(
     secondaryPoints: secondaryPoints.length > 0 ? secondaryPoints : undefined,
   };
 
+  const shootStages: DiceRollStage[] = [
+    {
+      id: 'hit',
+      label: isTemplate ? 'Template' : 'To Hit',
+      targetLabel: isTemplate ? 'Auto' : `${effectiveNeededRoll}+`,
+      dice: [
+        {
+          kind: 'd6',
+          value: hitRoll,
+          target: effectiveNeededRoll,
+          outcome: isTemplate
+            ? 'success'
+            : hitRoll === 6 && scoredHit
+            ? 'crit'
+            : scoredHit
+            ? 'success'
+            : 'fail',
+          rerolledFrom: hitRerolledFrom,
+          symbol: isTemplate ? 'auto' : undefined,
+        },
+      ],
+    },
+  ];
+  if (rfRollVal !== null && rfNeedVal !== null) {
+    const extraHit = rfRollVal >= rfNeedVal;
+    shootStages.push({
+      id: 'firepower',
+      label: 'Rapid Fire',
+      targetLabel: `${rfNeedVal}+`,
+      dice: [
+        {
+          kind: 'firepower',
+          value: rfRollVal,
+          target: rfNeedVal,
+          outcome: extraHit ? 'crit' : 'neutral',
+          symbol: extraHit ? 'rf2' : undefined,
+        },
+      ],
+    });
+  }
+  if (ammoRawRoll !== null) {
+    shootStages.push({
+      id: 'ammo',
+      label: 'Ammo Check',
+      targetLabel: `${ammoEffTarget}+`,
+      dice: [
+        {
+          kind: 'ammo',
+          value: ammoRawRoll,
+          target: ammoEffTarget,
+          outcome: ammoFailed ? 'jam' : 'success',
+          symbol: ammoFailed ? 'ammo' : undefined,
+        },
+      ],
+    });
+  }
+  if (shootWoundDice.length > 0) {
+    shootStages.push({
+      id: 'wound',
+      label: isWeb ? 'Web' : 'To Wound',
+      targetLabel: `${shot.woundNeed}+`,
+      dice: shootWoundDice,
+    });
+  }
+  if (shootSaveDice.length > 0) {
+    shootStages.push({
+      id: 'save',
+      label: 'Armor Save',
+      targetLabel: `${shot.saveNeed}+`,
+      dice: shootSaveDice,
+    });
+  }
+  if (shootInjuryDice.length > 0) {
+    shootStages.push({
+      id: 'injury',
+      label: 'Injury',
+      dice: shootInjuryDice,
+    });
+  }
+
+  const shootDiceRoll: DiceRollBreakdown = {
+    id: `dice_shot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: isOverwatchShot ? 'Overwatch Shot' : 'Ranged Attack',
+    subtitle: `${weapon.name}${activeVendetta ? ' · Vendetta' : ''}`,
+    team: attacker.team,
+    attackerName: attacker.name,
+    targetName: strayVictimName || target.name,
+    weaponName: weapon.name,
+    outcomeLabel: vfxLabel,
+    outcomeTone: killed
+      ? 'crit'
+      : ammoFailed
+      ? 'jam'
+      : totalUnsaved > 0 || webTriggered || flashTriggered
+      ? 'success'
+      : numHits === 0
+      ? 'fail'
+      : 'neutral',
+    stages: shootStages,
+  };
+
+  vfx.diceRoll = shootDiceRoll;
+
   const nextGravitonZones = gravitonZoneCreated
     ? [...(state.gravitonZones || []), gravitonZoneCreated]
     : state.gravitonZones || [];
@@ -7490,6 +7724,7 @@ function resolveShootCore(
     gravitonZones: nextGravitonZones,
     actionMode: 'select',
     lastVfx: vfx,
+    lastDiceRoll: shootDiceRoll,
     killFeed: appendKillEvents(state, shootKillEvents),
     logs: nerveRes.logs,
   };
@@ -7866,6 +8101,12 @@ function resolveMeleeExchange(
   let bioBoosterUsedNow = false;
   let radPhageBonusFw = 0;
 
+  const meleeVendetta = findActiveNemesisRivalry(state, attacker, target);
+  const meleeHitDice: DiceDieResult[] = [];
+  const meleeWoundDice: DiceDieResult[] = [];
+  const meleeSaveDice: DiceDieResult[] = [];
+  const meleeInjuryDice: DiceDieResult[] = [];
+
   let hits = 0;
   let unsaved = 0;
   let targetSavesMade = 0;
@@ -7934,6 +8175,11 @@ function resolveMeleeExchange(
       !swParryBlocked && target.condition === 'standing' && !target.disarmed && defenderHadParryGear;
 
     let hRoll = d6();
+    let hRerollFrom: number | undefined = undefined;
+    if (hRoll === 1 && meleeVendetta) {
+      hRerollFrom = 1;
+      hRoll = d6();
+    }
     // Sidearm melee ammo check on natural 1
     if (
       !isDisarmed &&
@@ -7948,6 +8194,7 @@ function resolveMeleeExchange(
     }
     if (swIsEntangle && hRoll === 1) {
       entangleSelfHits++;
+      meleeHitDice.push({ kind: 'd6', value: hRoll, target: neededWs, outcome: 'jam', note: 'Entangle' });
       continue;
     }
     if (hRoll >= neededWs && swDefenderCanParry && !parryUsed) {
@@ -7955,11 +8202,21 @@ function resolveMeleeExchange(
       const reroll = d6();
       if (reroll < neededWs) {
         parryBlocked = true;
+        meleeHitDice.push({ kind: 'd6', value: reroll, target: neededWs, outcome: 'fail', rerolledFrom: hRoll, note: 'Parried' });
         continue;
       }
+      hRerollFrom = hRoll;
       hRoll = reroll;
     }
-    if (hRoll >= neededWs) {
+    const meleeHitOk = hRoll >= neededWs;
+    meleeHitDice.push({
+      kind: 'd6',
+      value: hRoll,
+      target: neededWs,
+      outcome: meleeHitOk ? (hRoll === 6 ? 'crit' : 'success') : 'fail',
+      rerolledFrom: hRerollFrom,
+    });
+    if (meleeHitOk) {
       if (target.unbreakableMirrorActive && !mirrorConsumedNow) {
         mirrorConsumedNow = true;
         continue;
@@ -7987,7 +8244,15 @@ function resolveMeleeExchange(
       const autoWound = swIsShock && hRoll === 6;
       if (autoWound) shockAuto = true;
       const wRoll = autoWound ? 6 : d6();
-      if (autoWound || wRoll >= swWoundNeed) {
+      const wounded = autoWound || wRoll >= swWoundNeed;
+      meleeWoundDice.push({
+        kind: 'd6',
+        value: wRoll,
+        target: swWoundNeed,
+        outcome: autoWound ? 'crit' : wounded ? 'success' : 'fail',
+        symbol: autoWound ? 'auto' : undefined,
+      });
+      if (wounded) {
         let svNeed = Math.max(
           2,
           target.stats.sv -
@@ -8007,7 +8272,17 @@ function resolveMeleeExchange(
         } else if (hasSkill(target, 'dodge') || hasWargear(target, 'blindsnake_pouch')) {
           svNeed = Math.min(svNeed, 6);
         }
-        if (svNeed > 6 || d6() < svNeed) {
+        const svRoll = svNeed <= 6 ? d6() : 0;
+        const saved = svNeed <= 6 && svRoll >= svNeed;
+        if (svNeed <= 6) {
+          meleeSaveDice.push({
+            kind: 'd6',
+            value: svRoll,
+            target: svNeed,
+            outcome: saved ? 'success' : 'fail',
+          });
+        }
+        if (!saved) {
           if (target.legendaryName === 'lucky' && !target.luckyUsed && !luckyUsedNow) {
             luckyUsedNow = true;
             if (d6() >= 4) {
@@ -8085,9 +8360,12 @@ function resolveMeleeExchange(
       if (inj >= 4 || target.condition === 'seriously_injured') {
         targetCond = 'out_of_action';
         targetKilled = true;
+        meleeInjuryDice.push({ kind: 'injury', value: Math.min(6, inj), outcome: 'crit', symbol: 'ooa' });
       } else if (inj >= 2) {
         targetCond = 'seriously_injured';
+        meleeInjuryDice.push({ kind: 'injury', value: Math.min(6, inj), outcome: 'success', symbol: 'serious' });
       } else if (isMeleePulverise && d6() >= 4) {
+        meleeInjuryDice.push({ kind: 'injury', value: Math.min(6, inj), outcome: 'success', symbol: 'serious', note: 'Pulverise' });
         targetCond = 'seriously_injured';
         meleePulverised = true;
       } else {
@@ -8372,7 +8650,11 @@ function resolveMeleeExchange(
             : f.outOfAmmoIds,
         aimed: false,
         killsThisBattle: f.killsThisBattle + (targetKilled ? 1 : 0),
-        xpEarnedThisBattle: f.xpEarnedThisBattle + baseXp + (baseXp > 0 && mentorAura ? 1 : 0),
+        xpEarnedThisBattle:
+          f.xpEarnedThisBattle +
+          baseXp +
+          (baseXp > 0 && mentorAura ? 1 : 0) +
+          (targetKilled && meleeVendetta ? 1 : 0),
         battleStats: addBattleStats(f, {
           meleeSwings: attacks,
           meleeHits: hits,
@@ -8548,11 +8830,62 @@ function resolveMeleeExchange(
     victimName: target.name,
   };
 
+  const meleeStages: DiceRollStage[] = [
+    {
+      id: 'hit',
+      label: isCharge ? 'Charge WS' : 'Melee WS',
+      targetLabel: `${neededWs}+`,
+      dice: meleeHitDice,
+    },
+  ];
+  if (meleeWoundDice.length > 0) {
+    meleeStages.push({
+      id: 'wound',
+      label: 'To Wound',
+      targetLabel: `${woundNeed}+`,
+      dice: meleeWoundDice,
+    });
+  }
+  if (meleeSaveDice.length > 0) {
+    meleeStages.push({
+      id: 'save',
+      label: 'Save',
+      dice: meleeSaveDice,
+    });
+  }
+  if (meleeInjuryDice.length > 0) {
+    meleeStages.push({
+      id: 'injury',
+      label: 'Injury',
+      dice: meleeInjuryDice,
+    });
+  }
+  const meleeDiceRoll: DiceRollBreakdown = {
+    id: `dice_melee_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: isCharge ? 'Charge Clash' : 'Close Combat',
+    subtitle: `${weaponLabel}${meleeVendetta ? ' · Vendetta' : ''}`,
+    team: attacker.team,
+    attackerName: attacker.name,
+    targetName: target.name,
+    weaponName: weaponLabel,
+    outcomeLabel: vfx.label || 'CLASH',
+    outcomeTone: targetKilled
+      ? 'crit'
+      : unsaved > 0 || meleeWebbed
+      ? 'success'
+      : hits === 0
+      ? 'fail'
+      : 'neutral',
+    stages: meleeStages,
+  };
+  vfx.diceRoll = meleeDiceRoll;
+
   let nextMeleeState: SkirmishState = {
     ...state,
     fighters: meleeNerve.fighters,
     actionMode: 'select',
     lastVfx: vfx,
+    lastDiceRoll: meleeDiceRoll,
     killFeed: appendKillEvents(state, meleeKillEvents),
     logs: meleeNerve.logs,
   };

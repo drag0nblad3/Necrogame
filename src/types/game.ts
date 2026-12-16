@@ -802,6 +802,34 @@ export type BoardStyle = 'sector_mechanicus' | 'zone_mortalis';
 export type BoardSize = 'compact' | 'standard' | 'large';
 export type AiDifficulty = 'recruit' | 'ganger' | 'veteran';
 
+export type SectorBiomeId =
+  | 'slag_foundry'
+  | 'sump_docks'
+  | 'underhive_bazaar'
+  | 'fungal_warren'
+  | 'promethium_refinery'
+  | 'archeotech_vault';
+
+export type LayoutArchetypeId =
+  | 'standard'
+  | 'bridge_choke'
+  | 'vertical_spire'
+  | 'courtyard_plaza';
+
+export type LandmarkType =
+  | 'plasma_reactor'
+  | 'cargo_crane'
+  | 'watchtower'
+  | 'fungal_monolith'
+  | 'sump_sluice_bridge';
+
+export interface ArenaLandmark {
+  type: LandmarkType;
+  centerX: number;
+  centerZ: number;
+  label: string;
+}
+
 export type MissionId =
   | 'stand_off'
   | 'tunnel_skirmish'
@@ -861,6 +889,9 @@ export interface ArenaBlueprint {
   subtitle: string;
   boardStyle: BoardStyle;
   boardSize: BoardSize;
+  biomeId?: SectorBiomeId;
+  layoutArchetype?: LayoutArchetypeId;
+  landmark?: ArenaLandmark;
   missionId: MissionId;
   seed: number;
   maxSightlineInches: number;
@@ -871,6 +902,7 @@ export interface ArenaBlueprint {
   fogColor: number;
   keyLightColor: number;
   sumpColor: number;
+  accentColor?: number;
   tiles: ArenaTile[];
 }
 
@@ -965,6 +997,9 @@ export interface SkirmishFighter {
   killsThisBattle: number;
   xpEarnedThisBattle: number;
   xp: number;
+  advances?: number;
+  careerKills?: number;
+  lastingInjuries?: string[];
   battleStats?: FighterBattleStats;
 }
 
@@ -1002,6 +1037,54 @@ export interface CombatLogEntry {
   headline: string;
   detail: string;
   rolls?: string;
+}
+
+export interface DiceDieResult {
+  kind: 'd6' | 'firepower' | 'injury' | 'ammo';
+  value: number;
+  target?: number;
+  outcome: 'success' | 'fail' | 'crit' | 'jam' | 'neutral';
+  rerolledFrom?: number;
+  symbol?: 'ammo' | 'flesh' | 'serious' | 'ooa' | 'auto' | 'rf2';
+  note?: string;
+}
+
+export interface DiceRollStage {
+  id: string;
+  label: string;
+  targetLabel?: string;
+  dice: DiceDieResult[];
+}
+
+export interface DiceRollBreakdown {
+  id: string;
+  title: string;
+  subtitle?: string;
+  team: 'player' | 'enemy';
+  attackerName: string;
+  targetName?: string;
+  weaponName?: string;
+  outcomeLabel: string;
+  outcomeTone: 'success' | 'fail' | 'crit' | 'jam' | 'neutral';
+  stages: DiceRollStage[];
+}
+
+export interface FighterRivalry {
+  id: string;
+  cycleCreated: number;
+  cycleSettled?: number;
+  aggressorFighterId: string;
+  aggressorName: string;
+  aggressorGangId: string;
+  aggressorHouseId: HouseId;
+  victimFighterId: string;
+  victimName: string;
+  victimGangId: string;
+  victimHouseId: HouseId;
+  reason: 'ooa' | 'lasting_injury' | 'bitter_enmity' | 'captured' | 'killed';
+  summary: string;
+  status: 'active' | 'settled';
+  settledByName?: string;
 }
 
 export interface SkirmishVfxEvent {
@@ -1053,6 +1136,7 @@ export interface SkirmishVfxEvent {
   killerName?: string;
   victimName?: string;
   secondaryPoints?: { x: number; y: number; z: number }[];
+  diceRoll?: DiceRollBreakdown;
 }
 
 export interface GravitonZone {
@@ -1193,6 +1277,8 @@ export interface SkirmishState {
   logs: CombatLogEntry[];
   killFeed?: BattleKillEvent[];
   lastVfx: SkirmishVfxEvent | null;
+  lastDiceRoll?: DiceRollBreakdown | null;
+  activeRivalries?: FighterRivalry[];
   aiThinking: boolean;
 }
 
@@ -1214,6 +1300,8 @@ export interface Territory {
   boonTitle: string;
   boonDesc: string;
   badzoneCondition?: BadzoneConditionId;
+  biomeId?: SectorBiomeId;
+  layoutArchetype?: LayoutArchetypeId;
 }
 
 export interface RivalGang {
@@ -1301,7 +1389,8 @@ export interface CampaignState {
   underhellsThreat?: number;
   territories: Territory[];
   rivals: RivalGang[];
-  history: { cycle: number; summary: string; outcome: 'win' | 'loss' | 'event' }[];
+  rivalries?: FighterRivalry[];
+  history: { cycle: number; summary: string; outcome: 'win' | 'loss' | 'event'; territoryId?: string }[];
 }
 
 export interface PostBattleGangSummary {
@@ -1362,4 +1451,6 @@ export interface PostBattleReport {
   awards?: BattleAward[];
   killFeed?: BattleKillEvent[];
   rivalEvent?: string;
+  newRivalries?: FighterRivalry[];
+  settledRivalries?: FighterRivalry[];
 }

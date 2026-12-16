@@ -3,6 +3,7 @@ import {
   BookOpen,
   Building2,
   Home,
+  Layers,
   LogOut,
   Map,
   Menu,
@@ -53,6 +54,7 @@ interface AppNavDrawerProps {
   onNewCampaign: () => void;
   onQuickSkirmish: () => void;
   onOpenGangBuilder: () => void;
+  onOpenSculptStudio?: () => void;
   onOpenRules: () => void;
   onExitSkirmish?: () => void;
 }
@@ -69,6 +71,7 @@ export function AppNavDrawer({
   onNewCampaign,
   onQuickSkirmish,
   onOpenGangBuilder,
+  onOpenSculptStudio,
   onOpenRules,
   onExitSkirmish,
 }: AppNavDrawerProps) {
@@ -198,6 +201,17 @@ export function AppNavDrawer({
                 </span>
               )}
             </button>
+
+            {onOpenSculptStudio && (
+              <button
+                type="button"
+                onClick={() => runAndClose(onOpenSculptStudio)}
+                className="w-full min-h-[42px] px-3 rounded-xl bg-transparent hover:bg-[#161e28] border border-transparent text-[#cbd5e1] text-xs font-semibold flex items-center gap-2.5 transition-colors text-left"
+              >
+                <Layers className="w-4 h-4 text-[#e89b2d] shrink-0" />
+                <span>Sculpt Lab (3D Preview)</span>
+              </button>
+            )}
 
             <button
               type="button"

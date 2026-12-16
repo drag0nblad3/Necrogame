@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { getBiomeProfile } from '../data/biomes';
 import { HOUSES } from '../data/houses';
 import { inferFighterSpyrerRig, SpyrerRigId } from '../data/equipmentLists';
 import { getDefaultBruteForHouse } from '../data/expansionContent';
-import { BruteVariantId, HouseId, SkirmishFighter, Weapon } from '../types/game';
+import { BruteVariantId, HouseId, SectorBiomeId, SkirmishFighter, Weapon } from '../types/game';
 import {
   BodyArchetype,
   CraniumArchetype,
@@ -31,8 +32,20 @@ import {
   hasCustomRigContent,
   isTrueNonHumanoidBrute,
 } from './customMiniatures';
+import {
+  ModularEquipmentFlags,
+  UniversalHeadVariantId,
+} from './factionSculptProfiles';
+import { buildUniversalSkinnedRig } from './skinnedMiniatures';
 
 export { buildWeaponMesh };
+
+export interface CreateFighterMiniatureOptions {
+  forceLegacy?: boolean;
+  headVariant?: UniversalHeadVariantId;
+  equipment?: Partial<ModularEquipmentFlags>;
+  variantSeed?: number;
+}
 
 /**
  * Cleanly disposes all per-miniature BufferGeometries, Materials, and unique status-plate textures
@@ -61,6 +74,8 @@ export function disposeMiniatureHandle(handle: MiniatureHandle): void {
       }
     }
   });
+
+  handle.skeleton?.dispose();
 }
 
 let cachedHazardStripeTex: THREE.CanvasTexture | null = null;
@@ -301,6 +316,14 @@ export interface MiniatureClothRig {
   smoothKick: number;
   lastYaw: number;
   yawInitialized: boolean;
+  capeVelX?: number;
+  capeVelZ?: number;
+  capeLowerVelX?: number;
+  capeLowerVelZ?: number;
+  tailLVelX?: number;
+  tailLVelZ?: number;
+  tailRVelX?: number;
+  tailRVelZ?: number;
 }
 
 export type CombatActionKind =
@@ -370,6 +393,9 @@ export interface MiniaturePoseRig {
   role: SkirmishFighter['role'];
   spyrerRig: SpyrerRigId | null;
   clothRig?: MiniatureClothRig;
+  idleTempo?: number;
+  headTiltAttitude?: number;
+  stanceBias?: number;
   baseJoints?: {
     hipsY: number;
     walkHipsY: number;
@@ -389,11 +415,17 @@ export interface MiniaturePoseRig {
     lShoulderZ: number;
     lElbowX: number;
     lElbowZ: number;
+    lWristX: number;
+    lWristY: number;
+    lWristZ: number;
     rShoulderX: number;
     rShoulderY: number;
     rShoulderZ: number;
     rElbowX: number;
     rElbowZ: number;
+    rWristX: number;
+    rWristY: number;
+    rWristZ: number;
     spinePitch: number;
     spineYaw: number;
     spineRoll: number;
@@ -406,6 +438,35 @@ export interface MiniaturePoseRig {
     wMountLX: number;
     wMountLY: number;
     wMountLZ: number;
+    baseWMountRQ: THREE.Quaternion;
+    baseWMountLQ: THREE.Quaternion;
+    aimJoints?: {
+      hipYaw: number;
+      spinePitch: number;
+      spineYaw: number;
+      spineRoll: number;
+      headYaw: number;
+      headPitch: number;
+      headRoll: number;
+      lShoulderX: number;
+      lShoulderY: number;
+      lShoulderZ: number;
+      lElbowX: number;
+      lElbowZ: number;
+      lWristX: number;
+      lWristY: number;
+      lWristZ: number;
+      rShoulderX: number;
+      rShoulderY: number;
+      rShoulderZ: number;
+      rElbowX: number;
+      rElbowZ: number;
+      rWristX: number;
+      rWristY: number;
+      rWristZ: number;
+      wMountRQ: THREE.Quaternion;
+      wMountLQ?: THREE.Quaternion;
+    };
     isTwoHanded?: boolean;
     isHeavy?: boolean;
     isPolearm?: boolean;
@@ -474,6 +535,7 @@ export interface MiniatureHandle {
   lastCondition: SkirmishFighter['condition'];
   poseRig?: MiniaturePoseRig;
   customRig?: CustomRigAnimData;
+  skeleton?: THREE.Skeleton;
 }
 
 const DEFAULT_ACTION_DURATIONS: Record<CombatActionKind, number> = {
@@ -1209,38 +1271,63 @@ function setArmPosture(
  * Exact 2-bone analytical IK locking the left hand onto the weapon's real foregrip / carry-handle / haft
  * in spineGroup local space across all gang widths and weapon stances.
  */
+function alignWeaponMountForward(
+  bodyPivot: THREE.Object3D,
+  mount: THREE.Group,
+  targetInBodyQuat: THREE.Quaternion
+) {
+  bodyPivot.updateMatrixWorld(true);
+  const rootQ = new THREE.Quaternion();
+  const parentQ = new THREE.Quaternion();
+  bodyPivot.getWorldQuaternion(rootQ);
+  (mount.parent || bodyPivot).getWorldQuaternion(parentQ);
+  mount.quaternion.copy(parentQ.invert().multiply(rootQ).multiply(targetInBodyQuat));
+}
+
 function solveLeftArmToForegrip(
   rig: MiniaturePoseRig,
   weaponMountRight: THREE.Group,
   foregripLocal: THREE.Vector3,
-  poleHint: THREE.Vector3 = new THREE.Vector3(-1.08, -0.74, -0.16)
+  poleHint: THREE.Vector3 = new THREE.Vector3(-1.08, -0.74, -0.16),
+  preserveWeaponAim?: { bodyPivot: THREE.Object3D; targetQuat: THREE.Quaternion }
 ) {
   const { hipsGroup, spineGroup, leftShoulderPivot, leftElbowPivot, leftWristPivot, rightShoulderPivot } =
     rig;
-  const upperL = 0.258;
-  const foreEff = 0.268; // foreL (0.248) + sculpted palm center offset (~0.02)
+  const upperLenMeasured = leftElbowPivot.position.length();
+  const foreLenMeasured = leftWristPivot.position.length();
+  const upperL = upperLenMeasured > 0.05 ? upperLenMeasured : 0.258;
+  const foreEff = foreLenMeasured > 0.05 ? foreLenMeasured + 0.038 : 0.268;
   const maxSafeReach = (upperL + foreEff) * 0.945;
 
+  const shoulderParent = leftShoulderPivot.parent || spineGroup;
   const S = leftShoulderPivot.position.clone();
-  const invSpine = new THREE.Matrix4();
+  const invParent = new THREE.Matrix4();
   const worldPt = new THREE.Vector3();
   const targetInSpine = new THREE.Vector3();
 
   const computeTargetInSpine = () => {
-    hipsGroup.updateMatrixWorld(true);
+    (preserveWeaponAim?.bodyPivot || hipsGroup).updateMatrixWorld(true);
     worldPt.copy(foregripLocal).applyMatrix4(weaponMountRight.matrixWorld);
-    invSpine.copy(spineGroup.matrixWorld).invert();
-    targetInSpine.copy(worldPt).applyMatrix4(invSpine);
+    invParent.copy(shoulderParent.matrixWorld).invert();
+    targetInSpine.copy(worldPt).applyMatrix4(invParent);
     return targetInSpine.distanceTo(S);
   };
 
   // If broad shoulders (e.g. Goliath Brute / Squat) put the foregrip slightly beyond left-arm reach,
-  // angle the right arm/gun subtly across the chest while preserving outward elbow clearance!
+  // pull the right shoulder subtly inward; when aiming straight forward, re-lock the barrel strictly to +Z!
   let dist = computeTargetInSpine();
-  for (let attempt = 0; attempt < 5 && dist > maxSafeReach; attempt++) {
-    rightShoulderPivot.rotation.y -= 0.085;
-    weaponMountRight.rotation.y -= 0.085;
-    rightShoulderPivot.rotation.z = Math.max(0.2, rightShoulderPivot.rotation.z);
+  for (let attempt = 0; attempt < 6 && dist > maxSafeReach; attempt++) {
+    rightShoulderPivot.rotation.y -= 0.075;
+    rightShoulderPivot.rotation.z = Math.max(0.18, rightShoulderPivot.rotation.z);
+    if (preserveWeaponAim) {
+      alignWeaponMountForward(
+        preserveWeaponAim.bodyPivot,
+        weaponMountRight,
+        preserveWeaponAim.targetQuat
+      );
+    } else {
+      weaponMountRight.rotation.y -= 0.075;
+    }
     dist = computeTargetInSpine();
   }
 
@@ -1283,7 +1370,8 @@ function solveLeftArmToForegrip(
 
   const elbowBend = Math.acos(THREE.MathUtils.clamp(upperDir.dot(foreDir), -0.999, 0.999));
   leftElbowPivot.rotation.set(-elbowBend, 0, 0);
-  leftWristPivot.rotation.set(0.18, 0, 0.12);
+  // Supinate left wrist cleanly so the sculpted 5-digit palm cups underneath the foregrip / barrel shroud!
+  leftWristPivot.rotation.set(0.32, 0.24, -0.28);
 }
 
 function applyDynamicPose(
@@ -2036,17 +2124,19 @@ function applyDynamicPose(
     }
     spinePitch = THREE.MathUtils.clamp(spinePitch + 0.06, -0.08, 0.32);
   } else {
-    // Grounded contrapposto / braced platform (tailored for flowing coats)
+    // Bold heroic contrapposto / braced combat platform (planted wide & dynamic!)
     if (hasFlowingCloth) {
-      lHipX = THREE.MathUtils.clamp(lHipX * 0.84, -0.44, 0.3);
-      lKneeX = THREE.MathUtils.clamp(lKneeX * 0.85, 0.14, 0.5);
-      rHipX = THREE.MathUtils.clamp(rHipX * 0.84, -0.38, 0.32);
-      rKneeX = THREE.MathUtils.clamp(rKneeX * 0.85, 0.12, 0.46);
+      lHipX = THREE.MathUtils.clamp(lHipX * 0.88, -0.48, 0.34);
+      lKneeX = THREE.MathUtils.clamp(lKneeX * 0.88, 0.16, 0.54);
+      rHipX = THREE.MathUtils.clamp(rHipX * 0.88, -0.42, 0.36);
+      rKneeX = THREE.MathUtils.clamp(rKneeX * 0.88, 0.14, 0.50);
     }
+    lHipZ -= 0.032;
+    rHipZ += 0.032;
     lAnkleX = -(lHipX + lKneeX) * 0.9;
-    lAnkleZ = -lHipZ * 0.75;
+    lAnkleZ = -lHipZ * 0.78;
     rAnkleX = -(rHipX + rKneeX) * 0.9;
-    rAnkleZ = -rHipZ * 0.75;
+    rAnkleZ = -rHipZ * 0.78;
     const dropL = 0.02 + thighL * Math.cos(lHipX) + shinL * Math.cos(lHipX + lKneeX) + bootH;
     const dropR = 0.02 + thighL * Math.cos(rHipX) + shinL * Math.cos(rHipX + rKneeX) + bootH;
     computedHipsY = Math.max(0.32, Math.max(dropL, dropR) - 0.018);
@@ -2063,21 +2153,67 @@ function applyDynamicPose(
   hipsGroup.position.y = computedHipsY;
   hipsGroup.rotation.y = hipYaw;
 
-  // Mount & scale the sculpted tactical base-step directly beneath the exact raised boot sole!
+  // --- EXACT FORWARD-KINEMATICS BOOT-SOLE-TO-DECK GROUNDING PASS ---
+  // Sample the actual posed heel, midsole, and toe ball points (at y = -bootH in ankle local space)
+  // and snap hipsGroup.position.y so the lowest planted boot contact rests dead-flush on y = 0.000!
+  rig.bodyPivot.updateMatrixWorld(true);
+  const invBodyGround = new THREE.Matrix4().copy(rig.bodyPivot.matrixWorld).invert();
+  const soleSamplePts: [number, number, number][] = [
+    [0, -bootH, -0.048],
+    [0, -bootH, 0.028],
+    [0, -bootH, 0.098],
+  ];
+  const sampleMinLocalY = (pivot: THREE.Object3D, pts: [number, number, number][]): number => {
+    let minY = Infinity;
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < pts.length; i++) {
+      tmp.set(pts[i][0], pts[i][1], pts[i][2]).applyMatrix4(pivot.matrixWorld).applyMatrix4(invBodyGround);
+      if (tmp.y < minY) minY = tmp.y;
+    }
+    return minY;
+  };
+  let minPlantedSoleY = Infinity;
+  if (footing === 'kneeling') {
+    minPlantedSoleY = Math.min(
+      sampleMinLocalY(leftAnklePivot, soleSamplePts),
+      sampleMinLocalY(rightKneePivot, [[0, -0.032, 0.032]])
+    );
+  } else if (hasTacticalStep) {
+    const plantedAnkle = raisedLegSide < 0 ? rightAnklePivot : leftAnklePivot;
+    minPlantedSoleY = sampleMinLocalY(plantedAnkle, soleSamplePts);
+  } else {
+    minPlantedSoleY = Math.min(
+      sampleMinLocalY(leftAnklePivot, soleSamplePts),
+      sampleMinLocalY(rightAnklePivot, soleSamplePts)
+    );
+  }
+  if (Number.isFinite(minPlantedSoleY)) {
+    const snapDelta = THREE.MathUtils.clamp(-minPlantedSoleY, -0.18, 0.18);
+    hipsGroup.position.y += snapDelta;
+  }
+
+  // Mount & scale the sculpted tactical base-step directly flush under the raised boot sole!
   let stepScaleY = 1.0;
   if (rig.tacticalStepGroup) {
     if (hasTacticalStep) {
       rig.bodyPivot.updateMatrixWorld(true);
-      const raisedAnkle = raisedLegSide < 0 ? leftAnklePivot : rightAnklePivot;
-      const bootSoleWorld = new THREE.Vector3(0, -(bootH - 0.012), 0.035).applyMatrix4(
-        raisedAnkle.matrixWorld
-      );
       const invBody = new THREE.Matrix4().copy(rig.bodyPivot.matrixWorld).invert();
-      const bootSoleLocal = bootSoleWorld.applyMatrix4(invBody);
-      stepScaleY = THREE.MathUtils.clamp(bootSoleLocal.y / 0.18, 0.35, 1.45);
-      rig.tacticalStepGroup.position.set(bootSoleLocal.x, 0, bootSoleLocal.z);
+      const raisedAnkle = raisedLegSide < 0 ? leftAnklePivot : rightAnklePivot;
+      const bootMidLocal = new THREE.Vector3(0, -bootH, 0.032)
+        .applyMatrix4(raisedAnkle.matrixWorld)
+        .applyMatrix4(invBody);
+      const bootHeelLocal = new THREE.Vector3(0, -bootH, -0.042)
+        .applyMatrix4(raisedAnkle.matrixWorld)
+        .applyMatrix4(invBody);
+      const bootToeLocal = new THREE.Vector3(0, -bootH, 0.094)
+        .applyMatrix4(raisedAnkle.matrixWorld)
+        .applyMatrix4(invBody);
+      const raisedSoleMinY = Math.min(bootMidLocal.y, bootHeelLocal.y, bootToeLocal.y);
+      // Nominal scatter top surface is y = 0.18; add +0.005 positive tread seat for zero air gap!
+      stepScaleY = THREE.MathUtils.clamp((raisedSoleMinY + 0.005) / 0.18, 0.35, 1.65);
+      rig.tacticalStepGroup.position.set(bootMidLocal.x, 0, bootMidLocal.z);
       rig.tacticalStepGroup.rotation.y = hipYaw + (poseSeed % 5) * 0.28 - 0.56;
-      rig.tacticalStepGroup.scale.set(1, stepScaleY, 1);
+      rig.tacticalStepGroup.scale.set(1.14, stepScaleY, 1.14);
       rig.tacticalStepGroup.visible = true;
     } else {
       rig.tacticalStepGroup.visible = false;
@@ -2596,7 +2732,7 @@ function applyDynamicPose(
         -0.72,
         0.14
       );
-      weaponMountRight.rotation.set(1.52, -0.06, 0.1);
+      weaponMountRight.rotation.set(1.44, -0.06, 0.06);
     } else if (pistolStyle === 1) {
       // Sighted duelist pistol extension (clean straight arm sightline!)
       setArmPosture(
@@ -2609,7 +2745,7 @@ function applyDynamicPose(
         -0.26,
         0.08
       );
-      weaponMountRight.rotation.set(1.62, -0.08, -0.04);
+      weaponMountRight.rotation.set(1.46, -0.06, -0.02);
     } else if (pistolStyle === 2) {
       // Gunslinger wide-spread action aim
       setArmPosture(
@@ -2622,7 +2758,7 @@ function applyDynamicPose(
         -0.44,
         0.1
       );
-      weaponMountRight.rotation.set(1.6, 0.06, 0.08);
+      weaponMountRight.rotation.set(1.45, 0.04, 0.06);
     } else if (pistolStyle === 3) {
       // Kinetic quick-draw sprint-lean
       setArmPosture(
@@ -2635,7 +2771,7 @@ function applyDynamicPose(
         -0.74,
         0.14
       );
-      weaponMountRight.rotation.set(1.58, -0.06, 0.06);
+      weaponMountRight.rotation.set(1.46, -0.04, 0.04);
     } else if (pistolStyle === 4) {
       // Hip-cocked underhive swagger (pistol held loose & proud out from hip)
       setArmPosture(
@@ -2648,7 +2784,7 @@ function applyDynamicPose(
         -0.88,
         0.14
       );
-      weaponMountRight.rotation.set(1.48, 0.08, 0.12);
+      weaponMountRight.rotation.set(1.42, 0.06, 0.08);
     } else {
       // CQB stalker point-shoot (tactical forward punch, elbows clear)
       setArmPosture(
@@ -2661,7 +2797,7 @@ function applyDynamicPose(
         -0.66,
         0.16
       );
-      weaponMountRight.rotation.set(1.66, -0.1, -0.06);
+      weaponMountRight.rotation.set(1.48, -0.08, -0.04);
     }
 
     // Dynamic off-hand pistol / command / balance poses (always clear of ribcage!)
@@ -2678,7 +2814,7 @@ function applyDynamicPose(
           -0.42,
           0.1
         );
-        weaponMountLeft.rotation.set(1.62, -0.08, -0.08);
+        weaponMountLeft.rotation.set(1.46, -0.06, -0.06);
       } else if (pistolStyle === 3 || pistolStyle === 4) {
         // Swept counterweight secondary weapon
         setArmPosture(
@@ -2691,7 +2827,7 @@ function applyDynamicPose(
           -0.74,
           0.12
         );
-        weaponMountLeft.rotation.set(1.64, -0.1, -0.1);
+        weaponMountLeft.rotation.set(1.46, -0.08, -0.08);
       } else {
         // Coordinated dual-threat ready
         setArmPosture(
@@ -2704,7 +2840,7 @@ function applyDynamicPose(
           -0.58,
           0.14
         );
-        weaponMountLeft.rotation.set(1.66, 0.08, -0.08);
+        weaponMountLeft.rotation.set(1.48, 0.06, -0.06);
       }
     } else if (pistolStyle === 0 || isLeader) {
       // Authoritative officer pointing forward!
@@ -2769,12 +2905,213 @@ function applyDynamicPose(
     }
   }
 
-  // Snapshot full 3-axis posed joint angles (including ankles & standing walk height) so walk, aim & combat layer seamlessly!
+  // Orient right & left gripping wrists naturally so sculpted 5-digit gauntlets wrap firmly around weapon grips/hilts!
+  if (isMelee || isPolearm) {
+    rightWristPivot.rotation.set(-0.18, -0.14, 0.12);
+    if (!twoHanded) {
+      leftWristPivot.rotation.set(holdingOffhand ? -0.18 : 0.10, holdingOffhand ? 0.14 : 0.08, holdingOffhand ? -0.12 : -0.10);
+    }
+  } else if (twoHanded) {
+    // Right trigger hand angled cleanly onto rifle pistol grip (left support wrist already oriented by IK)
+    rightWristPivot.rotation.set(-0.24, -0.22, 0.14);
+  } else {
+    // Pistol grip right hand + optional offhand weapon / shield grip
+    rightWristPivot.rotation.set(-0.22, -0.16, 0.10);
+    if (hasShield) {
+      leftWristPivot.rotation.set(0.12, 0.28, -0.18);
+    } else if (holdingOffhand) {
+      leftWristPivot.rotation.set(-0.22, 0.16, -0.10);
+    } else {
+      leftWristPivot.rotation.set(0.12, 0.10, -0.08);
+    }
+  }
+
+  // Snapshot Idle combat-ready pose angles + base weapon quaternions
   const standingWalkHipsY = Math.max(hipsGroup.position.y, 0.02 + thighL * 0.96 + shinL * 0.94 + bootH - 0.035);
+  const idleSnap = {
+    hipYaw: hipsGroup.rotation.y,
+    spinePitch: spineGroup.rotation.x,
+    spineYaw: spineGroup.rotation.y,
+    spineRoll: spineGroup.rotation.z,
+    headYaw: headPivot.rotation.y,
+    headPitch: headPivot.rotation.x,
+    headRoll: headPivot.rotation.z,
+    lShoulderX: leftShoulderPivot.rotation.x,
+    lShoulderY: leftShoulderPivot.rotation.y,
+    lShoulderZ: leftShoulderPivot.rotation.z,
+    lElbowX: leftElbowPivot.rotation.x,
+    lElbowZ: leftElbowPivot.rotation.z,
+    lWristX: leftWristPivot.rotation.x,
+    lWristY: leftWristPivot.rotation.y,
+    lWristZ: leftWristPivot.rotation.z,
+    rShoulderX: rightShoulderPivot.rotation.x,
+    rShoulderY: rightShoulderPivot.rotation.y,
+    rShoulderZ: rightShoulderPivot.rotation.z,
+    rElbowX: rightElbowPivot.rotation.x,
+    rElbowZ: rightElbowPivot.rotation.z,
+    rWristX: rightWristPivot.rotation.x,
+    rWristY: rightWristPivot.rotation.y,
+    rWristZ: rightWristPivot.rotation.z,
+    wMountRX: weaponMountRight.rotation.x,
+    wMountRY: weaponMountRight.rotation.y,
+    wMountRZ: weaponMountRight.rotation.z,
+    wMountLX: weaponMountLeft.rotation.x,
+    wMountLY: weaponMountLeft.rotation.y,
+    wMountLZ: weaponMountLeft.rotation.z,
+    baseWMountRQ: weaponMountRight.quaternion.clone(),
+    baseWMountLQ: weaponMountLeft.quaternion.clone(),
+  };
+
+  // Pre-solve exact mathematically straight-forward (+Z, level downrange) Aim & Shoot pose for every ranged/heavy fighter!
+  // Keeps dynamic varied tabletop carry in Idle while locking barrels DEAD STRAIGHT FORWARD when Aiming or Firing!
+  let aimJoints: NonNullable<MiniaturePoseRig['baseJoints']>['aimJoints'] = undefined;
+  if (!isMelee && !isPolearm) {
+    // 1. Blade hips & torso cleanly into marksman / heavy-brace / sighted-pistol firing stance
+    if (isHeavy) {
+      hipsGroup.rotation.y = 0.22;
+      spineGroup.rotation.set(baseHunch - 0.04, 0.20, -0.02);
+      headPivot.rotation.set(0.05, -0.36, 0.02);
+      setArmPosture(
+        rightShoulderPivot,
+        rightElbowPivot,
+        1,
+        -0.30,
+        -0.24,
+        0.30 + elbowFlareBoost * 0.4,
+        -1.18,
+        0.18
+      );
+      rightWristPivot.rotation.set(-0.22, -0.20, 0.12);
+    } else if (twoHanded) {
+      // Classic bladed rifle marksman stance: left shoulder forward, right stock pocketed, cheek canted onto sights!
+      hipsGroup.rotation.y = 0.30;
+      spineGroup.rotation.set(baseHunch + 0.10, 0.30, 0.04);
+      headPivot.rotation.set(0.08, -0.52, -0.07);
+      setArmPosture(
+        rightShoulderPivot,
+        rightElbowPivot,
+        1,
+        -0.72,
+        -0.30,
+        0.34 + elbowFlareBoost * 0.5,
+        -1.26,
+        0.22
+      );
+      rightWristPivot.rotation.set(-0.26, -0.22, 0.14);
+    } else {
+      // Sighted 1H pistol / shield-pistol forward extension down sightline
+      hipsGroup.rotation.y = 0.22;
+      spineGroup.rotation.set(baseHunch + 0.05, 0.24, 0.02);
+      headPivot.rotation.set(0.03, -0.40, -0.03);
+      setArmPosture(
+        rightShoulderPivot,
+        rightElbowPivot,
+        1,
+        -1.36,
+        -0.06,
+        0.18 + elbowFlareBoost * 0.3,
+        -0.20,
+        0.06
+      );
+      rightWristPivot.rotation.set(-0.20, -0.14, 0.08);
+      if (holdingOffhand && !hasShield) {
+        setArmPosture(
+          leftShoulderPivot,
+          leftElbowPivot,
+          -1,
+          -1.32,
+          0.06,
+          0.18 + elbowFlareBoost * 0.3,
+          -0.24,
+          0.06
+        );
+        leftWristPivot.rotation.set(-0.20, 0.14, -0.08);
+      } else if (hasShield) {
+        setArmPosture(
+          leftShoulderPivot,
+          leftElbowPivot,
+          -1,
+          -1.26,
+          0.52,
+          0.26 + elbowFlareBoost * 0.4,
+          -0.84,
+          0.18
+        );
+      }
+    }
+
+    // 2. Mathematically align weaponMountRight so barrel (+Z) points DEAD STRAIGHT FORWARD (+Z, 0° yaw, 0° pitch) in bodyPivot space!
+    const targetForwardQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0, 0, isHeavy ? 0.0 : twoHanded ? 0.04 : 0.02)
+    );
+    alignWeaponMountForward(rig.bodyPivot, weaponMountRight, targetForwardQuat);
+
+    // 3. For two-handed rifles & heavy weapons, lock left gripping hand onto the aimed foregrip WITHOUT drifting barrel off +Z!
+    if (twoHanded) {
+      solveLeftArmToForegrip(
+        rig,
+        weaponMountRight,
+        getTwoHandedForegripLocal(primary),
+        isHeavy ? new THREE.Vector3(-1.18, -0.45, -0.22) : new THREE.Vector3(-1.08, -0.76, -0.16),
+        { bodyPivot: rig.bodyPivot, targetQuat: targetForwardQuat }
+      );
+    }
+
+    // 4. For akimbo dual pistols, align the off-hand pistol dead straight forward (+Z) too!
+    let aimWMountLQ: THREE.Quaternion | undefined = undefined;
+    if (!twoHanded && holdingOffhand && !hasShield) {
+      const targetLeftQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.02));
+      alignWeaponMountForward(rig.bodyPivot, weaponMountLeft, targetLeftQuat);
+      aimWMountLQ = weaponMountLeft.quaternion.clone();
+    }
+
+    aimJoints = {
+      hipYaw: hipsGroup.rotation.y,
+      spinePitch: spineGroup.rotation.x,
+      spineYaw: spineGroup.rotation.y,
+      spineRoll: spineGroup.rotation.z,
+      headYaw: headPivot.rotation.y,
+      headPitch: headPivot.rotation.x,
+      headRoll: headPivot.rotation.z,
+      lShoulderX: leftShoulderPivot.rotation.x,
+      lShoulderY: leftShoulderPivot.rotation.y,
+      lShoulderZ: leftShoulderPivot.rotation.z,
+      lElbowX: leftElbowPivot.rotation.x,
+      lElbowZ: leftElbowPivot.rotation.z,
+      lWristX: leftWristPivot.rotation.x,
+      lWristY: leftWristPivot.rotation.y,
+      lWristZ: leftWristPivot.rotation.z,
+      rShoulderX: rightShoulderPivot.rotation.x,
+      rShoulderY: rightShoulderPivot.rotation.y,
+      rShoulderZ: rightShoulderPivot.rotation.z,
+      rElbowX: rightElbowPivot.rotation.x,
+      rElbowZ: rightElbowPivot.rotation.z,
+      rWristX: rightWristPivot.rotation.x,
+      rWristY: rightWristPivot.rotation.y,
+      rWristZ: rightWristPivot.rotation.z,
+      wMountRQ: weaponMountRight.quaternion.clone(),
+      wMountLQ: aimWMountLQ,
+    };
+
+    // 5. Restore Idle combat-ready pose so fighters stand in varied dynamic tabletop carries until Aiming/Firing!
+    hipsGroup.rotation.y = idleSnap.hipYaw;
+    spineGroup.rotation.set(idleSnap.spinePitch, idleSnap.spineYaw, idleSnap.spineRoll);
+    headPivot.rotation.set(idleSnap.headPitch, idleSnap.headYaw, idleSnap.headRoll);
+    leftShoulderPivot.rotation.set(idleSnap.lShoulderX, idleSnap.lShoulderY, idleSnap.lShoulderZ);
+    leftElbowPivot.rotation.set(idleSnap.lElbowX, 0, idleSnap.lElbowZ);
+    leftWristPivot.rotation.set(idleSnap.lWristX, idleSnap.lWristY, idleSnap.lWristZ);
+    rightShoulderPivot.rotation.set(idleSnap.rShoulderX, idleSnap.rShoulderY, idleSnap.rShoulderZ);
+    rightElbowPivot.rotation.set(idleSnap.rElbowX, 0, idleSnap.rElbowZ);
+    rightWristPivot.rotation.set(idleSnap.rWristX, idleSnap.rWristY, idleSnap.rWristZ);
+    weaponMountRight.quaternion.copy(idleSnap.baseWMountRQ);
+    weaponMountLeft.quaternion.copy(idleSnap.baseWMountLQ);
+  }
+
+  // Snapshot full 3-axis posed joint angles (including wrists & pre-solved straight-forward aimJoints!)
   rig.baseJoints = {
     hipsY: hipsGroup.position.y,
     walkHipsY: standingWalkHipsY,
-    hipYaw: hipsGroup.rotation.y,
+    hipYaw: idleSnap.hipYaw,
     lHipX: leftHipPivot.rotation.x,
     lHipZ: leftHipPivot.rotation.z,
     lKneeX: leftKneePivot.rotation.x,
@@ -2785,28 +3122,37 @@ function applyDynamicPose(
     rKneeX: rightKneePivot.rotation.x,
     rAnkleX: rightAnklePivot.rotation.x,
     rAnkleZ: rightAnklePivot.rotation.z,
-    lShoulderX: leftShoulderPivot.rotation.x,
-    lShoulderY: leftShoulderPivot.rotation.y,
-    lShoulderZ: leftShoulderPivot.rotation.z,
-    lElbowX: leftElbowPivot.rotation.x,
-    lElbowZ: leftElbowPivot.rotation.z,
-    rShoulderX: rightShoulderPivot.rotation.x,
-    rShoulderY: rightShoulderPivot.rotation.y,
-    rShoulderZ: rightShoulderPivot.rotation.z,
-    rElbowX: rightElbowPivot.rotation.x,
-    rElbowZ: rightElbowPivot.rotation.z,
-    spinePitch: spineGroup.rotation.x,
-    spineYaw: spineGroup.rotation.y,
-    spineRoll: spineGroup.rotation.z,
-    headYaw: headPivot.rotation.y,
-    headPitch: headPivot.rotation.x,
-    headRoll: headPivot.rotation.z,
-    wMountRX: weaponMountRight.rotation.x,
-    wMountRY: weaponMountRight.rotation.y,
-    wMountRZ: weaponMountRight.rotation.z,
-    wMountLX: weaponMountLeft.rotation.x,
-    wMountLY: weaponMountLeft.rotation.y,
-    wMountLZ: weaponMountLeft.rotation.z,
+    lShoulderX: idleSnap.lShoulderX,
+    lShoulderY: idleSnap.lShoulderY,
+    lShoulderZ: idleSnap.lShoulderZ,
+    lElbowX: idleSnap.lElbowX,
+    lElbowZ: idleSnap.lElbowZ,
+    lWristX: idleSnap.lWristX,
+    lWristY: idleSnap.lWristY,
+    lWristZ: idleSnap.lWristZ,
+    rShoulderX: idleSnap.rShoulderX,
+    rShoulderY: idleSnap.rShoulderY,
+    rShoulderZ: idleSnap.rShoulderZ,
+    rElbowX: idleSnap.rElbowX,
+    rElbowZ: idleSnap.rElbowZ,
+    rWristX: idleSnap.rWristX,
+    rWristY: idleSnap.rWristY,
+    rWristZ: idleSnap.rWristZ,
+    spinePitch: idleSnap.spinePitch,
+    spineYaw: idleSnap.spineYaw,
+    spineRoll: idleSnap.spineRoll,
+    headYaw: idleSnap.headYaw,
+    headPitch: idleSnap.headPitch,
+    headRoll: idleSnap.headRoll,
+    wMountRX: idleSnap.wMountRX,
+    wMountRY: idleSnap.wMountRY,
+    wMountRZ: idleSnap.wMountRZ,
+    wMountLX: idleSnap.wMountLX,
+    wMountLY: idleSnap.wMountLY,
+    wMountLZ: idleSnap.wMountLZ,
+    baseWMountRQ: idleSnap.baseWMountRQ,
+    baseWMountLQ: idleSnap.baseWMountLQ,
+    aimJoints,
     isTwoHanded: twoHanded,
     isHeavy,
     isPolearm,
@@ -2816,6 +3162,64 @@ function applyDynamicPose(
     hasTacticalStep,
     stepScaleY,
   };
+}
+
+// Zero-allocation scratch quaternion/euler helpers for smooth Idle <-> Straight-Forward Aim slerping
+const _animQuatTarget = new THREE.Quaternion();
+const _animQuatDelta = new THREE.Quaternion();
+const _animEulerDelta = new THREE.Euler();
+const _sprintLegOut = { hipX: 0, kneeX: 0, ankleX: 0 };
+
+/**
+ * Evaluates a C1-continuous 4-phase biomechanical running leg cycle (zero allocations):
+ *   0.00..0.28: Toe-off -> High-knee recovery drive (deep knee fold clearing deck)
+ *   0.28..0.46: High-knee peak -> Reach & crisp heel-strike (knee opens, toes dorsiflex)
+ *   0.46..0.66: Heel-strike -> Mid-stance weight absorption (knee flexes to cushion CoM)
+ *   0.66..1.00: Mid-stance -> Rearward drive & powerful plantarflexed toe-off
+ */
+function evalSprintLeg(phaseRad: number, hipScale: number, kneeScale: number) {
+  const TWO_PI = Math.PI * 2;
+  const u = (((phaseRad % TWO_PI) + TWO_PI) % TWO_PI) / TWO_PI;
+  const hipRear = 0.54 * hipScale;
+  const hipHigh = -0.84 * hipScale;
+  const hipStrike = -0.54 * hipScale;
+  const hipMidStance = 0.08 * hipScale;
+  const kneeToeOff = 0.42 * kneeScale;
+  const kneeTuck = 1.24 * kneeScale;
+  const kneeStrike = 0.20;
+  const kneeAbsorb = 0.40;
+
+  if (u < 0.28) {
+    const t = u / 0.28;
+    const s = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    _sprintLegOut.hipX = THREE.MathUtils.lerp(hipRear, hipHigh, s);
+    _sprintLegOut.kneeX = THREE.MathUtils.lerp(kneeToeOff, kneeTuck, s);
+    _sprintLegOut.ankleX = THREE.MathUtils.lerp(0.42, -0.22, s);
+  } else if (u < 0.46) {
+    const t = (u - 0.28) / 0.18;
+    const s = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    // Brief peak lift before extending forward to heel-strike
+    const peakLift = -0.06 * hipScale * Math.sin(Math.PI * t);
+    _sprintLegOut.hipX = THREE.MathUtils.lerp(hipHigh, hipStrike, s) + peakLift;
+    _sprintLegOut.kneeX = THREE.MathUtils.lerp(kneeTuck, kneeStrike, s);
+    _sprintLegOut.ankleX = THREE.MathUtils.lerp(-0.22, -0.26, s);
+  } else if (u < 0.66) {
+    const t = (u - 0.46) / 0.20;
+    const s = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    // Impact cushioning peak right at mid-stance absorption
+    const absorbBump = 0.08 * Math.sin(Math.PI * t);
+    _sprintLegOut.hipX = THREE.MathUtils.lerp(hipStrike, hipMidStance, s);
+    _sprintLegOut.kneeX = THREE.MathUtils.lerp(kneeStrike, kneeAbsorb, s) + absorbBump;
+    _sprintLegOut.ankleX = THREE.MathUtils.lerp(-0.26, -0.10, s);
+  } else {
+    const t = (u - 0.66) / 0.34;
+    const s = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    // Knee extends firmly through push-off then begins tucking right before toe-off
+    const pushExtend = -0.18 * Math.sin(Math.PI * t);
+    _sprintLegOut.hipX = THREE.MathUtils.lerp(hipMidStance, hipRear, s);
+    _sprintLegOut.kneeX = Math.max(0.14, THREE.MathUtils.lerp(kneeAbsorb, kneeToeOff, s) + pushExtend);
+    _sprintLegOut.ankleX = THREE.MathUtils.lerp(-0.10, 0.42, s);
+  }
 }
 
 export function animateMiniatureRig(
@@ -2902,217 +3306,267 @@ export function animateMiniatureRig(
   let clothShock = 0;
   let clothSwirl = 0;
 
-  // 1. Tactical Sights-Up Aim / Overwatch Pose Layer
+  // Compute unified straight-forward Aim/Shoot blend (locks rifles/heavy/pistols dead straight down +Z during Aim AND Shoot!)
+  let shootAimEnv = 0;
+  if (actKind === 'shoot_rifle') {
+    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.09) * (1 - THREE.MathUtils.smoothstep(actU, 0.80, 1.0));
+  } else if (actKind === 'shoot_heavy') {
+    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.11) * (1 - THREE.MathUtils.smoothstep(actU, 0.78, 1.0));
+  } else if (actKind === 'shoot_pistol') {
+    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.09) * (1 - THREE.MathUtils.smoothstep(actU, 0.80, 1.0));
+  } else if (actKind === 'shoot_flamer') {
+    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.11) * (1 - THREE.MathUtils.smoothstep(actU, 0.82, 1.0));
+  }
+  const aimData = base.aimJoints;
+  const aimBlend = aimData ? Math.min(1, Math.max(aimW, shootAimEnv)) : 0;
+
+  // 1. Tactical Sights-Up Aim / Overwatch Pose Layer (exact straight-forward aimJoints + subtle stance brace & breath)
   if (aimW > 0.005) {
-    if (base.isHeavy) {
-      spinePitchOff += -0.06 * aimW;
-      spineYawOff += 0.1 * aimW;
-      rShX += -0.1 * aimW;
-      lShX += -0.1 * aimW;
-      headPitchOff += 0.05 * aimW;
-    } else if (base.isTwoHanded && !base.isPolearm) {
-      // Tuck stock into cheek, level muzzle downrange, cant head into sights
-      spinePitchOff += 0.09 * aimW;
-      spineYawOff += 0.14 * aimW;
-      rShX += -0.22 * aimW;
-      lShX += -0.22 * aimW;
-      headPitchOff += 0.08 * aimW;
-      headYawOff += -0.12 * aimW;
-    } else if (!base.isMelee) {
-      // Extend pistol arm crisp down sightline & square shoulders
-      spineYawOff += 0.1 * aimW;
-      rShX += -0.28 * aimW;
-      rElbX += 0.34 * aimW;
-      if (base.holdingOffhand && !base.hasShield) {
-        lShX += -0.24 * aimW;
-        lElbX += 0.28 * aimW;
-      }
-      headYawOff += -0.08 * aimW;
+    const aimBreath = Math.sin(elapsed * 1.45 + handle.bobPhase) * 0.008 * aimW;
+    hipsYOff += -0.028 * aimW;
+    if (aimData) {
+      spinePitchOff += aimBreath;
     } else if (base.hasShield) {
-      // Brace shield tighter forward
-      lShX += -0.16 * aimW;
-      spinePitchOff += 0.06 * aimW;
+      // Brace shield tighter forward into combat guard
+      lShX += -0.26 * aimW;
+      spinePitchOff += 0.11 * aimW;
     }
   }
 
-  // 2. Weapon-Class Active Combat Action Choreography
+  // 2. Exaggerated Dramatic 4-Phase Combat Choreography (Straight-Forward Aim Lock + Punchy Recoil & Follow-Through!)
   if (actKind === 'shoot_rifle') {
     const inten = act.intensity;
-    const bursts = act.burstCount;
-    // Rapid sights-up snap envelope + multi-kick burst recoil waves
-    const env = Math.sin(actU * Math.PI);
-    const kickWave =
-      actU < 0.76
-        ? Math.pow(Math.max(0, Math.sin((actU / 0.76) * Math.PI * bursts)), 1.6)
-        : 0;
-    const muzzleClimb = kickWave * inten;
-    spinePitchOff += (0.08 * env - 0.14 * muzzleClimb);
-    spineYawOff += 0.1 * env - 0.05 * muzzleClimb;
-    rShX += -0.22 * env - 0.16 * muzzleClimb;
-    lShX += -0.22 * env - 0.16 * muzzleClimb;
-    wRX += -0.18 * muzzleClimb;
-    headPitchOff += 0.06 * env + 0.04 * muzzleClimb;
-    clothShock = Math.max(clothShock, 0.55 * muzzleClimb);
+    const bursts = Math.max(1, act.burstCount);
+    const env = shootAimEnv;
+    let muzzleClimb = 0;
+    if (actU < 0.78) {
+      const bPhase = ((actU / 0.78) * bursts) % 1;
+      const sharpKick = Math.pow(Math.sin(Math.min(1, bPhase / 0.28) * Math.PI * 0.5), 0.65) * Math.exp(-Math.max(0, bPhase - 0.14) * 4.5);
+      muzzleClimb = sharpKick * inten;
+    }
+    // Straight-back shoulder recoil & crisp vertical muzzle climb layered cleanly atop exact +Z aimJoints!
+    hipsYOff += -0.024 * env - 0.018 * muzzleClimb;
+    spinePitchOff += -0.18 * muzzleClimb;
+    spineYawOff += -0.06 * muzzleClimb;
+    rShX += -0.18 * muzzleClimb;
+    lShX += -0.18 * muzzleClimb;
+    wRX += -0.24 * muzzleClimb;
+    headPitchOff += 0.06 * muzzleClimb;
+    clothShock = Math.max(clothShock, 1.08 * muzzleClimb + 0.28 * env);
   } else if (actKind === 'shoot_heavy') {
     const inten = act.intensity;
-    const env = Math.sin(actU * Math.PI);
-    const shudder = actU < 0.8 ? Math.sin(actU * Math.PI * 6.5) * 0.5 + 0.5 : 0;
-    const brace = THREE.MathUtils.smoothstep(actU, 0, 0.18) * (1 - THREE.MathUtils.smoothstep(actU, 0.72, 1.0));
-    hipsYOff += -0.035 * brace;
-    spinePitchOff += (-0.16 * brace - 0.09 * shudder * inten);
-    spineRollOff += Math.sin(actU * Math.PI * 9.0) * 0.04 * brace;
-    rShX += -0.12 * shudder * inten;
-    lShX += -0.12 * shudder * inten;
-    wRX += -0.14 * shudder * inten;
-    clothShock = Math.max(clothShock, 1.15 * brace * inten);
+    const brace = shootAimEnv;
+    const shudder = actU < 0.84 ? Math.pow(Math.sin(actU * Math.PI * 8.0) * 0.5 + 0.5, 0.82) : 0;
+    hipsYOff += -0.056 * brace - 0.016 * shudder * inten;
+    spinePitchOff += -0.14 * brace - 0.14 * shudder * inten;
+    spineRollOff += Math.sin(actU * Math.PI * 11.0) * 0.062 * brace;
+    rShX += -0.16 * shudder * inten;
+    lShX += -0.16 * shudder * inten;
+    wRX += -0.22 * shudder * inten;
+    clothShock = Math.max(clothShock, 1.75 * brace * inten);
   } else if (actKind === 'shoot_pistol') {
     const inten = act.intensity;
-    const kick = actU < 0.62 ? Math.sin((actU / 0.62) * Math.PI) : 0;
-    const aimSnap = Math.sin(actU * Math.PI);
+    const aimSnap = shootAimEnv;
+    const pPhase = actU < 0.68 ? actU / 0.68 : 1;
+    const kick = actU < 0.68 ? Math.sin(Math.min(1, pPhase / 0.26) * Math.PI * 0.5) * Math.exp(-Math.max(0, pPhase - 0.16) * 4.2) : 0;
     const dual = act.dualWield;
-    const altKick = dual && actU > 0.24 && actU < 0.86 ? Math.sin(((actU - 0.24) / 0.62) * Math.PI) : 0;
-    spinePitchOff += -0.09 * (kick + altKick * 0.7) * inten;
-    spineYawOff += (-0.14 * kick + 0.14 * altKick) * inten;
-    rShX += -0.26 * aimSnap - 0.34 * kick * inten;
-    rElbX += 0.26 * aimSnap - 0.18 * kick * inten;
-    wRX += -0.24 * kick * inten;
+    const altU = (actU - 0.22) / 0.62;
+    const altKick =
+      dual && altU > 0 && altU < 1
+        ? Math.sin(Math.min(1, altU / 0.26) * Math.PI * 0.5) * Math.exp(-Math.max(0, altU - 0.16) * 4.2)
+        : 0;
+    hipsYOff += -0.022 * aimSnap;
+    spinePitchOff += -0.14 * (kick + altKick * 0.8) * inten;
+    spineYawOff += (-0.16 * kick + 0.16 * altKick) * inten;
+    rShX += -0.44 * kick * inten;
+    rElbX += -0.22 * kick * inten;
+    wRX += -0.34 * kick * inten;
     if (dual) {
-      lShX += -0.24 * aimSnap - 0.32 * altKick * inten;
-      lElbX += 0.24 * aimSnap - 0.16 * altKick * inten;
-      wLX += -0.22 * altKick * inten;
+      lShX += -0.40 * altKick * inten;
+      lElbX += -0.20 * altKick * inten;
+      wLX += -0.32 * altKick * inten;
     }
-    clothShock = Math.max(clothShock, 0.42 * kick);
+    clothShock = Math.max(clothShock, 0.82 * (kick + altKick * 0.65));
   } else if (actKind === 'shoot_flamer') {
-    // Braced forward push with slow sweeping left-to-right arc across template cone
-    const env = THREE.MathUtils.smoothstep(actU, 0, 0.16) * (1 - THREE.MathUtils.smoothstep(actU, 0.78, 1.0));
-    const sweep = Math.sin((actU - 0.12) * Math.PI * 1.45) * 0.44 * env;
-    hipsYOff += -0.025 * env;
-    spinePitchOff += 0.08 * env - 0.05 * Math.abs(sweep);
+    const env = shootAimEnv;
+    const sweep = Math.sin((actU - 0.12) * Math.PI * 1.45) * 0.42 * env;
+    hipsYOff += -0.036 * env;
+    spinePitchOff += -0.05 * Math.abs(sweep);
     spineYawOff += sweep;
-    hipYawOff += sweep * 0.35;
-    rShX += -0.16 * env;
-    lShX += -0.16 * env;
-    clothShock = Math.max(clothShock, 0.7 * env);
-    clothSwirl += sweep * 1.4;
+    hipYawOff += sweep * 0.42;
+    clothShock = Math.max(clothShock, 1.15 * env);
+    clothSwirl += sweep * 2.1;
   } else if (actKind === 'throw_grenade') {
-    // Distinct overhand wind-up coil -> explosive whip-throw -> follow-through (outward-cleared left elbow!)
-    if (actU < 0.38) {
-      const w = THREE.MathUtils.smoothstep(actU, 0, 0.38);
-      spinePitchOff += -0.18 * w;
-      spineYawOff += -0.42 * w;
-      lShX += -1.35 * w;
-      lShZ += -0.26 * w;
-      lElbX += -0.55 * w;
-      clothSwirl -= 0.7 * w;
+    if (actU < 0.36) {
+      const w = THREE.MathUtils.smoothstep(actU, 0, 0.36);
+      spinePitchOff += -0.26 * w;
+      spineYawOff += -0.58 * w;
+      lShX += -1.52 * w;
+      lShZ += -0.34 * w;
+      lElbX += -0.68 * w;
+      clothSwirl -= 1.15 * w;
     } else {
-      const f = THREE.MathUtils.smoothstep(actU, 0.38, 0.66);
-      const rec = 1 - THREE.MathUtils.smoothstep(actU, 0.66, 1.0);
+      const f = THREE.MathUtils.smoothstep(actU, 0.36, 0.62);
+      const rec = 1 - THREE.MathUtils.smoothstep(actU, 0.64, 1.0);
       const whip = f * rec;
-      spinePitchOff += 0.26 * whip;
-      spineYawOff += 0.46 * whip;
-      lShX += (-1.35 * (1 - f) + 0.55 * f) * rec;
-      lShZ += -0.26 * (1 - f) * rec;
-      lElbX += 0.45 * whip;
-      clothShock = Math.max(clothShock, 0.75 * whip);
-      clothSwirl += 1.0 * whip;
+      spinePitchOff += 0.36 * whip;
+      spineYawOff += 0.62 * whip;
+      lShX += (-1.52 * (1 - f) + 0.72 * f) * rec;
+      lShZ += -0.34 * (1 - f) * rec;
+      lElbX += 0.58 * whip;
+      clothShock = Math.max(clothShock, 1.25 * whip);
+      clothSwirl += 1.65 * whip;
     }
   } else if (actKind === 'melee_slash') {
-    // 3-phase crisp tabletop blade slash: outward-opened coil wind-up -> explosive slash -> guard recovery
-    if (actU < 0.32) {
-      const w = THREE.MathUtils.smoothstep(actU, 0, 0.32);
-      hipYawOff += -0.22 * w;
-      spineYawOff += -0.44 * w;
-      spinePitchOff += -0.12 * w;
-      rShX += -0.78 * w;
-      rShY += 0.34 * w;
-      rShZ += 0.34 * w;
-      rElbX += -0.35 * w;
-      clothSwirl -= 0.8 * w;
-    } else if (actU < 0.66) {
-      const s = THREE.MathUtils.smoothstep(actU, 0.32, 0.62);
-      const t = 1 - s;
-      hipYawOff += THREE.MathUtils.lerp(-0.22, 0.34, s);
-      spineYawOff += THREE.MathUtils.lerp(-0.44, 0.56, s);
-      spinePitchOff += THREE.MathUtils.lerp(-0.12, 0.24, s);
-      spineRollOff += 0.14 * s;
-      rShX += THREE.MathUtils.lerp(-0.78, 0.52, s);
-      rShY += THREE.MathUtils.lerp(0.34, -0.58, s);
-      rShZ += THREE.MathUtils.lerp(0.34, -0.14, s);
-      rElbX += THREE.MathUtils.lerp(-0.35, 0.42, s);
-      wRX += 0.48 * s;
-      if (act.dualWield) {
-        lShX += -0.52 * s;
-        lShY += 0.32 * s;
-        lShZ += -0.18 * s;
+    // BOLD 4-phase tabletop slash: deep coiled anticipation -> explosive hip-to-wrist whip -> overshoot beat -> spring settle
+    if (actU < 0.25) {
+      const w = THREE.MathUtils.smoothstep(actU, 0, 0.25);
+      hipsYOff += 0.02 * w;
+      hipYawOff += -0.38 * w;
+      spineYawOff += -0.74 * w;
+      spinePitchOff += -0.22 * w;
+      spineRollOff += -0.11 * w;
+      rShX += -1.16 * w;
+      rShY += 0.52 * w;
+      rShZ += 0.52 * w;
+      rElbX += -0.56 * w;
+      if (!base.isTwoHanded && !base.hasShield) {
+        lShX += 0.28 * w;
+        lShZ += -0.26 * w;
       }
-      clothShock = Math.max(clothShock, 0.95 * (0.4 + 0.6 * t));
-      clothSwirl += 1.35 * s;
+      clothSwirl -= 1.45 * w;
+    } else if (actU < 0.48) {
+      const sRaw = THREE.MathUtils.smoothstep(actU, 0.25, 0.48);
+      const s = Math.pow(sRaw, 0.66); // explosive hip-leads-blade whip acceleration
+      hipsYOff += THREE.MathUtils.lerp(0.02, -0.056, s);
+      hipYawOff += THREE.MathUtils.lerp(-0.38, 0.52, Math.min(1, s * 1.14));
+      spineYawOff += THREE.MathUtils.lerp(-0.74, 0.86, s);
+      spinePitchOff += THREE.MathUtils.lerp(-0.22, 0.38, s);
+      spineRollOff += THREE.MathUtils.lerp(-0.11, 0.24, s);
+      rShX += THREE.MathUtils.lerp(-1.16, 0.78, s);
+      rShY += THREE.MathUtils.lerp(0.52, -0.84, s);
+      rShZ += THREE.MathUtils.lerp(0.52, -0.22, s);
+      rElbX += THREE.MathUtils.lerp(-0.56, 0.62, s);
+      wRX += 0.76 * s;
+      if (act.dualWield) {
+        lShX += -0.76 * s;
+        lShY += 0.46 * s;
+        lShZ += -0.28 * s;
+      } else if (!base.isTwoHanded && !base.hasShield) {
+        lShX += THREE.MathUtils.lerp(0.28, -0.42, s);
+        lShZ += THREE.MathUtils.lerp(-0.26, -0.34, s);
+      }
+      clothShock = Math.max(clothShock, 1.55 * (0.35 + 0.65 * Math.sin(sRaw * Math.PI)));
+      clothSwirl += 2.2 * s;
+    } else if (actU < 0.64) {
+      const beat = (actU - 0.48) / 0.16;
+      const micro = Math.sin(beat * Math.PI) * 0.068;
+      hipsYOff += -0.056 - micro * 0.32;
+      hipYawOff += 0.52 + micro;
+      spineYawOff += 0.86 + micro * 1.3;
+      spinePitchOff += 0.38 + micro * 0.9;
+      spineRollOff += 0.24;
+      rShX += 0.78 + micro;
+      rShY += -0.84;
+      rShZ += -0.22;
+      rElbX += 0.62;
+      wRX += 0.76;
+      clothShock = Math.max(clothShock, 0.75 * (1 - beat));
+      clothSwirl += 1.45 * (1 - beat * 0.4);
     } else {
-      const rec = 1 - THREE.MathUtils.smoothstep(actU, 0.66, 1.0);
-      hipYawOff += 0.34 * rec;
-      spineYawOff += 0.56 * rec;
-      spinePitchOff += 0.24 * rec;
-      spineRollOff += 0.14 * rec;
-      rShX += 0.52 * rec;
-      rShY += -0.58 * rec;
-      rShZ += -0.14 * rec;
-      rElbX += 0.42 * rec;
-      wRX += 0.48 * rec;
+      const uRec = (actU - 0.64) / 0.36;
+      const rec = (1 - THREE.MathUtils.smoothstep(uRec, 0, 1)) * (1 + Math.sin(uRec * Math.PI) * 0.09);
+      hipsYOff += -0.056 * rec;
+      hipYawOff += 0.52 * rec;
+      spineYawOff += 0.86 * rec;
+      spinePitchOff += 0.38 * rec;
+      spineRollOff += 0.24 * rec;
+      rShX += 0.78 * rec;
+      rShY += -0.84 * rec;
+      rShZ += -0.22 * rec;
+      rElbX += 0.62 * rec;
+      wRX += 0.76 * rec;
     }
   } else if (actKind === 'melee_heavy') {
-    // 3-phase heavy 2H cleave / brutal overhead smash (keeps both shoulders coordinated for welded grip!)
-    if (actU < 0.38) {
-      const w = THREE.MathUtils.smoothstep(actU, 0, 0.38);
-      hipsYOff += 0.02 * w;
-      spinePitchOff += -0.26 * w;
-      spineYawOff += -0.28 * w;
-      rShX += -0.92 * w;
-      lShX += base.isTwoHanded ? -0.92 * w : -0.4 * w;
-      clothSwirl -= 0.7 * w;
-    } else if (actU < 0.68) {
-      const s = THREE.MathUtils.smoothstep(actU, 0.38, 0.64);
-      hipsYOff += THREE.MathUtils.lerp(0.02, -0.055, s);
-      spinePitchOff += THREE.MathUtils.lerp(-0.26, 0.38, s);
-      spineYawOff += THREE.MathUtils.lerp(-0.28, 0.34, s);
-      rShX += THREE.MathUtils.lerp(-0.92, 0.62, s);
-      lShX += base.isTwoHanded ? THREE.MathUtils.lerp(-0.92, 0.62, s) : 0.2 * s;
-      wRX += 0.42 * s;
-      clothShock = Math.max(clothShock, 1.25 * s);
-      clothSwirl += 1.15 * s;
+    // BRUTAL towering overhead 2H cleave / ground-shaking smash (both shoulders welded for 2H grip!)
+    if (actU < 0.32) {
+      const w = THREE.MathUtils.smoothstep(actU, 0, 0.32);
+      hipsYOff += 0.042 * w;
+      hipYawOff += -0.28 * w;
+      spinePitchOff += -0.40 * w;
+      spineYawOff += -0.46 * w;
+      rShX += -1.28 * w;
+      lShX += base.isTwoHanded ? -1.28 * w : -0.62 * w;
+      clothSwirl -= 1.25 * w;
+    } else if (actU < 0.54) {
+      const s = Math.pow(THREE.MathUtils.smoothstep(actU, 0.32, 0.54), 0.62);
+      hipsYOff += THREE.MathUtils.lerp(0.042, -0.095, s);
+      hipYawOff += THREE.MathUtils.lerp(-0.28, 0.36, s);
+      spinePitchOff += THREE.MathUtils.lerp(-0.40, 0.56, s);
+      spineYawOff += THREE.MathUtils.lerp(-0.46, 0.52, s);
+      rShX += THREE.MathUtils.lerp(-1.28, 0.92, s);
+      lShX += base.isTwoHanded ? THREE.MathUtils.lerp(-1.28, 0.92, s) : 0.36 * s;
+      wRX += 0.70 * s;
+      clothShock = Math.max(clothShock, 1.85 * s);
+      clothSwirl += 1.95 * s;
+    } else if (actU < 0.69) {
+      const beat = (actU - 0.54) / 0.15;
+      const thud = Math.sin(beat * Math.PI) * 0.024;
+      hipsYOff += -0.095 - thud;
+      hipYawOff += 0.36;
+      spinePitchOff += 0.56 + thud * 2.5;
+      spineYawOff += 0.52;
+      rShX += 0.92;
+      lShX += base.isTwoHanded ? 0.92 : 0.36;
+      wRX += 0.70;
+      clothShock = Math.max(clothShock, 0.98 * (1 - beat));
     } else {
-      const rec = 1 - THREE.MathUtils.smoothstep(actU, 0.68, 1.0);
-      hipsYOff += -0.055 * rec;
-      spinePitchOff += 0.38 * rec;
-      spineYawOff += 0.34 * rec;
-      rShX += 0.62 * rec;
-      lShX += base.isTwoHanded ? 0.62 * rec : 0.2 * rec;
-      wRX += 0.42 * rec;
+      const rec = 1 - THREE.MathUtils.smoothstep(actU, 0.69, 1.0);
+      hipsYOff += -0.095 * rec;
+      hipYawOff += 0.36 * rec;
+      spinePitchOff += 0.56 * rec;
+      spineYawOff += 0.52 * rec;
+      rShX += 0.92 * rec;
+      lShX += base.isTwoHanded ? 0.92 * rec : 0.36 * rec;
+      wRX += 0.70 * rec;
     }
   } else if (actKind === 'melee_thrust') {
-    // 3-phase polearm / bayonet lunge-thrust
-    if (actU < 0.3) {
-      const w = THREE.MathUtils.smoothstep(actU, 0, 0.3);
-      spineYawOff += -0.34 * w;
-      spinePitchOff += -0.08 * w;
-      rShX += 0.22 * w;
-      lShX += 0.22 * w;
-    } else if (actU < 0.65) {
-      const s = THREE.MathUtils.smoothstep(actU, 0.3, 0.58);
-      hipsYOff += -0.04 * s;
-      spineYawOff += THREE.MathUtils.lerp(-0.34, 0.36, s);
-      spinePitchOff += THREE.MathUtils.lerp(-0.08, 0.24, s);
-      rShX += THREE.MathUtils.lerp(0.22, -0.58, s);
-      lShX += THREE.MathUtils.lerp(0.22, -0.58, s);
-      wRX += 0.34 * s;
-      clothShock = Math.max(clothShock, 0.9 * s);
+    // Explosive 4-phase polearm / bayonet lunge-thrust
+    if (actU < 0.26) {
+      const w = THREE.MathUtils.smoothstep(actU, 0, 0.26);
+      hipsYOff += 0.018 * w;
+      hipYawOff += -0.32 * w;
+      spineYawOff += -0.52 * w;
+      spinePitchOff += -0.15 * w;
+      rShX += 0.38 * w;
+      lShX += 0.38 * w;
+    } else if (actU < 0.52) {
+      const s = Math.pow(THREE.MathUtils.smoothstep(actU, 0.26, 0.52), 0.66);
+      hipsYOff += THREE.MathUtils.lerp(0.018, -0.068, s);
+      hipYawOff += THREE.MathUtils.lerp(-0.32, 0.38, s);
+      spineYawOff += THREE.MathUtils.lerp(-0.52, 0.54, s);
+      spinePitchOff += THREE.MathUtils.lerp(-0.15, 0.38, s);
+      rShX += THREE.MathUtils.lerp(0.38, -0.86, s);
+      lShX += THREE.MathUtils.lerp(0.38, -0.86, s);
+      wRX += 0.54 * s;
+      clothShock = Math.max(clothShock, 1.45 * s);
+    } else if (actU < 0.64) {
+      hipsYOff += -0.068;
+      hipYawOff += 0.38;
+      spineYawOff += 0.54;
+      spinePitchOff += 0.38;
+      rShX += -0.86;
+      lShX += -0.86;
+      wRX += 0.54;
     } else {
-      const rec = 1 - THREE.MathUtils.smoothstep(actU, 0.65, 1.0);
-      hipsYOff += -0.04 * rec;
-      spineYawOff += 0.36 * rec;
-      spinePitchOff += 0.24 * rec;
-      rShX += -0.58 * rec;
-      lShX += -0.58 * rec;
-      wRX += 0.34 * rec;
+      const rec = 1 - THREE.MathUtils.smoothstep(actU, 0.64, 1.0);
+      hipsYOff += -0.068 * rec;
+      hipYawOff += 0.38 * rec;
+      spineYawOff += 0.54 * rec;
+      spinePitchOff += 0.38 * rec;
+      rShX += -0.86 * rec;
+      lShX += -0.86 * rec;
+      wRX += 0.54 * rec;
     }
   } else if (actKind === 'jam_clear') {
     // Crisp weapon tilt & double tap/rack fumble when ammo clicks dry/jams
@@ -3228,56 +3682,63 @@ export function animateMiniatureRig(
     cloth.smoothKick += (combatImpulse - cloth.smoothKick) * (1 - Math.exp(-14 * delta));
 
     const kineticFactor = THREE.MathUtils.clamp(
-      cloth.smoothStride + Math.abs(cloth.smoothTurn) * 0.75 + cloth.smoothKick,
+      cloth.smoothStride + Math.abs(cloth.smoothTurn) * 0.85 + cloth.smoothKick,
       0,
-      1.6
+      1.8
     );
-    // Calm heavy-fabric rest when standing still (~22% ambient draft); unleash full kinetic ripple on motion/combat!
-    const activeWind = (0.22 + 0.78 * Math.min(1, kineticFactor)) * clothScale;
+    // Visible ambient underhive draft even at rest (~48% baseline); full dynamic billow on stride/turn/combat!
+    const activeWind = (0.48 + 0.52 * Math.min(1, kineticFactor)) * clothScale;
 
     cloth.uniforms.uClothTime.value = elapsed;
-    cloth.uniforms.uClothWind.value = isStanding ? activeWind : activeWind * 0.2;
+    cloth.uniforms.uClothWind.value = isStanding ? activeWind : activeWind * 0.25;
     cloth.uniforms.uClothStride.value =
-      (cloth.smoothStride + cloth.smoothKick * 0.55) * (clothScale > 0 ? 1 : 0);
+      (cloth.smoothStride + cloth.smoothKick * 0.62) * (clothScale > 0 ? 1 : 0);
     cloth.uniforms.uClothTurn.value = cloth.smoothTurn * (clothScale > 0 ? 1 : 0);
 
     if (clothScale > 0.01) {
-      const sway = Math.sin(elapsed * 1.85 + handle.bobPhase);
-      const gust = Math.sin(elapsed * 3.1 + handle.bobPhase * 1.6);
+      const dtSpring = Math.min(delta, 0.04);
+      const sway = Math.sin(elapsed * 2.15 + handle.bobPhase);
+      const gust = Math.sin(elapsed * 3.8 + handle.bobPhase * 1.6);
       const strideOsc = isMoving ? Math.sin(elapsed * 13.5 + handle.bobPhase) : 0;
-      const idleScale = 0.24 * clothScale;
+      const draftScale = clothScale;
 
       if (cloth.capePivot) {
-        // Gravity counter-compensation: leaning forward in hunch/aim NEVER lifts the cape into the air!
-        const gravityCompX = -rig.spineGroup.rotation.x * 0.78;
+        // Gravity counter-compensation + lively second-order spring cape upper billow
+        const gravityCompX = -rig.spineGroup.rotation.x * 0.72;
         const targetX =
           cloth.capeBaseRotX +
           gravityCompX +
-          (0.01 * sway + 0.006 * gust) * idleScale +
-          cloth.smoothStride * 0.26 +
-          cloth.smoothKick * 0.24;
-        const targetZ = cloth.smoothTurn * 0.18 + strideOsc * 0.045 * cloth.smoothStride;
-        cloth.capePivot.rotation.x += (targetX - cloth.capePivot.rotation.x) * clothBlend;
-        cloth.capePivot.rotation.z += (targetZ - cloth.capePivot.rotation.z) * clothBlend;
+          (0.055 * sway + 0.036 * gust) * draftScale +
+          cloth.smoothStride * 0.34 +
+          cloth.smoothKick * 0.32;
+        const targetZ =
+          cloth.smoothTurn * 0.26 +
+          0.038 * gust * draftScale +
+          strideOsc * 0.062 * cloth.smoothStride;
+        const vX = ((cloth.capeVelX ?? 0) + (targetX - cloth.capePivot.rotation.x) * 34 * dtSpring) * Math.exp(-6.2 * dtSpring);
+        const vZ = ((cloth.capeVelZ ?? 0) + (targetZ - cloth.capePivot.rotation.z) * 30 * dtSpring) * Math.exp(-5.8 * dtSpring);
+        cloth.capeVelX = vX;
+        cloth.capeVelZ = vZ;
+        cloth.capePivot.rotation.x += vX * dtSpring;
+        cloth.capePivot.rotation.z += vZ * dtSpring;
       }
 
       if (cloth.coatPivot) {
-        // Sleek trenchcoat stays calm & vertical at rest, flaring dynamically during sprint, turns & blasts
+        // Legacy coat pivot support with boosted draft & stride flare
         const targetX =
           cloth.coatBaseRotX +
-          0.008 * sway * idleScale +
-          cloth.smoothStride * 0.16 +
-          cloth.smoothKick * 0.12;
-        const targetZ = cloth.smoothTurn * 0.12 + strideOsc * 0.038 * cloth.smoothStride;
+          (0.03 * sway + 0.018 * gust) * draftScale +
+          cloth.smoothStride * 0.22 +
+          cloth.smoothKick * 0.16;
+        const targetZ = cloth.smoothTurn * 0.18 + strideOsc * 0.048 * cloth.smoothStride;
         cloth.coatPivot.rotation.x += (targetX - cloth.coatPivot.rotation.x) * clothBlend;
         cloth.coatPivot.rotation.z += (targetZ - cloth.coatPivot.rotation.z) * clothBlend;
       }
 
       if (cloth.frontTabardPivot) {
-        // Front tabard hangs vertically by gravity at rest, kicking forward (-rotX) only to clear striding thighs!
-        const legKick = isMoving ? Math.abs(strideOsc) * 0.18 + 0.09 : 0;
-        const targetX = cloth.frontTabardBaseRotX - legKick - 0.008 * sway * idleScale;
-        const targetZ = cloth.smoothTurn * 0.12 + strideOsc * 0.05 * cloth.smoothStride;
+        const legKick = isMoving ? Math.abs(strideOsc) * 0.2 + 0.1 : 0;
+        const targetX = cloth.frontTabardBaseRotX - legKick - 0.025 * sway * draftScale;
+        const targetZ = cloth.smoothTurn * 0.15 + strideOsc * 0.055 * cloth.smoothStride;
         cloth.frontTabardPivot.rotation.x += (targetX - cloth.frontTabardPivot.rotation.x) * clothBlend;
         cloth.frontTabardPivot.rotation.z += (targetZ - cloth.frontTabardPivot.rotation.z) * clothBlend;
       }
@@ -3285,32 +3746,32 @@ export function animateMiniatureRig(
       if (cloth.backTabardPivot) {
         const targetX =
           cloth.backTabardBaseRotX -
-          cloth.smoothStride * 0.2 -
-          0.009 * sway * idleScale -
-          cloth.smoothKick * 0.15;
-        const targetZ = -cloth.smoothTurn * 0.12;
+          cloth.smoothStride * 0.22 -
+          0.028 * sway * draftScale -
+          cloth.smoothKick * 0.18;
+        const targetZ = -cloth.smoothTurn * 0.15;
         cloth.backTabardPivot.rotation.x += (targetX - cloth.backTabardPivot.rotation.x) * clothBlend;
         cloth.backTabardPivot.rotation.z += (targetZ - cloth.backTabardPivot.rotation.z) * clothBlend;
       }
 
       if (cloth.apronPivot) {
-        const legKick = isMoving ? Math.abs(strideOsc) * 0.15 + 0.07 : 0;
-        const targetX = -legKick - 0.007 * sway * idleScale;
-        const targetZ = cloth.smoothTurn * 0.09 + strideOsc * 0.035 * cloth.smoothStride;
+        const legKick = isMoving ? Math.abs(strideOsc) * 0.18 + 0.08 : 0;
+        const targetX = -legKick - 0.022 * sway * draftScale;
+        const targetZ = cloth.smoothTurn * 0.12 + strideOsc * 0.042 * cloth.smoothStride;
         cloth.apronPivot.rotation.x += (targetX - cloth.apronPivot.rotation.x) * clothBlend;
         cloth.apronPivot.rotation.z += (targetZ - cloth.apronPivot.rotation.z) * clothBlend;
       }
 
       if (cloth.sashPivot) {
-        const targetX = -0.012 * sway * idleScale - cloth.smoothStride * 0.18;
-        const targetZ = cloth.smoothTurn * 0.16 + 0.015 * gust * idleScale;
+        const targetX = -0.032 * sway * draftScale - cloth.smoothStride * 0.22;
+        const targetZ = cloth.smoothTurn * 0.2 + 0.035 * gust * draftScale;
         cloth.sashPivot.rotation.x += (targetX - cloth.sashPivot.rotation.x) * clothBlend;
         cloth.sashPivot.rotation.z += (targetZ - cloth.sashPivot.rotation.z) * clothBlend;
       }
 
       if (cloth.ragSkirtPivot) {
-        const targetX = 0.008 * sway * idleScale + cloth.smoothStride * 0.12;
-        const targetZ = cloth.smoothTurn * 0.1 + strideOsc * 0.032 * cloth.smoothStride;
+        const targetX = 0.024 * sway * draftScale + cloth.smoothStride * 0.16;
+        const targetZ = cloth.smoothTurn * 0.14 + strideOsc * 0.04 * cloth.smoothStride;
         cloth.ragSkirtPivot.rotation.x += (targetX - cloth.ragSkirtPivot.rotation.x) * clothBlend;
         cloth.ragSkirtPivot.rotation.z += (targetZ - cloth.ragSkirtPivot.rotation.z) * clothBlend;
       }
@@ -3353,8 +3814,11 @@ export function animateMiniatureRig(
       const crawl = isMoving ? Math.sin(crawlPhase) : 0;
       const heave = Math.sin(elapsed * 1.15 + handle.bobPhase) * 0.035;
 
+      rig.hipsGroup.position.x += (0 - rig.hipsGroup.position.x) * actionBlend;
       rig.hipsGroup.position.y += (base.hipsY - rig.legH * 0.08 + hipsYOff - rig.hipsGroup.position.y) * actionBlend;
+      rig.hipsGroup.rotation.x += (0 - rig.hipsGroup.rotation.x) * actionBlend;
       rig.hipsGroup.rotation.y += (0.14 + crawl * 0.14 + hipYawOff - rig.hipsGroup.rotation.y) * actionBlend;
+      rig.hipsGroup.rotation.z += (0 - rig.hipsGroup.rotation.z) * actionBlend;
       rig.leftHipPivot.rotation.x += (-0.22 + crawl * 0.24 - rig.leftHipPivot.rotation.x) * blend;
       rig.leftKneePivot.rotation.x += (0.58 + Math.max(0, -crawl) * 0.35 - rig.leftKneePivot.rotation.x) * blend;
       rig.leftAnklePivot.rotation.x += (0.35 - rig.leftAnklePivot.rotation.x) * blend;
@@ -3386,8 +3850,11 @@ export function animateMiniatureRig(
       const tenseBreath = Math.sin(elapsed * 3.4 + handle.bobPhase) * 0.025;
       const peekYaw = Math.sin(elapsed * 2.0 + handle.bobPhase * 1.4) * 0.28;
 
+      rig.hipsGroup.position.x += (0 - rig.hipsGroup.position.x) * actionBlend;
       rig.hipsGroup.position.y += (base.hipsY - rig.legH * 0.14 + hipsYOff - rig.hipsGroup.position.y) * actionBlend;
+      rig.hipsGroup.rotation.x += (0 - rig.hipsGroup.rotation.x) * actionBlend;
       rig.hipsGroup.rotation.y += (base.hipYaw * 0.4 + hipYawOff - rig.hipsGroup.rotation.y) * actionBlend;
+      rig.hipsGroup.rotation.z += (0 - rig.hipsGroup.rotation.z) * actionBlend;
       rig.leftHipPivot.rotation.x += (-0.56 - rig.leftHipPivot.rotation.x) * blend;
       rig.leftKneePivot.rotation.x += (1.22 - rig.leftKneePivot.rotation.x) * blend;
       rig.leftAnklePivot.rotation.x += (-0.42 - rig.leftAnklePivot.rotation.x) * blend;
@@ -3438,120 +3905,480 @@ export function animateMiniatureRig(
     rig.houseId === 'cawdor' ||
     rig.houseId === 'corpsegrinder';
 
-  if (isMoving) {
-    // Articulated upright bipedal walk / tactical jog stride (smoothly rises out of kneeling/step stances!)
-    if (rig.tacticalStepGroup) rig.tacticalStepGroup.visible = false;
-    const phase = elapsed * 13.5 + handle.bobPhase;
-    const stride = Math.sin(phase);
-    const legAmp = hasFlowingCloth ? 0.34 : 0.48;
-    const kneeAmp = hasFlowingCloth ? 0.34 : 0.52;
-    const lHipTarget = -0.06 + stride * legAmp;
-    const lKneeTarget = 0.22 + Math.max(0, -stride) * kneeAmp;
-    const rHipTarget = -0.06 - stride * legAmp;
-    const rKneeTarget = 0.22 + Math.max(0, stride) * kneeAmp;
-    const lAnkleTarget = -(lHipTarget + lKneeTarget) * 0.72 + Math.max(0, stride) * 0.24;
-    const rAnkleTarget = -(rHipTarget + rKneeTarget) * 0.72 + Math.max(0, -stride) * 0.24;
-    const spineYawTarget = base.spineYaw * 0.55 - stride * (base.isTwoHanded ? 0.055 : 0.08) + spineYawOff;
-    const spinePitchTarget = base.spinePitch + 0.07 + Math.abs(stride) * 0.03 + spinePitchOff;
+  const idleTempo = rig.idleTempo ?? 1.0;
+  const headTiltAttitude = rig.headTiltAttitude ?? 0;
+  const strideSpeedNorm = THREE.MathUtils.clamp(
+    motion?.moveSpeed !== undefined ? motion.moveSpeed * 0.34 : 1.0,
+    0.7,
+    1.45
+  );
+  const walkFreq = 11.2 + strideSpeedNorm * 2.6;
+  const walkPhase = elapsed * walkFreq + handle.bobPhase;
 
-    const strideBlend = 1 - Math.exp(-16 * delta);
-    rig.hipsGroup.position.y += (base.walkHipsY + hipsYOff - rig.hipsGroup.position.y) * strideBlend;
-    rig.hipsGroup.rotation.y += (base.hipYaw * 0.45 + hipYawOff - rig.hipsGroup.rotation.y) * strideBlend;
+  let currentBreath = 0;
+  let currentHeadScanYaw = 0;
+  let currentSprintDiff = 0;
+
+  if (isMoving) {
+    // Biomechanical high-knee sprint cycle: authentic forward lean, counter-lifted gaze,
+    // high-knee recovery fold -> crisp heel-strike -> stance absorption -> plantarflexed push-off,
+    // opposing pelvic/thoracic counter-twist, CoM flight bounce, and lively arm/weapon drive!
+    if (rig.tacticalStepGroup) rig.tacticalStepGroup.visible = false;
+    const speedScale = Math.min(1.24, 0.84 + strideSpeedNorm * 0.30);
+    const hipScale = (hasFlowingCloth ? 0.82 : 1.0) * speedScale;
+    const kneeScale = (hasFlowingCloth ? 0.86 : 1.0) * speedScale;
+
+    evalSprintLeg(walkPhase, hipScale, kneeScale);
+    const lHipTarget = _sprintLegOut.hipX;
+    const lKneeTarget = _sprintLegOut.kneeX;
+    const lAnkleTarget = _sprintLegOut.ankleX;
+
+    evalSprintLeg(walkPhase + Math.PI, hipScale, kneeScale);
+    const rHipTarget = _sprintLegOut.hipX;
+    const rKneeTarget = _sprintLegOut.kneeX;
+    const rAnkleTarget = _sprintLegOut.ankleX;
+
+    // Phase-locked biomechanical drivers from actual stride progression uL in [0, 1)
+    const TWO_PI = Math.PI * 2;
+    const uL = (((walkPhase % TWO_PI) + TWO_PI) % TWO_PI) / TWO_PI;
+    // strideDiff: +1 when Left leg drives forward / Right pushes back; -1 when Right drives forward
+    const normDenom = Math.max(0.45, 0.68 * hipScale);
+    const strideDiff = THREE.MathUtils.clamp((rHipTarget - lHipTarget) / (normDenom * 2), -1.15, 1.15);
+    currentSprintDiff = strideDiff;
+    // stanceSide: +1 during Left foot support (uL ~ 0.46..0.96), -1 during Right foot support
+    const stanceSide = Math.sin((uL - 0.46) * TWO_PI);
+    // Double-frequency CoM vertical wave: -1 at stance impact absorption (uL ~ 0.05 & 0.55), +1 at flight/launch (uL ~ 0.30 & 0.80)
+    const comWave = -Math.cos((uL * 2 - 0.10) * TWO_PI);
+
+    // Expressive athletic pelvis: lowered sprint CoM, flight bounce, lateral weight shift, forward tilt, yaw & hip drop
+    const comBounce = (-0.018 + comWave * 0.044) * speedScale;
+    const hipSwayX = stanceSide * 0.028 * speedScale;
+    const hipPitchTarget = 0.08 + 0.032 * speedScale + comWave * 0.022;
+    // Left hip is +X: advancing Left hip forward (+Z) is NEGATIVE Y yaw
+    const hipYawWalk = base.hipYaw * 0.20 - strideDiff * 0.19 * speedScale + hipYawOff;
+    const hipRollZ = stanceSide * 0.092 * speedScale;
+
+    // Connected upper body: purposeful forward sprint lean + strong opposing thoracic counter-twist + shoulder counter-roll!
+    const spinePitchTarget =
+      base.spinePitch + 0.22 + 0.075 * speedScale - comWave * 0.032 + spinePitchOff;
+    const spineYawTarget =
+      base.spineYaw * 0.25 +
+      strideDiff * (base.isTwoHanded ? 0.145 : 0.24) * speedScale +
+      spineYawOff;
+    const spineRollTarget = base.spineRoll - hipRollZ * 0.92 + spineRollOff;
+
+    const strideBlend = 1 - Math.exp(-19 * delta);
+    rig.hipsGroup.position.x += (hipSwayX - rig.hipsGroup.position.x) * strideBlend;
+    rig.hipsGroup.position.y += (base.walkHipsY + comBounce + hipsYOff - rig.hipsGroup.position.y) * strideBlend;
+    rig.hipsGroup.rotation.x += (hipPitchTarget - rig.hipsGroup.rotation.x) * strideBlend;
+    rig.hipsGroup.rotation.y += (hipYawWalk - rig.hipsGroup.rotation.y) * strideBlend;
+    rig.hipsGroup.rotation.z += (hipRollZ - rig.hipsGroup.rotation.z) * strideBlend;
+
     rig.leftHipPivot.rotation.x += (lHipTarget - rig.leftHipPivot.rotation.x) * strideBlend;
     rig.leftKneePivot.rotation.x += (lKneeTarget - rig.leftKneePivot.rotation.x) * strideBlend;
     rig.leftAnklePivot.rotation.x += (lAnkleTarget - rig.leftAnklePivot.rotation.x) * strideBlend;
-    rig.leftAnklePivot.rotation.z += (0 - rig.leftAnklePivot.rotation.z) * strideBlend;
+    rig.leftAnklePivot.rotation.z += (-hipRollZ * 0.52 - rig.leftAnklePivot.rotation.z) * strideBlend;
+
     rig.rightHipPivot.rotation.x += (rHipTarget - rig.rightHipPivot.rotation.x) * strideBlend;
     rig.rightKneePivot.rotation.x += (rKneeTarget - rig.rightKneePivot.rotation.x) * strideBlend;
     rig.rightAnklePivot.rotation.x += (rAnkleTarget - rig.rightAnklePivot.rotation.x) * strideBlend;
-    rig.rightAnklePivot.rotation.z += (0 - rig.rightAnklePivot.rotation.z) * strideBlend;
+    rig.rightAnklePivot.rotation.z += (-hipRollZ * 0.52 - rig.rightAnklePivot.rotation.z) * strideBlend;
+
+    let sprintGunPitch = 0;
+    let sprintGunRoll = 0;
+
     if (!base.isTwoHanded) {
-      const lShTarget = base.lShoulderX - stride * 0.14 + lShX;
-      const rShTarget = base.rShoulderX + stride * 0.1 + rShX;
+      // Contralateral bent-elbow sprinter arm drive: Left arm swings BACK when Left leg drives FORWARD!
+      const armSwingL = strideDiff;
+      const armSwingR = -strideDiff;
+      const lShTarget = -0.14 + armSwingL * 0.62 * speedScale + lShX;
+      const rShTarget = -0.18 + armSwingR * 0.52 * speedScale + rShX;
+      // Elbows pump tighter on forward upswing, open slightly on rear drive
+      const lElbPump = -0.88 - Math.max(0, -armSwingL) * 0.42 + Math.max(0, armSwingL) * 0.22 + lElbX;
+      const rElbPump = -0.84 - Math.max(0, -armSwingR) * 0.36 + Math.max(0, armSwingR) * 0.18 + rElbX;
+      const lShYTarget = base.lShoulderY * 0.45 + Math.max(0, -armSwingL) * 0.22 + lShY;
+      const rShYTarget = base.rShoulderY * 0.45 - Math.max(0, -armSwingR) * 0.22 + rShY;
+      const lShZTarget = Math.max(0.08, base.lShoulderZ * 0.65) + lShZ;
+      const rShZTarget = Math.min(-0.08, base.rShoulderZ * 0.65) + rShZ;
+
       rig.leftShoulderPivot.rotation.x += (lShTarget - rig.leftShoulderPivot.rotation.x) * strideBlend;
-      rig.leftShoulderPivot.rotation.y += (base.lShoulderY + lShY - rig.leftShoulderPivot.rotation.y) * strideBlend;
-      rig.leftShoulderPivot.rotation.z += (base.lShoulderZ + lShZ - rig.leftShoulderPivot.rotation.z) * strideBlend;
-      rig.leftElbowPivot.rotation.x += (base.lElbowX + lElbX - rig.leftElbowPivot.rotation.x) * strideBlend;
+      rig.leftShoulderPivot.rotation.y += (lShYTarget - rig.leftShoulderPivot.rotation.y) * strideBlend;
+      rig.leftShoulderPivot.rotation.z += (lShZTarget - rig.leftShoulderPivot.rotation.z) * strideBlend;
+      rig.leftElbowPivot.rotation.x += (lElbPump - rig.leftElbowPivot.rotation.x) * strideBlend;
+      rig.leftElbowPivot.rotation.z += (base.lElbowZ - rig.leftElbowPivot.rotation.z) * strideBlend;
+
       rig.rightShoulderPivot.rotation.x += (rShTarget - rig.rightShoulderPivot.rotation.x) * strideBlend;
-      rig.rightShoulderPivot.rotation.y += (base.rShoulderY + rShY - rig.rightShoulderPivot.rotation.y) * strideBlend;
-      rig.rightShoulderPivot.rotation.z += (base.rShoulderZ + rShZ - rig.rightShoulderPivot.rotation.z) * strideBlend;
-      rig.rightElbowPivot.rotation.x += (base.rElbowX + rElbX - rig.rightElbowPivot.rotation.x) * strideBlend;
+      rig.rightShoulderPivot.rotation.y += (rShYTarget - rig.rightShoulderPivot.rotation.y) * strideBlend;
+      rig.rightShoulderPivot.rotation.z += (rShZTarget - rig.rightShoulderPivot.rotation.z) * strideBlend;
+      rig.rightElbowPivot.rotation.x += (rElbPump - rig.rightElbowPivot.rotation.x) * strideBlend;
+      rig.rightElbowPivot.rotation.z += (base.rElbowZ - rig.rightElbowPivot.rotation.z) * strideBlend;
     } else {
-      rig.leftShoulderPivot.rotation.x += (base.lShoulderX + lShX - rig.leftShoulderPivot.rotation.x) * strideBlend;
-      rig.rightShoulderPivot.rotation.x += (base.rShoulderX + rShX - rig.rightShoulderPivot.rotation.x) * strideBlend;
+      // Tactical 2-handed rifle / heavy weapon sprint carry: both arms bounce & roll in unison keeping foregrip welded!
+      const gunBounce = -comWave * 0.082 * speedScale;
+      const gunSwayY = strideDiff * 0.042 * speedScale;
+      sprintGunPitch = -comWave * 0.055 * speedScale;
+      sprintGunRoll = strideDiff * 0.065 * speedScale;
+
+      rig.leftShoulderPivot.rotation.x += (base.lShoulderX + gunBounce + lShX - rig.leftShoulderPivot.rotation.x) * strideBlend;
+      rig.leftShoulderPivot.rotation.y += (base.lShoulderY + gunSwayY - rig.leftShoulderPivot.rotation.y) * strideBlend;
+      rig.leftShoulderPivot.rotation.z += (base.lShoulderZ - rig.leftShoulderPivot.rotation.z) * strideBlend;
+      rig.leftElbowPivot.rotation.x += (base.lElbowX - rig.leftElbowPivot.rotation.x) * strideBlend;
+      rig.leftElbowPivot.rotation.z += (base.lElbowZ - rig.leftElbowPivot.rotation.z) * strideBlend;
+
+      rig.rightShoulderPivot.rotation.x += (base.rShoulderX + gunBounce + rShX - rig.rightShoulderPivot.rotation.x) * strideBlend;
+      rig.rightShoulderPivot.rotation.y += (base.rShoulderY + gunSwayY - rig.rightShoulderPivot.rotation.y) * strideBlend;
+      rig.rightShoulderPivot.rotation.z += (base.rShoulderZ - rig.rightShoulderPivot.rotation.z) * strideBlend;
+      rig.rightElbowPivot.rotation.x += (base.rElbowX - rig.rightElbowPivot.rotation.x) * strideBlend;
+      rig.rightElbowPivot.rotation.z += (base.rElbowZ - rig.rightElbowPivot.rotation.z) * strideBlend;
     }
+
+    rig.leftWristPivot.rotation.x += (base.lWristX - rig.leftWristPivot.rotation.x) * strideBlend;
+    rig.leftWristPivot.rotation.y += (base.lWristY - rig.leftWristPivot.rotation.y) * strideBlend;
+    rig.leftWristPivot.rotation.z += (base.lWristZ - rig.leftWristPivot.rotation.z) * strideBlend;
+    rig.rightWristPivot.rotation.x += (base.rWristX - rig.rightWristPivot.rotation.x) * strideBlend;
+    rig.rightWristPivot.rotation.y += (base.rWristY - rig.rightWristPivot.rotation.y) * strideBlend;
+    rig.rightWristPivot.rotation.z += (base.rWristZ - rig.rightWristPivot.rotation.z) * strideBlend;
+
     rig.spineGroup.rotation.y += (spineYawTarget - rig.spineGroup.rotation.y) * strideBlend;
     rig.spineGroup.rotation.x += (spinePitchTarget - rig.spineGroup.rotation.x) * strideBlend;
-    rig.spineGroup.rotation.z += (base.spineRoll + spineRollOff - rig.spineGroup.rotation.z) * strideBlend;
-    rig.headPivot.rotation.y += (base.headYaw + headYawOff - rig.headPivot.rotation.y) * strideBlend;
-    rig.headPivot.rotation.x += (base.headPitch + headPitchOff - rig.headPivot.rotation.x) * strideBlend;
-    handle.weaponMountRight.rotation.x += (base.wMountRX + wRX - handle.weaponMountRight.rotation.x) * strideBlend;
-    handle.weaponMountRight.rotation.y += (base.wMountRY + wRY - handle.weaponMountRight.rotation.y) * strideBlend;
-    handle.weaponMountRight.rotation.z += (base.wMountRZ + wRZ - handle.weaponMountRight.rotation.z) * strideBlend;
-    handle.weaponMountLeft.rotation.x += (base.wMountLX + wLX - handle.weaponMountLeft.rotation.x) * strideBlend;
+    rig.spineGroup.rotation.z += (spineRollTarget - rig.spineGroup.rotation.z) * strideBlend;
+
+    // Counter-lifted head looking forward downrange despite forward sprint lean, stabilized against thoracic twist
+    rig.headPivot.rotation.y += (base.headYaw * 0.35 - strideDiff * 0.08 + headYawOff - rig.headPivot.rotation.y) * strideBlend;
+    rig.headPivot.rotation.x += (base.headPitch - 0.21 - 0.045 * speedScale + comWave * 0.022 + headPitchOff - rig.headPivot.rotation.x) * strideBlend;
+    rig.headPivot.rotation.z += (headTiltAttitude * 0.35 + stanceSide * 0.028 - rig.headPivot.rotation.z) * strideBlend;
+
+    // Gimbal-free quaternion slerp back to combat-ready carry (+ subtle sprint rifle pump) so Aim/Shoot -> Run transitions cleanly!
+    _animQuatTarget.copy(base.baseWMountRQ);
+    if (Math.abs(wRX + sprintGunPitch) + Math.abs(wRY) + Math.abs(wRZ + sprintGunRoll) > 0.0005) {
+      _animEulerDelta.set(wRX + sprintGunPitch, wRY, wRZ + sprintGunRoll);
+      _animQuatDelta.setFromEuler(_animEulerDelta);
+      _animQuatTarget.multiply(_animQuatDelta);
+    }
+    handle.weaponMountRight.quaternion.slerp(_animQuatTarget, strideBlend);
+
+    _animQuatTarget.copy(base.baseWMountLQ);
+    if (Math.abs(wLX) > 0.0005) {
+      _animEulerDelta.set(wLX, 0, 0);
+      _animQuatDelta.setFromEuler(_animEulerDelta);
+      _animQuatTarget.multiply(_animQuatDelta);
+    }
+    handle.weaponMountLeft.quaternion.slerp(_animQuatTarget, strideBlend);
   } else {
-    // Settle legs, ankles & tactical base-step smoothly back into sculpted tabletop stance (with knee buckle on collapse)
+    // Expressive lifelike standing idle: deep multi-frequency breathing, visible weight shifts,
+    // organic sector scanning, AND periodic character fidgets (weapon heft, lookout sweep, shoulder roll)!
     const collapseBuckle = actKind === 'ooa_collapse' ? THREE.MathUtils.smoothstep(actU, 0.08, 0.52) : 0;
     if (rig.tacticalStepGroup) {
       rig.tacticalStepGroup.visible = Boolean(base.hasTacticalStep) && actKind !== 'ooa_collapse';
     }
-    rig.hipsGroup.position.y += (base.hipsY + hipsYOff - rig.hipsGroup.position.y) * actionBlend;
-    rig.hipsGroup.rotation.y += (base.hipYaw + hipYawOff - rig.hipsGroup.rotation.y) * actionBlend;
-    rig.leftHipPivot.rotation.x += (base.lHipX - 0.45 * collapseBuckle - rig.leftHipPivot.rotation.x) * actionBlend;
-    rig.leftKneePivot.rotation.x += (base.lKneeX + 0.85 * collapseBuckle - rig.leftKneePivot.rotation.x) * actionBlend;
-    rig.leftAnklePivot.rotation.x += (base.lAnkleX - rig.leftAnklePivot.rotation.x) * actionBlend;
-    rig.leftAnklePivot.rotation.z += (base.lAnkleZ - rig.leftAnklePivot.rotation.z) * actionBlend;
-    rig.rightHipPivot.rotation.x += (base.rHipX - 0.35 * collapseBuckle - rig.rightHipPivot.rotation.x) * actionBlend;
-    rig.rightKneePivot.rotation.x += (base.rKneeX + 0.78 * collapseBuckle - rig.rightKneePivot.rotation.x) * actionBlend;
-    rig.rightAnklePivot.rotation.x += (base.rAnkleX - rig.rightAnklePivot.rotation.x) * actionBlend;
-    rig.rightAnklePivot.rotation.z += (base.rAnkleZ - rig.rightAnklePivot.rotation.z) * actionBlend;
 
-    // Subtle idle breathing (steadied when aiming down sights!)
-    const breathAmp = (1 - aimW * 0.65) * (actKind === 'none' ? 1 : 0.2);
-    const breath = Math.sin(elapsed * 2.05 + handle.bobPhase) * breathAmp;
-    const breathShift = Math.sin(elapsed * 2.05 + handle.bobPhase - 0.35) * breathAmp;
-    const spinePitchTarget = base.spinePitch + breath * 0.018 + spinePitchOff;
+    const idleLife = (1 - aimBlend * 0.88) * (actKind === 'none' ? 1 : 0.14);
+    const breathAmp = (1 - aimBlend * 0.62) * (actKind === 'none' ? 1 : 0.22);
+    const factionBreathScale =
+      rig.houseId === 'goliath' || rig.houseId === 'corpsegrinder' || rig.role === 'Brute'
+        ? 1.42
+        : rig.houseId === 'enforcers' || rig.houseId === 'vansaar'
+        ? 0.92
+        : 1.08;
+    const factionSwayScale =
+      rig.houseId === 'escher'
+        ? 1.45
+        : rig.houseId === 'enforcers' || rig.houseId === 'squats'
+        ? 0.74
+        : 1.08;
+    const factionScanScale =
+      rig.houseId === 'delaque' || rig.houseId === 'nomads'
+        ? 1.42
+        : rig.houseId === 'goliath'
+        ? 0.92
+        : 1.1;
 
-    // Target head & upper-spine tracking (or calm idle scan when no target locked)
-    const hasLookTarget = Math.abs(lookYawOffset) > 0.005;
+    // Asymmetric inhale/exhale breathing curve
+    const breathRaw = Math.sin(elapsed * 1.98 * idleTempo + handle.bobPhase);
+    const breath = (Math.pow(0.5 + 0.5 * breathRaw, 1.35) * 2 - 1) * breathAmp * factionBreathScale;
+    const breathLag = Math.sin(elapsed * 1.98 * idleTempo + handle.bobPhase - 0.42) * breathAmp * factionBreathScale;
+    currentBreath = breath;
+
+    // Periodic smoothly-gated character fidgets (~6.2s cycle per fighter, zero allocations!)
+    const fidCycle = 6.2 / Math.max(0.75, idleTempo);
+    const fidTime = (elapsed + handle.bobPhase * 1.9) % fidCycle;
+    const fidIdx = Math.floor((elapsed + handle.bobPhase * 1.9) / fidCycle) % 3;
+    const fidU = fidTime < 2.15 ? fidTime / 2.15 : 0;
+    const fidEnv =
+      fidTime < 2.15
+        ? Math.sin(fidU * Math.PI) * Math.sin(fidU * Math.PI) * idleLife
+        : 0;
+    let fidSpineYaw = 0;
+    let fidSpinePitch = 0;
+    let fidHeadYaw = 0;
+    let fidHeadPitch = 0;
+    let fidRShX = 0;
+    let fidRElbX = 0;
+    let fidLShX = 0;
+    let fidWRZ = 0;
+    if (fidEnv > 0.002) {
+      if (fidIdx === 0) {
+        // Confident weapon heft & check (keeps 2H foregrip locked!)
+        fidSpinePitch = -0.04 * fidEnv;
+        fidHeadPitch = 0.10 * fidEnv;
+        fidHeadYaw = -0.10 * fidEnv;
+        fidRShX = -0.15 * fidEnv;
+        fidLShX = base.isTwoHanded ? -0.15 * fidEnv : 0.08 * fidEnv;
+        fidRElbX = base.isTwoHanded ? 0 : -0.16 * fidEnv;
+        fidWRZ = 0.16 * fidEnv;
+      } else if (fidIdx === 1) {
+        // Tactical lookout sweep turning torso + head + weapon smoothly
+        const sweepDir = Math.sin(fidU * Math.PI * 2);
+        fidSpineYaw = sweepDir * 0.14 * fidEnv;
+        fidHeadYaw = sweepDir * 0.26 * fidEnv;
+      } else {
+        // Defiant shoulder roll & aggressive combat ready shift
+        fidSpinePitch = 0.045 * fidEnv;
+        fidHeadPitch = -0.065 * fidEnv;
+        fidRShX = 0.09 * fidEnv;
+        fidLShX = base.isTwoHanded ? 0.09 * fidEnv : -0.16 * fidEnv;
+      }
+    }
+
+    // Visible organic weight transfer between left and right foot (keeps boots grounded via counter-ankle/knee flex)
+    const weightShift =
+      (Math.sin(elapsed * 0.62 * idleTempo + handle.bobPhase * 1.3) * 0.62 +
+        Math.sin(elapsed * 0.29 * idleTempo + handle.bobPhase * 0.65) * 0.38) *
+      idleLife *
+      factionSwayScale;
+    const idleHipX = weightShift * 0.022;
+    const idleHipRoll = weightShift * 0.038;
+    const idleHipDrop = -Math.abs(weightShift) * 0.009;
+
+    // Blend seamlessly between Idle combat-ready carry and exact straight-forward (+Z) Aim/Shoot joints!
+    const bHipYaw = aimData ? THREE.MathUtils.lerp(base.hipYaw, aimData.hipYaw, aimBlend) : base.hipYaw;
+    const bSpinePitch = aimData ? THREE.MathUtils.lerp(base.spinePitch, aimData.spinePitch, aimBlend) : base.spinePitch;
+    const bSpineYaw = aimData ? THREE.MathUtils.lerp(base.spineYaw, aimData.spineYaw, aimBlend) : base.spineYaw;
+    const bSpineRoll = aimData ? THREE.MathUtils.lerp(base.spineRoll, aimData.spineRoll, aimBlend) : base.spineRoll;
+    const bHeadYaw = aimData ? THREE.MathUtils.lerp(base.headYaw, aimData.headYaw, aimBlend) : base.headYaw;
+    const bHeadPitch = aimData ? THREE.MathUtils.lerp(base.headPitch, aimData.headPitch, aimBlend) : base.headPitch;
+    const bHeadRoll = aimData ? THREE.MathUtils.lerp(headTiltAttitude, aimData.headRoll, aimBlend) : headTiltAttitude;
+
+    const bLShX = aimData ? THREE.MathUtils.lerp(base.lShoulderX, aimData.lShoulderX, aimBlend) : base.lShoulderX;
+    const bLShY = aimData ? THREE.MathUtils.lerp(base.lShoulderY, aimData.lShoulderY, aimBlend) : base.lShoulderY;
+    const bLShZ = aimData ? THREE.MathUtils.lerp(base.lShoulderZ, aimData.lShoulderZ, aimBlend) : base.lShoulderZ;
+    const bLElbX = aimData ? THREE.MathUtils.lerp(base.lElbowX, aimData.lElbowX, aimBlend) : base.lElbowX;
+    const bLElbZ = aimData ? THREE.MathUtils.lerp(base.lElbowZ, aimData.lElbowZ, aimBlend) : base.lElbowZ;
+    const bLWrX = aimData ? THREE.MathUtils.lerp(base.lWristX, aimData.lWristX, aimBlend) : base.lWristX;
+    const bLWrY = aimData ? THREE.MathUtils.lerp(base.lWristY, aimData.lWristY, aimBlend) : base.lWristY;
+    const bLWrZ = aimData ? THREE.MathUtils.lerp(base.lWristZ, aimData.lWristZ, aimBlend) : base.lWristZ;
+
+    const bRShX = aimData ? THREE.MathUtils.lerp(base.rShoulderX, aimData.rShoulderX, aimBlend) : base.rShoulderX;
+    const bRShY = aimData ? THREE.MathUtils.lerp(base.rShoulderY, aimData.rShoulderY, aimBlend) : base.rShoulderY;
+    const bRShZ = aimData ? THREE.MathUtils.lerp(base.rShoulderZ, aimData.rShoulderZ, aimBlend) : base.rShoulderZ;
+    const bRElbX = aimData ? THREE.MathUtils.lerp(base.rElbowX, aimData.rElbowX, aimBlend) : base.rElbowX;
+    const bRElbZ = aimData ? THREE.MathUtils.lerp(base.rElbowZ, aimData.rElbowZ, aimBlend) : base.rElbowZ;
+    const bRWrX = aimData ? THREE.MathUtils.lerp(base.rWristX, aimData.rWristX, aimBlend) : base.rWristX;
+    const bRWrY = aimData ? THREE.MathUtils.lerp(base.rWristY, aimData.rWristY, aimBlend) : base.rWristY;
+    const bRWrZ = aimData ? THREE.MathUtils.lerp(base.rWristZ, aimData.rWristZ, aimBlend) : base.rWristZ;
+
+    rig.hipsGroup.position.x += (idleHipX - rig.hipsGroup.position.x) * actionBlend;
+    rig.hipsGroup.position.y += (base.hipsY + idleHipDrop + hipsYOff - rig.hipsGroup.position.y) * actionBlend;
+    rig.hipsGroup.rotation.x += (0 - rig.hipsGroup.rotation.x) * actionBlend;
+    rig.hipsGroup.rotation.y += (bHipYaw + weightShift * 0.045 + hipYawOff - rig.hipsGroup.rotation.y) * actionBlend;
+    rig.hipsGroup.rotation.z += (idleHipRoll - rig.hipsGroup.rotation.z) * actionBlend;
+
+    rig.leftHipPivot.rotation.x += (base.lHipX - weightShift * 0.034 - 0.45 * collapseBuckle - rig.leftHipPivot.rotation.x) * actionBlend;
+    rig.leftKneePivot.rotation.x += (base.lKneeX + weightShift * 0.06 + 0.85 * collapseBuckle - rig.leftKneePivot.rotation.x) * actionBlend;
+    rig.leftAnklePivot.rotation.x += (base.lAnkleX - weightShift * 0.026 - rig.leftAnklePivot.rotation.x) * actionBlend;
+    rig.leftAnklePivot.rotation.z += (base.lAnkleZ - idleHipRoll * 0.65 - rig.leftAnklePivot.rotation.z) * actionBlend;
+
+    rig.rightHipPivot.rotation.x += (base.rHipX + weightShift * 0.034 - 0.35 * collapseBuckle - rig.rightHipPivot.rotation.x) * actionBlend;
+    rig.rightKneePivot.rotation.x += (base.rKneeX - weightShift * 0.06 + 0.78 * collapseBuckle - rig.rightKneePivot.rotation.x) * actionBlend;
+    rig.rightAnklePivot.rotation.x += (base.rAnkleX + weightShift * 0.026 - rig.rightAnklePivot.rotation.x) * actionBlend;
+    rig.rightAnklePivot.rotation.z += (base.rAnkleZ - idleHipRoll * 0.65 - rig.rightAnklePivot.rotation.z) * actionBlend;
+
+    const spinePitchTarget = bSpinePitch + breath * 0.032 + fidSpinePitch + spinePitchOff;
+
+    // Periodic organic sector-scanning head glances (smooth plateau holds!)
+    const scanPrimary = Math.tanh(Math.sin(elapsed * 0.44 * idleTempo + handle.bobPhase * 1.7) * 2.15) * 0.175;
+    const scanMicro = Math.sin(elapsed * 0.98 * idleTempo + handle.bobPhase * 0.9) * 0.038;
+    const idleScanYaw = (scanPrimary + scanMicro) * idleLife * factionScanScale + fidHeadYaw;
+    const idleScanPitch = Math.sin(elapsed * 0.66 * idleTempo + handle.bobPhase * 2.1) * 0.036 * idleLife + fidHeadPitch;
+    currentHeadScanYaw = idleScanYaw;
+
+    const hasLookTarget = Math.abs(lookYawOffset) > 0.005 && aimBlend < 0.25;
     const headYawTarget = hasLookTarget
       ? THREE.MathUtils.clamp(lookYawOffset * 0.72, -0.68, 0.68) + headYawOff
-      : base.headYaw + Math.sin(elapsed * 0.65 + handle.bobPhase * 1.7) * 0.075 * breathAmp + headYawOff;
+      : bHeadYaw + idleScanYaw * 0.76 + headYawOff;
     const spineYawTarget = hasLookTarget
-      ? base.spineYaw + THREE.MathUtils.clamp(lookYawOffset * 0.32, -0.3, 0.3) + spineYawOff
-      : base.spineYaw + Math.sin(elapsed * 0.45 + handle.bobPhase) * 0.02 * breathAmp + spineYawOff;
+      ? bSpineYaw + THREE.MathUtils.clamp(lookYawOffset * 0.32, -0.3, 0.3) + spineYawOff
+      : bSpineYaw + weightShift * 0.044 + idleScanYaw * 0.16 + fidSpineYaw + spineYawOff;
+    const spineRollTarget = bSpineRoll - idleHipRoll * 0.85 + spineRollOff;
 
     rig.spineGroup.rotation.x += (spinePitchTarget - rig.spineGroup.rotation.x) * actionBlend;
     rig.spineGroup.rotation.y += (spineYawTarget - rig.spineGroup.rotation.y) * actionBlend;
-    rig.spineGroup.rotation.z += (base.spineRoll + spineRollOff - rig.spineGroup.rotation.z) * actionBlend;
+    rig.spineGroup.rotation.z += (spineRollTarget - rig.spineGroup.rotation.z) * actionBlend;
     rig.headPivot.rotation.y += (headYawTarget - rig.headPivot.rotation.y) * actionBlend;
-    rig.headPivot.rotation.x += (base.headPitch + headPitchOff - rig.headPivot.rotation.x) * actionBlend;
+    rig.headPivot.rotation.x += (bHeadPitch - breath * 0.015 + idleScanPitch + headPitchOff - rig.headPivot.rotation.x) * actionBlend;
+    rig.headPivot.rotation.z += (bHeadRoll + idleScanYaw * 0.14 - rig.headPivot.rotation.z) * actionBlend;
 
     if (!base.isTwoHanded) {
-      rig.leftShoulderPivot.rotation.x += (base.lShoulderX + breathShift * 0.018 + lShX - rig.leftShoulderPivot.rotation.x) * actionBlend;
-      rig.leftShoulderPivot.rotation.y += (base.lShoulderY + lShY - rig.leftShoulderPivot.rotation.y) * actionBlend;
-      rig.leftShoulderPivot.rotation.z += (base.lShoulderZ + lShZ - rig.leftShoulderPivot.rotation.z) * actionBlend;
-      rig.leftElbowPivot.rotation.x += (base.lElbowX + lElbX - rig.leftElbowPivot.rotation.x) * actionBlend;
-      rig.rightShoulderPivot.rotation.x += (base.rShoulderX + breathShift * 0.015 + rShX - rig.rightShoulderPivot.rotation.x) * actionBlend;
-      rig.rightShoulderPivot.rotation.y += (base.rShoulderY + rShY - rig.rightShoulderPivot.rotation.y) * actionBlend;
-      rig.rightShoulderPivot.rotation.z += (base.rShoulderZ + rShZ - rig.rightShoulderPivot.rotation.z) * actionBlend;
-      rig.rightElbowPivot.rotation.x += (base.rElbowX + rElbX - rig.rightElbowPivot.rotation.x) * actionBlend;
+      rig.leftShoulderPivot.rotation.x += (bLShX + breathLag * 0.032 + fidLShX + lShX - rig.leftShoulderPivot.rotation.x) * actionBlend;
+      rig.leftShoulderPivot.rotation.y += (bLShY + lShY - rig.leftShoulderPivot.rotation.y) * actionBlend;
+      rig.leftShoulderPivot.rotation.z += (bLShZ + breath * 0.02 + lShZ - rig.leftShoulderPivot.rotation.z) * actionBlend;
+      rig.leftElbowPivot.rotation.x += (bLElbX - breathLag * 0.024 + lElbX - rig.leftElbowPivot.rotation.x) * actionBlend;
+      rig.leftElbowPivot.rotation.z += (bLElbZ - rig.leftElbowPivot.rotation.z) * actionBlend;
+      rig.rightShoulderPivot.rotation.x += (bRShX + breathLag * 0.028 + fidRShX + rShX - rig.rightShoulderPivot.rotation.x) * actionBlend;
+      rig.rightShoulderPivot.rotation.y += (bRShY + rShY - rig.rightShoulderPivot.rotation.y) * actionBlend;
+      rig.rightShoulderPivot.rotation.z += (bRShZ - breath * 0.02 + rShZ - rig.rightShoulderPivot.rotation.z) * actionBlend;
+      rig.rightElbowPivot.rotation.x += (bRElbX - breathLag * 0.02 + fidRElbX + rElbX - rig.rightElbowPivot.rotation.x) * actionBlend;
+      rig.rightElbowPivot.rotation.z += (bRElbZ - rig.rightElbowPivot.rotation.z) * actionBlend;
     } else {
-      // Keep two-handed foregrip welded by pitching both shoulders in unison
-      rig.leftShoulderPivot.rotation.x += (base.lShoulderX + lShX - rig.leftShoulderPivot.rotation.x) * actionBlend;
-      rig.leftShoulderPivot.rotation.y += (base.lShoulderY - rig.leftShoulderPivot.rotation.y) * actionBlend;
-      rig.leftShoulderPivot.rotation.z += (base.lShoulderZ - rig.leftShoulderPivot.rotation.z) * actionBlend;
-      rig.leftElbowPivot.rotation.x += (base.lElbowX - rig.leftElbowPivot.rotation.x) * actionBlend;
-      rig.rightShoulderPivot.rotation.x += (base.rShoulderX + rShX - rig.rightShoulderPivot.rotation.x) * actionBlend;
-      rig.rightShoulderPivot.rotation.y += (base.rShoulderY - rig.rightShoulderPivot.rotation.y) * actionBlend;
-      rig.rightShoulderPivot.rotation.z += (base.rShoulderZ - rig.rightShoulderPivot.rotation.z) * actionBlend;
-      rig.rightElbowPivot.rotation.x += (base.rElbowX - rig.rightElbowPivot.rotation.x) * actionBlend;
+      // Keep two-handed foregrip welded in unison during breathing, weapon-heft fidgets, and Aim/Shoot transitions!
+      const dualLift = breathLag * 0.022 + fidRShX;
+      rig.leftShoulderPivot.rotation.x += (bLShX + dualLift + lShX - rig.leftShoulderPivot.rotation.x) * actionBlend;
+      rig.leftShoulderPivot.rotation.y += (bLShY - rig.leftShoulderPivot.rotation.y) * actionBlend;
+      rig.leftShoulderPivot.rotation.z += (bLShZ - rig.leftShoulderPivot.rotation.z) * actionBlend;
+      rig.leftElbowPivot.rotation.x += (bLElbX - rig.leftElbowPivot.rotation.x) * actionBlend;
+      rig.leftElbowPivot.rotation.z += (bLElbZ - rig.leftElbowPivot.rotation.z) * actionBlend;
+      rig.rightShoulderPivot.rotation.x += (bRShX + dualLift + rShX - rig.rightShoulderPivot.rotation.x) * actionBlend;
+      rig.rightShoulderPivot.rotation.y += (bRShY - rig.rightShoulderPivot.rotation.y) * actionBlend;
+      rig.rightShoulderPivot.rotation.z += (bRShZ - rig.rightShoulderPivot.rotation.z) * actionBlend;
+      rig.rightElbowPivot.rotation.x += (bRElbX - rig.rightElbowPivot.rotation.x) * actionBlend;
+      rig.rightElbowPivot.rotation.z += (bRElbZ - rig.rightElbowPivot.rotation.z) * actionBlend;
     }
 
-    handle.weaponMountRight.rotation.x += (base.wMountRX + wRX - handle.weaponMountRight.rotation.x) * actionBlend;
-    handle.weaponMountRight.rotation.y += (base.wMountRY + wRY - handle.weaponMountRight.rotation.y) * actionBlend;
-    handle.weaponMountRight.rotation.z += (base.wMountRZ + wRZ - handle.weaponMountRight.rotation.z) * actionBlend;
-    handle.weaponMountLeft.rotation.x += (base.wMountLX + wLX - handle.weaponMountLeft.rotation.x) * actionBlend;
+    // Drive sculpted gripping wrists smoothly to match Idle carry or straight-forward Aim alignment!
+    rig.leftWristPivot.rotation.x += (bLWrX - rig.leftWristPivot.rotation.x) * actionBlend;
+    rig.leftWristPivot.rotation.y += (bLWrY - rig.leftWristPivot.rotation.y) * actionBlend;
+    rig.leftWristPivot.rotation.z += (bLWrZ - rig.leftWristPivot.rotation.z) * actionBlend;
+    rig.rightWristPivot.rotation.x += (bRWrX - rig.rightWristPivot.rotation.x) * actionBlend;
+    rig.rightWristPivot.rotation.y += (bRWrY - rig.rightWristPivot.rotation.y) * actionBlend;
+    rig.rightWristPivot.rotation.z += (bRWrZ - rig.rightWristPivot.rotation.z) * actionBlend;
+
+    // Gimbal-free quaternion slerp from Idle weapon carry -> exact straight-forward (+Z) Aim/Shoot + recoil kick!
+    if (aimData && aimBlend > 0.001) {
+      _animQuatTarget.slerpQuaternions(base.baseWMountRQ, aimData.wMountRQ, aimBlend);
+    } else {
+      _animQuatTarget.copy(base.baseWMountRQ);
+    }
+    if (Math.abs(wRX) + Math.abs(wRY) + Math.abs(wRZ) + Math.abs(fidWRZ) > 0.0005) {
+      _animEulerDelta.set(wRX, wRY, fidWRZ * (1 - aimBlend) + wRZ);
+      _animQuatDelta.setFromEuler(_animEulerDelta);
+      _animQuatTarget.multiply(_animQuatDelta);
+    }
+    handle.weaponMountRight.quaternion.slerp(_animQuatTarget, actionBlend);
+
+    if (aimData?.wMountLQ && aimBlend > 0.001) {
+      _animQuatTarget.slerpQuaternions(base.baseWMountLQ, aimData.wMountLQ, aimBlend);
+    } else {
+      _animQuatTarget.copy(base.baseWMountLQ);
+    }
+    if (Math.abs(wLX) > 0.0005) {
+      _animEulerDelta.set(wLX, 0, 0);
+      _animQuatDelta.setFromEuler(_animEulerDelta);
+      _animQuatTarget.multiply(_animQuatDelta);
+    }
+    handle.weaponMountLeft.quaternion.slerp(_animQuatTarget, actionBlend);
+  }
+
+  // Secondary 23-bone organic polish: chest expansion, neck lead-follow, clavicle breath,
+  // and spring-damped capeLower + leg-clearing coatTailL/coatTailR (active during BOTH walk & idle!)
+  if (handle.skeleton) {
+    const chestBone = handle.skeleton.bones[2];
+    const neckBone = handle.skeleton.bones[3];
+    const clavLBone = handle.skeleton.bones[5];
+    const clavRBone = handle.skeleton.bones[9];
+    const capeLowerBone = handle.skeleton.bones[20];
+    const coatTailLBone = handle.skeleton.bones[21];
+    const coatTailRBone = handle.skeleton.bones[22];
+
+    const chestBreath = isMoving
+      ? Math.sin(walkPhase) * 0.015
+      : currentBreath * 0.028 * (1 - aimBlend * 0.85);
+
+    if (chestBone) {
+      // Keep chest bone steady during straight-forward Aim/Shoot so barrel stays laser-locked along +Z!
+      const chestSteady = isMoving ? 1.0 : 1.0 - aimBlend * 0.88;
+      const targetChestX = (isMoving ? 0.085 : 0) + chestBreath + spinePitchOff * 0.14;
+      const targetChestY = isMoving
+        ? currentSprintDiff * (base.isTwoHanded ? 0.065 : 0.115)
+        : (currentHeadScanYaw * 0.12 + spineYawOff * 0.14) * chestSteady;
+      chestBone.rotation.x += (targetChestX - chestBone.rotation.x) * actionBlend;
+      chestBone.rotation.y += (targetChestY - chestBone.rotation.y) * actionBlend;
+    }
+    if (neckBone) {
+      const targetNeckX = (isMoving ? -0.065 : 0) - chestBreath * 0.55;
+      const targetNeckY = isMoving ? -currentSprintDiff * 0.055 : currentHeadScanYaw * 0.28 * (1 - aimBlend * 0.8);
+      neckBone.rotation.x += (targetNeckX - neckBone.rotation.x) * actionBlend;
+      neckBone.rotation.y += (targetNeckY - neckBone.rotation.y) * actionBlend;
+    }
+    if (clavLBone && clavRBone && !base.isTwoHanded) {
+      const clavLift = chestBreath * 0.72;
+      clavLBone.rotation.z += (clavLift - clavLBone.rotation.z) * actionBlend;
+      clavRBone.rotation.z += (-clavLift - clavRBone.rotation.z) * actionBlend;
+    }
+
+    const dtSpring = Math.min(delta, 0.04);
+    const strideVal = cloth ? cloth.smoothStride : isMoving ? 0.9 : 0;
+    const turnVal = cloth ? cloth.smoothTurn : 0;
+    const kickVal = cloth ? cloth.smoothKick : 0;
+    const clothWaveLag1 = Math.sin(elapsed * 2.35 + handle.bobPhase - 0.9);
+    const clothWaveLag2 = Math.sin(elapsed * 4.1 + handle.bobPhase * 1.4 - 1.25);
+
+    if (capeLowerBone) {
+      const targetLowerX =
+        0.075 * clothWaveLag1 +
+        0.042 * clothWaveLag2 +
+        strideVal * 0.34 +
+        kickVal * 0.28;
+      const targetLowerZ =
+        turnVal * 0.34 +
+        0.048 * clothWaveLag2 +
+        (isMoving ? Math.sin(walkPhase - 0.75) * 0.085 : 0);
+      if (cloth) {
+        const vX = ((cloth.capeLowerVelX ?? 0) + (targetLowerX - capeLowerBone.rotation.x) * 28 * dtSpring) * Math.exp(-5.4 * dtSpring);
+        const vZ = ((cloth.capeLowerVelZ ?? 0) + (targetLowerZ - capeLowerBone.rotation.z) * 24 * dtSpring) * Math.exp(-5.0 * dtSpring);
+        cloth.capeLowerVelX = vX;
+        cloth.capeLowerVelZ = vZ;
+        capeLowerBone.rotation.x += vX * dtSpring;
+        capeLowerBone.rotation.z += vZ * dtSpring;
+      } else {
+        capeLowerBone.rotation.x += (targetLowerX - capeLowerBone.rotation.x) * actionBlend;
+        capeLowerBone.rotation.z += (targetLowerZ - capeLowerBone.rotation.z) * actionBlend;
+      }
+    }
+
+    if (coatTailLBone && coatTailRBone) {
+      // Actively part & lift split coat/apron/skirt panels around advancing thighs + trail with stride/wind/turn!
+      const lThighFwd = Math.max(0, -rig.leftHipPivot.rotation.x);
+      const rThighFwd = Math.max(0, -rig.rightHipPivot.rotation.x);
+      const lThighBack = Math.max(0, rig.leftHipPivot.rotation.x);
+      const rThighBack = Math.max(0, rig.rightHipPivot.rotation.x);
+      const windX = 0.045 * clothWaveLag1 + 0.025 * clothWaveLag2;
+      const tailBaseX = strideVal * 0.24 + kickVal * 0.2 + windX;
+
+      const targetLX = tailBaseX - lThighFwd * 0.38 + lThighBack * 0.22;
+      const targetLZ = -0.06 - lThighFwd * 0.62 + turnVal * 0.22 + 0.028 * clothWaveLag2;
+      const targetRX = tailBaseX - rThighFwd * 0.38 + rThighBack * 0.22;
+      const targetRZ = 0.06 + rThighFwd * 0.62 + turnVal * 0.22 + 0.028 * clothWaveLag2;
+
+      if (cloth) {
+        const vLX = ((cloth.tailLVelX ?? 0) + (targetLX - coatTailLBone.rotation.x) * 34 * dtSpring) * Math.exp(-6.2 * dtSpring);
+        const vLZ = ((cloth.tailLVelZ ?? 0) + (targetLZ - coatTailLBone.rotation.z) * 34 * dtSpring) * Math.exp(-6.2 * dtSpring);
+        const vRX = ((cloth.tailRVelX ?? 0) + (targetRX - coatTailRBone.rotation.x) * 34 * dtSpring) * Math.exp(-6.2 * dtSpring);
+        const vRZ = ((cloth.tailRVelZ ?? 0) + (targetRZ - coatTailRBone.rotation.z) * 34 * dtSpring) * Math.exp(-6.2 * dtSpring);
+        cloth.tailLVelX = vLX;
+        cloth.tailLVelZ = vLZ;
+        cloth.tailRVelX = vRX;
+        cloth.tailRVelZ = vRZ;
+        coatTailLBone.rotation.x += vLX * dtSpring;
+        coatTailLBone.rotation.z += vLZ * dtSpring;
+        coatTailRBone.rotation.x += vRX * dtSpring;
+        coatTailRBone.rotation.z += vRZ * dtSpring;
+      } else {
+        coatTailLBone.rotation.x += (targetLX - coatTailLBone.rotation.x) * actionBlend;
+        coatTailLBone.rotation.z += (targetLZ - coatTailLBone.rotation.z) * actionBlend;
+        coatTailRBone.rotation.x += (targetRX - coatTailRBone.rotation.x) * actionBlend;
+        coatTailRBone.rotation.z += (targetRZ - coatTailRBone.rotation.z) * actionBlend;
+      }
+    }
   }
 
   // Layer custom animated elements on humanoid rigs (hoverboard rings, thruster flames, servo-arms, warp tentacles, halos)
@@ -4698,21 +5525,29 @@ function buildBaseStorytelling(
   steelMat: THREE.Material,
   brassMat: THREE.Material,
   darkMat: THREE.Material,
-  geos: SculptedGeoBank
+  geos: SculptedGeoBank,
+  opts?: {
+    biomeId?: SectorBiomeId;
+    hasRangedWeapon?: boolean;
+    totalKills?: number;
+    boneMat?: THREE.Material;
+    hazardMat?: THREE.Material;
+    biomeGlowMat?: THREE.Material;
+  }
 ): THREE.Group {
   const g = new THREE.Group();
   const y = 0.088;
 
   if (decorIndex === 0) {
-    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.28, 28), steelMat);
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.28, 16), steelMat);
     pipe.rotation.z = Math.PI / 2;
     pipe.rotation.y = 0.45;
     pipe.position.set(-baseRadius * 0.44, y + 0.03, baseRadius * 0.36);
-    const pipe2 = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 20), brassMat);
+    const pipe2 = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 12), brassMat);
     pipe2.rotation.z = Math.PI / 2;
     pipe2.rotation.y = 0.45;
     pipe2.position.set(-baseRadius * 0.36, y + 0.02, baseRadius * 0.48);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.012, 12, 24), brassMat);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.012, 8, 16), brassMat);
     ring.rotation.y = 0.45 + Math.PI / 2;
     ring.position.set(-baseRadius * 0.34, y + 0.03, baseRadius * 0.31);
     const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.045, 0.11), darkMat);
@@ -4720,13 +5555,13 @@ function buildBaseStorytelling(
     clamp.position.set(-baseRadius * 0.48, y + 0.022, baseRadius * 0.38);
     g.add(pipe, pipe2, ring, clamp);
   } else if (decorIndex === 1) {
-    const rockA = new THREE.Mesh(new THREE.DodecahedronGeometry(0.075, 2), darkMat);
+    const rockA = new THREE.Mesh(new THREE.DodecahedronGeometry(0.075, 1), darkMat);
     rockA.scale.set(1.2, 0.6, 0.9);
     rockA.position.set(baseRadius * 0.44, y + 0.03, -baseRadius * 0.36);
-    const rockB = new THREE.Mesh(new THREE.DodecahedronGeometry(0.048, 2), steelMat);
+    const rockB = new THREE.Mesh(new THREE.DodecahedronGeometry(0.048, 1), steelMat);
     rockB.scale.set(1.0, 0.5, 1.1);
     rockB.position.set(baseRadius * 0.3, y + 0.018, -baseRadius * 0.44);
-    const rebar = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.2, 10), brassMat);
+    const rebar = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.2, 8), brassMat);
     rebar.rotation.z = 1.1;
     rebar.position.set(baseRadius * 0.48, y + 0.05, -baseRadius * 0.32);
     const rockC = new THREE.Mesh(new THREE.DodecahedronGeometry(0.032, 1), darkMat);
@@ -4740,13 +5575,6 @@ function buildBaseStorytelling(
     tread.rotation.y = 0.35;
     tread.position.set(baseRadius * 0.34, y + 0.012, baseRadius * 0.36);
     g.add(plate, tread);
-    for (let i = 0; i < 5; i++) {
-      const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.034, 14), brassMat);
-      shell.rotation.z = Math.PI / 2;
-      shell.rotation.y = i * 1.15;
-      shell.position.set(-baseRadius * 0.38 + i * 0.04, y + 0.01, baseRadius * 0.4 - i * 0.026);
-      g.add(shell);
-    }
   } else if (decorIndex === 3) {
     const girder = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.032, 0.072), darkMat);
     girder.rotation.y = -0.5;
@@ -4754,28 +5582,108 @@ function buildBaseStorytelling(
     const flange = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.012, 0.105), steelMat);
     flange.rotation.y = -0.5;
     flange.position.set(-baseRadius * 0.36, y + 0.032, -baseRadius * 0.36);
-    const skull = new THREE.Mesh(
-      geos.skullCharm,
-      new THREE.MeshStandardMaterial({ color: 0xd8d0c0, roughness: 0.72 })
-    );
+    const skull = new THREE.Mesh(geos.skullCharm, opts?.boneMat ?? steelMat);
     skull.scale.setScalar(1.25);
     skull.position.set(baseRadius * 0.44, y + 0.038, baseRadius * 0.28);
     skull.rotation.set(-0.2, -0.6, 0.2);
     g.add(girder, flange, skull);
   } else {
-    const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.022, 28), darkMat);
+    const hatch = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.022, 16), darkMat);
     hatch.position.set(-baseRadius * 0.36, y + 0.01, -baseRadius * 0.36);
-    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.012, 12, 24), brassMat);
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.012, 8, 16), brassMat);
     wheel.rotation.x = Math.PI / 2;
     wheel.position.set(-baseRadius * 0.36, y + 0.03, -baseRadius * 0.36);
-    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 10), steelMat);
+    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 8), steelMat);
     spoke.rotation.z = Math.PI / 2;
     spoke.position.set(-baseRadius * 0.36, y + 0.03, -baseRadius * 0.36);
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.026, 0.055), steelMat);
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.026, 0.055), opts?.hazardMat ?? steelMat);
     curb.rotation.y = 0.6;
     curb.position.set(baseRadius * 0.38, y + 0.013, baseRadius * 0.34);
     g.add(hatch, wheel, spoke, curb);
   }
+
+  // Hazard chevron deck curb strip on alternating scenic bases
+  if (opts?.hazardMat && decorIndex !== 4) {
+    const hazardStrip = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.014, 0.052), opts.hazardMat);
+    hazardStrip.rotation.y = decorIndex % 2 === 0 ? -0.42 : 0.55;
+    hazardStrip.position.set(
+      decorIndex % 2 === 0 ? baseRadius * 0.36 : -baseRadius * 0.36,
+      y + 0.007,
+      decorIndex % 2 === 0 ? -baseRadius * 0.38 : baseRadius * 0.38
+    );
+    g.add(hazardStrip);
+  }
+
+  // Spent brass shell casings scattered on 32mm base for ranged fighters
+  if (opts?.hasRangedWeapon) {
+    const shellCount = decorIndex === 2 ? 6 : 4;
+    for (let i = 0; i < shellCount; i++) {
+      const shell = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.036, 8), brassMat);
+      shell.rotation.z = Math.PI / 2;
+      shell.rotation.y = i * 1.28 + decorIndex * 0.5;
+      const angle = 0.65 + i * 0.52 + decorIndex * 0.4;
+      const dist = baseRadius * (0.48 + (i % 2) * 0.16);
+      shell.position.set(Math.cos(angle) * dist, y + 0.011, Math.sin(angle) * dist);
+      g.add(shell);
+    }
+  }
+
+  // Biome-matched scenic ground accent (puddles, slag cinders, fungal caps, data conduit)
+  const biomeId = opts?.biomeId;
+  if (opts?.biomeGlowMat && biomeId) {
+    if (biomeId === 'sump_docks' || biomeId === 'promethium_refinery') {
+      const puddle = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.008, 12), opts.biomeGlowMat);
+      puddle.scale.set(1.25, 1, 0.8);
+      puddle.position.set(-baseRadius * 0.28, y + 0.005, -baseRadius * 0.34);
+      g.add(puddle);
+    } else if (biomeId === 'slag_foundry') {
+      for (let c = 0; c < 3; c++) {
+        const ember = new THREE.Mesh(new THREE.DodecahedronGeometry(0.026 + c * 0.006, 0), opts.biomeGlowMat);
+        ember.scale.set(1.1, 0.55, 0.9);
+        ember.position.set(
+          baseRadius * (0.34 - c * 0.11),
+          y + 0.012,
+          -baseRadius * (0.28 + (c % 2) * 0.14)
+        );
+        g.add(ember);
+      }
+    } else if (biomeId === 'fungal_warren') {
+      for (let m = 0; m < 3; m++) {
+        const stemH = 0.045 + m * 0.018;
+        const mx = -baseRadius * 0.44 + m * 0.07;
+        const mz = -baseRadius * 0.24 - (m % 2) * 0.08;
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.013, stemH, 6), darkMat);
+        stem.position.set(mx, y + stemH * 0.5, mz);
+        const cap = new THREE.Mesh(
+          new THREE.SphereGeometry(0.024 + m * 0.006, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
+          opts.biomeGlowMat
+        );
+        cap.position.set(mx, y + stemH, mz);
+        g.add(stem, cap);
+      }
+    } else if (biomeId === 'archeotech_vault') {
+      const conduit = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.008, 0.032), opts.biomeGlowMat);
+      conduit.rotation.y = 0.75;
+      conduit.position.set(-baseRadius * 0.22, y + 0.006, baseRadius * 0.36);
+      g.add(conduit);
+    } else if (biomeId === 'underhive_bazaar') {
+      const canister = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.085, 10), opts.biomeGlowMat);
+      canister.rotation.z = 0.18;
+      canister.position.set(-baseRadius * 0.44, y + 0.042, -baseRadius * 0.22);
+      g.add(canister);
+    }
+  }
+
+  // Veteran Kill-Tally Brass Notches stamped along the front-right base rim
+  const killCount = Math.min(5, Math.max(0, opts?.totalKills ?? 0));
+  for (let k = 0; k < killCount; k++) {
+    const theta = 0.36 + k * 0.14;
+    const notch = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.032, 0.024), brassMat);
+    notch.position.set(Math.sin(theta) * baseRadius * 1.01, 0.056, Math.cos(theta) * baseRadius * 1.01);
+    notch.rotation.y = theta;
+    g.add(notch);
+  }
+
   return g;
 }
 
@@ -4934,7 +5842,9 @@ function mountFighterWeaponsAndPose(
 export function createFighterMiniature(
   fighter: SkirmishFighter,
   baseAlbedoTex?: THREE.CanvasTexture,
-  detailTier: ModelDetailTier = resolveStaticDetailTier(loadModelDetailPref(), 'standard')
+  detailTier: ModelDetailTier = resolveStaticDetailTier(loadModelDetailPref(), 'standard'),
+  biomeId?: SectorBiomeId,
+  options?: CreateFighterMiniatureOptions
 ): MiniatureHandle {
   const house = HOUSES[fighter.houseId];
   const baseProfile = HOUSE_PROFILES[fighter.houseId];
@@ -5311,15 +6221,15 @@ export function createFighterMiniature(
       : isBruteRole
       ? 1.3
       : isLeader
-      ? 1.1
+      ? 1.13
       : isChampion
-      ? 1.06
+      ? 1.07
       : isSpecialist
-      ? 1.02
+      ? 1.03
       : isProspect
-      ? 0.99
+      ? 0.96
       : isJuve
-      ? 0.91
+      ? 0.86
       : 1.0;
   const roleWidth =
     bruteVariant || (isBruteRole && abhuman === 'ogryn')
@@ -5327,9 +6237,13 @@ export function createFighterMiniature(
       : isBruteRole
       ? 1.24
       : isLeader
-      ? 1.06
-      : isJuve
+      ? 1.09
+      : isChampion
+      ? 1.08
+      : isProspect
       ? 0.92
+      : isJuve
+      ? 0.86
       : 1.0;
 
   const heightScale =
@@ -5341,7 +6255,15 @@ export function createFighterMiniature(
     isBruteRole || abhuman === 'ogryn'
       ? 0.56
       : isLeader
-      ? 0.46
+      ? 0.48
+      : isChampion
+      ? 0.44
+      : isSpecialist
+      ? 0.41
+      : isProspect
+      ? 0.38
+      : isJuve
+      ? 0.36
       : profile.avgWidth > 1.2
       ? 0.44
       : 0.4;
@@ -5365,13 +6287,35 @@ export function createFighterMiniature(
     smoothKick: 0,
     lastYaw: fighter.facing,
     yawInitialized: false,
+    capeVelX: 0,
+    capeVelZ: 0,
+    capeLowerVelX: 0,
+    capeLowerVelZ: 0,
+    tailLVelX: 0,
+    tailLVelZ: 0,
+    tailRVelX: 0,
+    tailRVelZ: 0,
   };
   const clothPivots: THREE.Group[] = [];
   const detailPropsNodes: THREE.Object3D[] = [];
 
-  // --- HIGH-CONTRAST TACTICAL MINIATURE SHADER ('EAVY METAL ZENITHAL + CURVATURE + TEAM-KEYED RIM + GPU CLOTH WAVE) ---
-  // Injects crisp top-down zenithal sculpt contrast, curvature edge-drybrush, cavity wash, team-keyed Fresnel rim,
-  // and optional pinned-seam GPU cloth ripple into MeshStandardMaterial while preserving full PBR shadows & normal maps.
+  // --- TABLETOP PAINT SHADER v4 ('EAVY METAL ZENITHAL + METALLIC EDGE-CHIPPING + RECESS WASH + BIOME BOOT GRIME) ---
+  // Injects crisp zenithal sculpt contrast, metallic/drybrush edge-wear, Nuln/Agrax cavity wash, biome-tinted boot dust,
+  // roughness edge contrast, team-keyed Fresnel rim, and optional GPU cloth ripple with ZERO extra draw calls.
+  const biomeProfile = getBiomeProfile(biomeId);
+  const injuryCount = fighter.lastingInjuries?.length ?? 0;
+  const totalKills = (fighter.careerKills ?? 0) + (fighter.killsThisBattle ?? 0);
+  const veteranTier: 0 | 1 | 2 =
+    (fighter.advances ?? 0) >= 2 || fighter.xp >= 10 || totalKills >= 3
+      ? 2
+      : (fighter.advances ?? 0) >= 1 || fighter.xp >= 5 || totalKills >= 1
+      ? 1
+      : 0;
+  const battleScarLevel: 0 | 1 | 2 = injuryCount > 0 ? 2 : veteranTier >= 1 ? 1 : 0;
+  const wearLevel = Math.min(1.0, 0.3 + veteranTier * 0.25 + injuryCount * 0.28);
+  const [grimeR, grimeG, grimeB] = biomeProfile.grimeHex;
+  const grimeVecLiteral = `vec3(${grimeR.toFixed(3)}, ${grimeG.toFixed(3)}, ${grimeB.toFixed(3)})`;
+
   const isPlayerTeam = fighter.team === 'player';
   const teamRimHigh = isPlayerTeam ? 'vec3(1.00, 0.80, 0.42)' : 'vec3(1.00, 0.42, 0.46)';
   const teamRimLow = isPlayerTeam ? 'vec3(0.36, 0.72, 0.96)' : 'vec3(0.62, 0.28, 0.42)';
@@ -5381,13 +6325,17 @@ export function createFighterMiniature(
     zenStrength = 0.46,
     edgeStrength = 0.64,
     rimStrength = 0.34,
-    isFlowingCloth = false
+    isFlowingCloth = false,
+    isMetallicWear = false
   ): THREE.MeshStandardMaterial => {
     mat.vertexColors = true;
     const teamTag = isPlayerTeam ? 'p' : 'r';
     const tierTag = isLowDetail ? 'lo' : 'hi';
     const clothTag = isFlowingCloth && !isLowDetail ? 'cloth' : 'rigid';
-    const key = `mini_paint_v3_${tierTag}_${teamTag}_${clothTag}_${Math.round(zenStrength * 100)}_${Math.round(edgeStrength * 100)}_${Math.round(rimStrength * 100)}`;
+    const metalTag = isMetallicWear ? 'm' : 'n';
+    const wearTag = Math.round(wearLevel * 10);
+    const biomeTag = biomeId ?? 'def';
+    const key = `mini_paint_v4_${tierTag}_${teamTag}_${clothTag}_${metalTag}_${wearTag}_${biomeTag}_${Math.round(zenStrength * 100)}_${Math.round(edgeStrength * 100)}_${Math.round(rimStrength * 100)}`;
     mat.customProgramCacheKey = () => key;
     mat.onBeforeCompile = (shader) => {
       const enableClothWave = isFlowingCloth && !isLowDetail;
@@ -5413,13 +6361,15 @@ uniform float uClothPhase;`
           `#include <common>
 ${clothVertUniforms}
 varying vec3 vMiniWorldNormal;
-varying vec3 vMiniViewPos;`
+varying vec3 vMiniViewPos;
+varying float vMiniWorldY;`
         )
         .replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
 vMiniWorldNormal = normalize((modelMatrix * vec4(objectNormal, 0.0)).xyz);
-vMiniViewPos = -mvPosition.xyz;`
+vMiniViewPos = -mvPosition.xyz;
+vMiniWorldY = (modelMatrix * vec4(transformed, 1.0)).y;`
         );
 
       if (enableClothWave) {
@@ -5442,25 +6392,50 @@ vMiniViewPos = -mvPosition.xyz;`
         );
       }
 
+      const wearEdgeBoost = (0.24 + wearLevel * 0.22).toFixed(3);
+      const grimeStrength = (0.22 + wearLevel * 0.16).toFixed(3);
+      const edgeTintCode = isMetallicWear
+        ? `diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.80, 0.84), clamp(edgeHighlight * ${wearEdgeBoost}, 0.0, 0.62));`
+        : `diffuseColor.rgb += vec3(edgeHighlight * 0.24);`;
+
       const colorSnippet = isLowDetail
         ? `#include <color_fragment>
 {
   vec3 miniWN = normalize(vMiniWorldNormal);
   float zen = clamp(miniWN.y * 0.5 + 0.5, 0.0, 1.0);
   float zenMul = mix(1.0 - ${zenStrength.toFixed(3)} * 0.50, 1.0 + ${zenStrength.toFixed(3)} * 0.34, smoothstep(0.14, 0.90, zen));
-  diffuseColor.rgb *= zenMul;
+  float deckH = mod(max(0.0, vMiniWorldY + 0.02), 1.65);
+  float bootGrime = (1.0 - smoothstep(0.08, 0.46, deckH)) * ${grimeStrength};
+  diffuseColor.rgb = mix(diffuseColor.rgb * zenMul, ${grimeVecLiteral}, bootGrime * 0.65);
 }`
         : `#include <color_fragment>
+float miniEdgeChip = 0.0;
+float miniBootGrime = 0.0;
 {
   vec3 miniWN = normalize(vMiniWorldNormal);
   float zen = clamp(miniWN.y * 0.5 + 0.5, 0.0, 1.0);
   float zenMul = mix(1.0 - ${zenStrength.toFixed(3)} * 0.54, 1.0 + ${zenStrength.toFixed(3)} * 0.38, smoothstep(0.14, 0.88, zen));
   vec3 dNdx = dFdx(miniWN);
   vec3 dNdy = dFdy(miniWN);
-  float curv = clamp((length(dNdx) + length(dNdy)) * 1.22, 0.0, 1.0);
-  float edgeHighlight = smoothstep(0.15, 0.64, curv) * ${edgeStrength.toFixed(3)} * (0.46 + 0.54 * zen);
-  float cavityShade = smoothstep(0.04, 0.30, curv) * (1.0 - zen) * ${edgeStrength.toFixed(3)} * 0.44;
-  diffuseColor.rgb = diffuseColor.rgb * (zenMul - cavityShade) + vec3(edgeHighlight * 0.28);
+  float curv = clamp((length(dNdx) + length(dNdy)) * 1.28, 0.0, 1.0);
+  float edgeHighlight = smoothstep(0.14, 0.62, curv) * ${edgeStrength.toFixed(3)} * (0.48 + 0.52 * zen);
+  miniEdgeChip = edgeHighlight;
+  float cavityShade = smoothstep(0.04, 0.32, curv) * (1.0 - zen) * ${edgeStrength.toFixed(3)} * 0.48;
+  // Nuln/Agrax warm-dark recess wash
+  diffuseColor.rgb = mix(diffuseColor.rgb * zenMul, diffuseColor.rgb * vec3(0.32, 0.26, 0.22), clamp(cavityShade, 0.0, 0.68));
+  ${edgeTintCode}
+  // Biome-tinted dust & sump grime rising softly from boots up to knees
+  float deckH = mod(max(0.0, vMiniWorldY + 0.02), 1.65);
+  miniBootGrime = (1.0 - smoothstep(0.08, 0.44, deckH)) * ${grimeStrength} * (0.65 + 0.35 * (1.0 - zen));
+  diffuseColor.rgb = mix(diffuseColor.rgb, ${grimeVecLiteral}, clamp(miniBootGrime, 0.0, 0.52));
+}`;
+
+      const roughSnippet = isLowDetail
+        ? `#include <roughnessmap_fragment>`
+        : `#include <roughnessmap_fragment>
+{
+  roughnessFactor = clamp(roughnessFactor * (1.0 - miniEdgeChip * ${isMetallicWear ? '0.38' : '0.16'}), 0.14, 1.0);
+  roughnessFactor = mix(roughnessFactor, 0.94, clamp(miniBootGrime * 0.85, 0.0, 0.72));
 }`;
 
       shader.fragmentShader = shader.fragmentShader
@@ -5468,9 +6443,11 @@ vMiniViewPos = -mvPosition.xyz;`
           '#include <common>',
           `#include <common>
 varying vec3 vMiniWorldNormal;
-varying vec3 vMiniViewPos;`
+varying vec3 vMiniViewPos;
+varying float vMiniWorldY;`
         )
         .replace('#include <color_fragment>', colorSnippet)
+        .replace('#include <roughnessmap_fragment>', roughSnippet)
         .replace(
           '#include <dithering_fragment>',
           `{
@@ -5514,13 +6491,16 @@ varying vec3 vMiniViewPos;`
         : jitterHex(baseArmorHex, 0.015, 0.06, 0.04, rng).lerp(new THREE.Color(0x2e2a25), 0.06),
       map: surf.armorMap,
       normalMap: surf.armorNormal,
+      roughnessMap: surf.armorRoughness,
       normalScale: new THREE.Vector2(isSpyrer ? 0.55 : isCleanMetal ? 0.95 : 1.18, isSpyrer ? 0.55 : isCleanMetal ? 0.95 : 1.18),
-      roughness: isCleanMetal ? baseArmorRough : Math.min(0.72, baseArmorRough + 0.06),
+      roughness: isCleanMetal ? Math.min(0.65, baseArmorRough + 0.14) : Math.min(0.88, baseArmorRough + 0.2),
       metalness: isCleanMetal ? baseArmorMetal : Math.min(0.86, baseArmorMetal * 0.92),
     }),
     0.48,
-    0.76,
-    0.36
+    0.78,
+    0.36,
+    false,
+    true
   );
   const meshWeaveMat = applyMiniPaintShader(
     new THREE.MeshStandardMaterial({
@@ -5530,8 +6510,9 @@ varying vec3 vMiniViewPos;`
       ),
       map: surf.fabricMap,
       normalMap: surf.fabricNormal,
+      roughnessMap: surf.fabricRoughness,
       normalScale: new THREE.Vector2(1.2, 1.2),
-      roughness: isCleanMetal ? 0.42 : 0.58,
+      roughness: isCleanMetal ? 0.54 : 0.72,
       metalness: isCleanMetal ? 0.54 : 0.4,
     }),
     0.46,
@@ -5546,21 +6527,25 @@ varying vec3 vMiniViewPos;`
           : jitterHex(baseTrimHex, 0.015, 0.05, 0.04, rng).lerp(new THREE.Color(0x4a3b26), 0.08),
       map: isCorpseGrinder ? surf.armorMap : surf.metalMap,
       normalMap: isCorpseGrinder ? surf.armorNormal : surf.metalNormal,
+      roughnessMap: isCorpseGrinder ? surf.armorRoughness : surf.metalRoughness,
       normalScale: new THREE.Vector2(isCleanMetal ? 0.85 : 1.12, isCleanMetal ? 0.85 : 1.12),
-      roughness: isCorpseGrinder ? 0.62 : isCleanMetal ? 0.24 : 0.36,
-      metalness: isCorpseGrinder ? 0.22 : isCleanMetal ? 0.9 : 0.78,
+      roughness: isCorpseGrinder ? 0.72 : isCleanMetal ? 0.36 : 0.5,
+      metalness: isCorpseGrinder ? 0.22 : isCleanMetal ? 0.9 : 0.8,
     }),
     0.42,
-    0.82,
-    0.4
+    0.84,
+    0.4,
+    false,
+    !isCorpseGrinder
   );
   const clothMat = applyMiniPaintShader(
     new THREE.MeshStandardMaterial({
       color: jitterHex(profile.clothHex, 0.022, 0.08, 0.055, rng),
       map: surf.fabricMap,
       normalMap: surf.fabricNormal,
+      roughnessMap: surf.fabricRoughness,
       normalScale: new THREE.Vector2(1.25, 1.25),
-      roughness: 0.88,
+      roughness: 0.94,
       metalness: 0.04,
     }),
     0.52,
@@ -5573,8 +6558,9 @@ varying vec3 vMiniViewPos;`
       color: clothMat.color.clone(),
       map: surf.fabricMap,
       normalMap: surf.fabricNormal,
+      roughnessMap: surf.fabricRoughness,
       normalScale: new THREE.Vector2(1.25, 1.25),
-      roughness: 0.88,
+      roughness: 0.94,
       metalness: 0.04,
     }),
     0.52,
@@ -5587,8 +6573,9 @@ varying vec3 vMiniViewPos;`
       color: armorMat.color.clone(),
       map: surf.fabricMap,
       normalMap: surf.fabricNormal,
+      roughnessMap: surf.fabricRoughness,
       normalScale: new THREE.Vector2(1.15, 1.15),
-      roughness: 0.72,
+      roughness: 0.82,
       metalness: 0.14,
     }),
     0.48,
@@ -5603,8 +6590,9 @@ varying vec3 vMiniViewPos;`
       emissiveIntensity: 0.42,
       map: surf.fabricMap,
       normalMap: surf.fabricNormal,
+      roughnessMap: surf.fabricRoughness,
       normalScale: new THREE.Vector2(1.0, 1.0),
-      roughness: 0.62,
+      roughness: 0.72,
       metalness: 0.15,
     }),
     0.44,
@@ -5617,8 +6605,9 @@ varying vec3 vMiniViewPos;`
       color: jitterHex(profile.leatherHex, 0.018, 0.07, 0.05, rng),
       map: surf.leatherMap,
       normalMap: surf.leatherNormal,
+      roughnessMap: surf.leatherRoughness,
       normalScale: new THREE.Vector2(1.2, 1.2),
-      roughness: 0.74,
+      roughness: 0.86,
       metalness: 0.12,
     }),
     0.48,
@@ -5655,7 +6644,8 @@ varying vec3 vMiniViewPos;`
         traits.hairHex,
         baseAccentHex,
         traits.headVariant,
-        detailTier
+        detailTier,
+        battleScarLevel
       ),
       normalMap: surf.skinNormal,
       normalScale: new THREE.Vector2(0.42, 0.42),
@@ -5683,8 +6673,9 @@ varying vec3 vMiniViewPos;`
       color: 0x1b2028,
       map: surf.leatherMap,
       normalMap: surf.leatherNormal,
+      roughnessMap: surf.leatherRoughness,
       normalScale: new THREE.Vector2(1.05, 1.05),
-      roughness: isCleanMetal ? 0.54 : 0.7,
+      roughness: isCleanMetal ? 0.64 : 0.82,
       metalness: isCleanMetal ? 0.32 : 0.2,
     }),
     0.44,
@@ -5698,26 +6689,32 @@ varying vec3 vMiniViewPos;`
         : new THREE.Color(profile.metalHex).lerp(new THREE.Color(0x646870), 0.18),
       map: surf.metalMap,
       normalMap: surf.metalNormal,
+      roughnessMap: surf.metalRoughness,
       normalScale: new THREE.Vector2(isCleanMetal ? 0.9 : 1.2, isCleanMetal ? 0.9 : 1.2),
-      roughness: isCleanMetal ? 0.26 : 0.44,
-      metalness: isCleanMetal ? 0.88 : 0.74,
+      roughness: isCleanMetal ? 0.38 : 0.56,
+      metalness: isCleanMetal ? 0.88 : 0.76,
     }),
     0.4,
-    0.82,
-    0.38
+    0.84,
+    0.38,
+    false,
+    true
   );
   const darkSteelMat = applyMiniPaintShader(
     new THREE.MeshStandardMaterial({
       color: isCleanMetal ? 0x262d38 : 0x24262b,
       map: surf.metalMap,
       normalMap: surf.metalNormal,
+      roughnessMap: surf.metalRoughness,
       normalScale: new THREE.Vector2(isCleanMetal ? 0.95 : 1.22, isCleanMetal ? 0.95 : 1.22),
-      roughness: isCleanMetal ? 0.38 : 0.56,
-      metalness: isCleanMetal ? 0.8 : 0.58,
+      roughness: isCleanMetal ? 0.48 : 0.68,
+      metalness: isCleanMetal ? 0.8 : 0.62,
     }),
     0.44,
-    0.76,
-    0.34
+    0.78,
+    0.34,
+    false,
+    true
   );
   const boneMat = applyMiniPaintShader(
     new THREE.MeshStandardMaterial({
@@ -5961,6 +6958,21 @@ varying vec3 vMiniViewPos;`
   baseDeck.receiveShadow = true;
   group.add(baseDeck);
 
+  const baseHazardMat = new THREE.MeshStandardMaterial({
+    map: getHazardStripeTexture(),
+    roughness: 0.62,
+    metalness: 0.28,
+  });
+  const baseBiomeGlowMat = new THREE.MeshStandardMaterial({
+    color: biomeProfile.sumpColor,
+    emissive: biomeProfile.sumpColor,
+    emissiveIntensity: biomeId === 'underhive_bazaar' ? 0.45 : 0.95,
+    roughness: 0.28,
+    metalness: 0.25,
+  });
+  const hasRangedWeapon = fighter.weapons.some(
+    (w) => w.category === 'Ranged' || w.category === 'Pistol' || w.category === 'Heavy'
+  );
   const baseDecorGroup = isLowDetail
     ? new THREE.Group()
     : buildBaseStorytelling(
@@ -5969,7 +6981,15 @@ varying vec3 vMiniViewPos;`
         steelMat,
         trimMat,
         darkSteelMat,
-        geos
+        geos,
+        {
+          biomeId,
+          hasRangedWeapon,
+          totalKills,
+          boneMat,
+          hazardMat: baseHazardMat,
+          biomeGlowMat: baseBiomeGlowMat,
+        }
       );
   group.add(baseDecorGroup);
   if (!isLowDetail) {
@@ -6003,6 +7023,52 @@ varying vec3 vMiniViewPos;`
   facingChevron.scale.set(1.0, 1.0, 0.35);
   facingChevron.position.set(0, 0.056, baseRadius * 1.02);
   group.add(facingChevron);
+
+  // Tabletop Tier Rank Rim Accents on the Base Bevel (instant role readability from overhead zoom!)
+  if (isLeader) {
+    const bossRim = new THREE.Mesh(
+      new THREE.TorusGeometry(baseRadius * 0.965, 0.017, 10, isLowDetail ? 28 : 48),
+      trimMat
+    );
+    bossRim.rotation.x = Math.PI / 2;
+    bossRim.position.y = 0.098;
+    group.add(bossRim);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const stud = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 0), trimMat);
+      stud.position.set(Math.cos(a) * baseRadius * 0.96, 0.112, Math.sin(a) * baseRadius * 0.96);
+      group.add(stud);
+    }
+  } else if (isChampion) {
+    const champRim = new THREE.Mesh(
+      new THREE.TorusGeometry(baseRadius * 0.965, 0.013, 8, isLowDetail ? 24 : 44),
+      steelMat
+    );
+    champRim.rotation.x = Math.PI / 2;
+    champRim.position.y = 0.096;
+    group.add(champRim);
+    for (const side of [-1, 1] as const) {
+      const pip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.024, 0.032), trimMat);
+      pip.position.set(side * baseRadius * 0.95, 0.106, 0);
+      group.add(pip);
+    }
+  } else if (isSpecialist) {
+    for (const side of [-1, 1] as const) {
+      const techPip = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.02, 0.026), accentMat);
+      techPip.position.set(side * baseRadius * 0.42, 0.098, baseRadius * 0.87);
+      techPip.rotation.y = side * -0.45;
+      group.add(techPip);
+    }
+  } else if (isProspect) {
+    for (const side of [-1, 1] as const) {
+      const wing = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.09, 3), accentMat);
+      wing.rotation.x = Math.PI / 2;
+      wing.rotation.z = side * 0.48;
+      wing.scale.set(1, 1, 0.32);
+      wing.position.set(side * baseRadius * 0.34, 0.068, baseRadius * 0.94);
+      group.add(wing);
+    }
+  }
 
   const statusRingMat = new THREE.MeshBasicMaterial({
     color: fighter.team === 'player' ? 0xe89b2d : 0xef4444,
@@ -6269,6 +7335,255 @@ varying vec3 vMiniViewPos;`
     tacticalStepGroup.add(crateBlock, lidRim, strap);
   }
   bodyPivot.add(tacticalStepGroup);
+
+  // --- UNIFIED 23-BONE HEROIC HIGH-POLY SKINNEDMESH MINIATURE ROLLOUT (ALL 15 FACTIONS + HUMANOID BRUTES) ---
+  if (!options?.forceLegacy && !fighter.chaosSpawn) {
+    group.remove(bodyPivot);
+    const skinned = buildUniversalSkinnedRig(fighter, detailTier, {
+      headVariant: options?.headVariant,
+      equipment: options?.equipment,
+      biomeId,
+      variantSeed: options?.variantSeed,
+    });
+    const skScale = skinned.config.proportions.heightScale;
+    const skPivot = skinned.bodyPivot;
+    skPivot.position.y = 0.11;
+    skPivot.scale.setScalar(skScale);
+    group.add(skPivot);
+
+    // Move the sculpted tactical rubble/pipe/crate step onto the SkinnedMesh body pivot
+    bodyPivot.remove(tacticalStepGroup);
+    skPivot.add(tacticalStepGroup);
+
+    // Wire live GPU cloth wave uniforms + second-order spring cape/coat bones into MiniatureClothRig
+    const skClothRig: MiniatureClothRig = {
+      uniforms: skinned.clothUniforms,
+      capePivot: skinned.bones.capeUpper as unknown as THREE.Group,
+      capeBaseRotX: -0.02,
+      coatBaseRotX: 0,
+      frontTabardBaseRotX: -0.03,
+      backTabardBaseRotX: -0.04,
+      smoothStride: 0,
+      smoothTurn: 0,
+      smoothKick: 0,
+      lastYaw: fighter.facing,
+      yawInitialized: false,
+      capeVelX: 0,
+      capeVelZ: 0,
+      capeLowerVelX: 0,
+      capeLowerVelZ: 0,
+      tailLVelX: 0,
+      tailLVelZ: 0,
+      tailRVelX: 0,
+      tailRVelZ: 0,
+    };
+
+    const skPoseRig: MiniaturePoseRig = {
+      bodyPivot: skPivot,
+      hipsGroup: skinned.bones.pelvis as unknown as THREE.Group,
+      spineGroup: skinned.bones.spine as unknown as THREE.Group,
+      headPivot: skinned.bones.head as unknown as THREE.Group,
+      leftHipPivot: skinned.bones.thighL as unknown as THREE.Group,
+      leftKneePivot: skinned.bones.shinL as unknown as THREE.Group,
+      leftAnklePivot: skinned.bones.footL as unknown as THREE.Group,
+      rightHipPivot: skinned.bones.thighR as unknown as THREE.Group,
+      rightKneePivot: skinned.bones.shinR as unknown as THREE.Group,
+      rightAnklePivot: skinned.bones.footR as unknown as THREE.Group,
+      leftShoulderPivot: skinned.bones.upperArmL as unknown as THREE.Group,
+      leftElbowPivot: skinned.bones.forearmL as unknown as THREE.Group,
+      leftWristPivot: skinned.bones.handL as unknown as THREE.Group,
+      rightShoulderPivot: skinned.bones.upperArmR as unknown as THREE.Group,
+      rightElbowPivot: skinned.bones.forearmR as unknown as THREE.Group,
+      rightWristPivot: skinned.bones.handR as unknown as THREE.Group,
+      backSlingMount: skinned.backSlingMount,
+      hipHolsterMount: skinned.hipHolsterMount,
+      hipSheathMount: skinned.hipSheathMount,
+      tacticalStepGroup,
+      legH: skinned.legH,
+      baseHunch: skinned.config.proportions.hunch,
+      poseSeed: traits.poseSeed + (options?.variantSeed ?? 0) * 97,
+      preferStowedOffhand: traits.preferStowedOffhand,
+      headYaw: traits.headYaw + skinned.config.variance.stanceBias * 0.08,
+      headPitch: traits.headPitch,
+      houseId: fighter.houseId,
+      role: fighter.role,
+      spyrerRig,
+      clothRig: skClothRig,
+      idleTempo: skinned.config.variance.idleTempo,
+      headTiltAttitude: skinned.config.variance.headTiltAttitude,
+      stanceBias: skinned.config.variance.stanceBias,
+    };
+
+    const primaryWeaponSk =
+      fighter.weapons.find((w) => w.id === fighter.selectedWeaponId) || fighter.weapons[0];
+
+    mountFighterWeaponsAndPose(
+      {
+        weaponMountRight: skinned.weaponMountRight,
+        weaponMountLeft: skinned.weaponMountLeft,
+        accentHex: skinned.config.accentHex,
+        poseRig: skPoseRig,
+      },
+      fighter
+    );
+
+    // Leave chest bone at neutral rest right after IK so 2-handed foregrips stay pixel-locked;
+    // animateMiniatureRig layers subtle chest/neck/clavicle breathing dynamically!
+
+    if (fighter.exoticBeast) {
+      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, skinned.config.accentHex);
+      petMesh.position.set(0.58, 0.08, -0.22);
+      group.add(petMesh);
+    }
+
+    const skWoundPips: THREE.Mesh[] = [];
+    const skTotalW = Math.max(1, fighter.stats.w);
+    const skPipY = (skinned.topHeight + 0.36) * skScale;
+    for (let i = 0; i < skTotalW; i++) {
+      const pip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.11, 0.05, 0.04),
+        new THREE.MeshBasicMaterial({ color: fighter.team === 'player' ? 0x38bdf8 : 0xf87171 })
+      );
+      const offset = (i - (skTotalW - 1) / 2) * 0.15;
+      pip.position.set(offset, skPipY, 0);
+      group.add(pip);
+      skWoundPips.push(pip);
+    }
+
+    const skAimRing = new THREE.Mesh(
+      new THREE.RingGeometry(baseRadius + 0.27, baseRadius + 0.34, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.88,
+      })
+    );
+    skAimRing.rotation.x = -Math.PI / 2;
+    skAimRing.position.y = 0.05;
+    skAimRing.visible = false;
+    group.add(skAimRing);
+
+    const skFireGroup = new THREE.Group();
+    const skFlameOuter = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const skFlameCore = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.92,
+    });
+    for (let i = 0; i < 4; i++) {
+      const angle = (i / 4) * Math.PI * 2;
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.13 + (i % 2) * 0.04, 0.55 + (i % 2) * 0.18, 14),
+        i === 0 ? skFlameCore : skFlameOuter
+      );
+      cone.position.set(Math.cos(angle) * 0.14, 0.95 + (i % 2) * 0.14, Math.sin(angle) * 0.14);
+      skFireGroup.add(cone);
+    }
+    skFireGroup.visible = false;
+    group.add(skFireGroup);
+
+    const skPlateTex = buildStatusPlateTexture(fighter, false);
+    const skPlateMat = new THREE.SpriteMaterial({
+      map: skPlateTex,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const skStatusPlate = new THREE.Sprite(skPlateMat);
+    skStatusPlate.position.set(0, skPipY + 0.44, 0);
+    skStatusPlate.scale.set(1.55, 1.55 * (84 / 256), 1);
+    skStatusPlate.renderOrder = 30;
+    group.add(skStatusPlate);
+
+    const skHitProxy = new THREE.Mesh(
+      new THREE.CylinderGeometry(
+        isBruteRole ? 0.68 : 0.56,
+        isBruteRole ? 0.68 : 0.56,
+        Math.max(1.75, skinned.topHeight * skScale + 0.3),
+        16
+      ),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    skHitProxy.position.y = Math.max(0.92, skinned.topHeight * skScale * 0.54);
+    skHitProxy.userData.fighterId = fighter.id;
+    skHitProxy.userData.kind = 'fighter';
+    group.add(skHitProxy);
+
+    const skConditionVisuals = createConditionVisualRig(
+      baseRadius,
+      (skinned.topHeight + 0.14) * skScale,
+      isBruteRole
+    );
+    group.add(
+      skConditionVisuals.pinnedGroup,
+      skConditionVisuals.injuredGroup,
+      skConditionVisuals.stunGroup,
+      skConditionVisuals.webbedGroup,
+      skConditionVisuals.blindGroup,
+      skConditionVisuals.insaneGroup,
+      skConditionVisuals.sentryCone
+    );
+
+    return {
+      group,
+      bodyPivot: skPivot,
+      weaponMountRight: skinned.weaponMountRight,
+      weaponMountLeft: skinned.weaponMountLeft,
+      equippedWeaponId: primaryWeaponSk?.id || '',
+      accentHex: skinned.config.accentHex,
+      statusRing,
+      statusRingMat,
+      selectRing,
+      aimRing: skAimRing,
+      fireGroup: skFireGroup,
+      conditionVisuals: skConditionVisuals,
+      hitProxy: skHitProxy,
+      woundPips: skWoundPips,
+      statusPlate: skStatusPlate,
+      statusPlateKey: '',
+      targetPos: new THREE.Vector3(),
+      targetFacing: fighter.facing,
+      bobPhase: rng() * Math.PI * 2,
+      recoilTimer: 0,
+      lungeDir: new THREE.Vector3(),
+      lungeTimer: 0,
+      flinchDir: new THREE.Vector3(),
+      flinchTimer: 0,
+      targetTilt: 0,
+      targetPivotY: 0.11,
+      targetPivotZ: 0,
+      targetRoll: 0,
+      currentPivotZ: 0,
+      currentRoll: 0,
+      stepDustAccum: 0,
+      detailTier,
+      lodLevel: isLowDetail ? 2 : 0,
+      lodHysteresisTimer: 0,
+      detailPropsNodes,
+      animFrameCounter: traits.poseSeed & 3,
+      combatAction: {
+        kind: 'none',
+        elapsed: 0,
+        duration: 0,
+        burstCount: 1,
+        intensity: 1,
+        localHitX: 0,
+        localHitZ: -1,
+        dualWield: false,
+      },
+      aimWeight: 0,
+      ooaCollapseTimer: 0,
+      lastCondition: fighter.condition,
+      poseRig: skPoseRig,
+      skeleton: skinned.skeleton,
+    };
+  }
 
   const legH = 0.675 * profile.legRatio;
   const torsoH = 0.455 * profile.torsoRatio;
@@ -10680,13 +11995,55 @@ varying vec3 vMiniViewPos;`
         headMount.add(tube, lens);
       });
     } else {
-      const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.046, 24), steelMat);
+      const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.046, 16), steelMat);
       mount.rotation.x = Math.PI / 2;
       mount.position.set(traits.bionicSide * 0.042, 0.025, 0.112);
-      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.022, 20, 16), opticMat);
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.031, 0.007, 6, 14), trimMat);
+      collar.position.set(traits.bionicSide * 0.042, 0.025, 0.125);
+      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.022, 14, 10), opticMat);
       lens.position.set(traits.bionicSide * 0.042, 0.025, 0.136);
-      headMount.add(mount, lens);
+      // Copper augmetic temple conduit linking bionic eye back into cranial socket
+      const templeCable = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.095, 8), trimMat);
+      templeCable.rotation.z = traits.bionicSide * 0.32;
+      templeCable.rotation.x = Math.PI / 2.2;
+      templeCable.position.set(traits.bionicSide * 0.092, 0.022, 0.055);
+      headMount.add(mount, collar, lens, templeCable);
     }
+  }
+
+  // --- VETERAN PROGRESSION & LASTING-INJURY MERGED MINIATURE ACCENTS (0 EXTRA DRAW CALLS!) ---
+  if (veteranTier >= 1 && !isLowDetail) {
+    // Wax purity seal & parchment oath strip pinned on chest armor
+    const waxSeal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.028, 0.03, 0.014, 10),
+      new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.48, metalness: 0.12 })
+    );
+    waxSeal.rotation.x = Math.PI / 2;
+    waxSeal.position.set(0.11, torsoH * 0.68, torsoDepth * 0.92);
+    const parchment = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.12, 0.008), boneMat);
+    parchment.position.set(0.112, torsoH * 0.68 - 0.068, torsoDepth * 0.91);
+    parchment.rotation.z = -0.08;
+    spineGroup.add(waxSeal, parchment);
+
+    if (veteranTier >= 2) {
+      // Elite Veteran: bone skull trophy & brass honors clasp hanging at chest/pauldron
+      const vetSkull = new THREE.Mesh(geos.skullCharm, boneMat);
+      vetSkull.scale.setScalar(1.05);
+      vetSkull.position.set(-0.14, torsoH * 0.64, torsoDepth * 0.9);
+      const vetRing = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.006, 6, 12), trimMat);
+      vetRing.position.set(-0.14, torsoH * 0.685, torsoDepth * 0.9);
+      spineGroup.add(vetSkull, vetRing);
+    }
+  }
+
+  if (injuryCount > 0 && !isLowDetail) {
+    // Visible field-dressings / riveted battle-repair patch on shoulder for Lasting Injury survivors
+    const bandageWrap = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.084, 0.09, 12), boneMat);
+    bandageWrap.position.set(-traits.bionicSide * (shoulderSpan * 0.96), torsoH * 0.84, 0.0);
+    bandageWrap.rotation.z = traits.bionicSide * 0.25;
+    const repairStrap = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.022, 0.14), steelMat);
+    repairStrap.position.set(-traits.bionicSide * (shoulderSpan * 0.96), torsoH * 0.84, 0.0);
+    spineGroup.add(bandageWrap, repairStrap);
   }
 
   // --- FACTION-SIGNATURE ROLE HEADPIECES (DEATH MAIDEN, REDEMPTIONIST, NACHT-GHUL, INITIATE, PSY-GHEIST) ---

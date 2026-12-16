@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Map, Play, Swords, Wrench, X } from 'lucide-react';
+import { Layers, Map, Play, Swords, Wrench, X } from 'lucide-react';
 import { AppNavDrawer, AppNavMenuButton, CampaignNavTab } from './components/AppNavMenu';
 import { CampaignHub } from './components/CampaignHub';
 import { GangBuilderModal } from './components/GangBuilderModal';
@@ -9,7 +9,9 @@ import { PostBattleModal } from './components/PostBattleModal';
 import { PreBattleBriefingModal, PreBattleBriefingResult } from './components/PreBattleBriefingModal';
 import { LongPressRule, RuleReminderProvider } from './components/RuleReminderProvider';
 import { RulesReferenceModal } from './components/RulesReferenceModal';
+import { SculptStudioView } from './components/SculptStudioView';
 import { SkirmishView } from './components/SkirmishView';
+import { resolveTerritoryBiome } from './data/biomes';
 import { createDramatisFighter } from './data/expansionContent';
 import { createStarterRoster, getDefaultGangName, HOUSE_LIST, HOUSES } from './data/houses';
 import { BOOK_MISSIONS } from './data/missions';
@@ -60,6 +62,7 @@ export default function App() {
   const [isCampaignBattle, setIsCampaignBattle] = useState(false);
   const [selectModalMode, setSelectModalMode] = useState<'campaign' | 'skirmish' | null>(null);
   const [showGangBuilder, setShowGangBuilder] = useState(false);
+  const [showSculptStudio, setShowSculptStudio] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [navMenuOpen, setNavMenuOpen] = useState(false);
   const [activeCampaignTab, setActiveCampaignTab] = useState<CampaignNavTab>('map');
@@ -83,7 +86,7 @@ export default function App() {
   const dioramaRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (screen !== 'home') return;
+    if (screen !== 'home' || showSculptStudio) return;
     const mount = dioramaRef.current;
     if (!mount) return;
 
@@ -111,7 +114,7 @@ export default function App() {
     return () => {
       engine.dispose();
     };
-  }, [screen]);
+  }, [screen, showSculptStudio]);
 
   const handleConfirmHouseSelect = (config: HouseSelectResult) => {
     setSelectModalMode(null);
@@ -195,10 +198,13 @@ export default function App() {
     const { territory, options } = pendingBriefing;
     setPendingBriefing(null);
 
+    const { biomeId, layoutArchetype } = resolveTerritoryBiome(territory);
     const arena = generateProceduralArena({
       missionId: territory.missionId || 'stand_off',
       boardStyle: options?.boardStyle || territory.preferredStyle || 'sector_mechanicus',
       boardSize: options?.boardSize,
+      biomeId,
+      layoutArchetype,
       sectorName: territory.name,
     });
 
@@ -288,6 +294,7 @@ export default function App() {
         enemyAncestry: defenderHuman.squatAncestry,
         playerBloodFeast: activePlayer.bloodFeastReady,
         enemyBloodFeast: defenderHuman.bloodFeastReady,
+        activeRivalries: (campaign.rivalries || []).filter((r) => r.status === 'active'),
       });
       setIsCampaignBattle(true);
       setActiveSkirmish(skirmish);
@@ -344,6 +351,7 @@ export default function App() {
         enemyAncestry: fallbackHuman.squatAncestry,
         playerBloodFeast: activePlayer.bloodFeastReady,
         enemyBloodFeast: fallbackHuman.bloodFeastReady,
+        activeRivalries: (campaign.rivalries || []).filter((r) => r.status === 'active'),
       });
       setIsCampaignBattle(true);
       setActiveSkirmish(skirmish);
@@ -392,6 +400,7 @@ export default function App() {
       playerSlopper: activePlayer.hangersOn?.includes('slopper'),
       playerAncestry: activePlayer.squatAncestry,
       playerBloodFeast: activePlayer.bloodFeastReady,
+      activeRivalries: (campaign.rivalries || []).filter((r) => r.status === 'active'),
     });
 
     setIsCampaignBattle(true);
@@ -406,6 +415,8 @@ export default function App() {
     const arena = generateProceduralArena({
       missionId: 'rescue_mission',
       boardStyle: 'zone_mortalis',
+      biomeId: 'archeotech_vault',
+      layoutArchetype: 'standard',
       sectorName: `Rescue Raid: ${record.fighter.name}`,
     });
 
@@ -463,6 +474,7 @@ export default function App() {
       enemyAncestry: captorHuman?.squatAncestry,
       playerBloodFeast: activePlayer.bloodFeastReady,
       enemyBloodFeast: captorHuman?.bloodFeastReady,
+      activeRivalries: (campaign.rivalries || []).filter((r) => r.status === 'active'),
     });
 
     setIsCampaignBattle(true);
@@ -661,6 +673,14 @@ export default function App() {
                     <Wrench className="w-3.5 h-3.5 text-[#e89b2d]" />
                     <span>Gangs{savedGangCount > 0 ? ` (${savedGangCount})` : ''}</span>
                   </button>
+
+                  <button
+                    onClick={() => setShowSculptStudio(true)}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#171f29] hover:bg-[#222d3b] border border-[#2f3c4c] text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-[#e89b2d]" />
+                    <span>Sculpt Lab</span>
+                  </button>
                 </div>
               </div>
 
@@ -728,6 +748,7 @@ export default function App() {
         onNewCampaign={() => setSelectModalMode('campaign')}
         onQuickSkirmish={() => setSelectModalMode('skirmish')}
         onOpenGangBuilder={() => setShowGangBuilder(true)}
+        onOpenSculptStudio={() => setShowSculptStudio(true)}
         onOpenRules={() => setShowRulesModal(true)}
         onExitSkirmish={screen === 'skirmish' ? handleExitSkirmish : undefined}
       />
@@ -814,6 +835,10 @@ export default function App() {
           }}
           onContinue={() => setPostBattleReport(null)}
         />
+      )}
+
+      {showSculptStudio && (
+        <SculptStudioView onClose={() => setShowSculptStudio(false)} />
       )}
 
       {showRulesModal && (
