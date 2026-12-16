@@ -1440,7 +1440,10 @@ export function resolveFighterSculptConfig(
     heavyArmorIds.has(fighter.armorId || '') ||
     (isLeader && (houseId === 'goliath' || houseId === 'enforcers' || houseId === 'squats' || houseId === 'spyrers'));
 
-  // Strict tier-gated equipment defaults so each fighter tier owns a distinct silhouette!
+  // Strict faction-faithful tier defaults so each tier matches its gang's visual culture!
+  const isDisciplinedTechHouse =
+    houseId === 'vansaar' || houseId === 'enforcers' || houseId === 'spyrers' || houseId === 'squats';
+  const isStealthHouse = houseId === 'delaque';
   const isCoreCoatHouse =
     base.cloakStyle === 'trench_coat' ||
     base.cloakStyle === 'ash_cloak' ||
@@ -1452,12 +1455,14 @@ export function resolveFighterSculptConfig(
       isBrute ||
       isSpecialist ||
       isProspect ||
+      (isJuve && (houseId === 'vansaar' || houseId === 'squats')) ||
       (!isJuve && (seed & 1) === 0),
     cloakOrMantle:
       isLeader ||
-      isChamp ||
-      (!isJuve && !isProspect && isCoreCoatHouse),
-    beltGear: !isJuve,
+      (isChamp && houseId !== 'vansaar' && houseId !== 'enforcers' && houseId !== 'spyrers') ||
+      (!isJuve && !isProspect && isCoreCoatHouse) ||
+      (isJuve && (houseId === 'cawdor' || houseId === 'nomads')),
+    beltGear: !isJuve || houseId === 'enforcers' || houseId === 'squats',
     heavyCarapace: hasHeavyArmor,
   };
 
@@ -1478,7 +1483,7 @@ export function resolveFighterSculptConfig(
       ? 'exo_sabaton'
       : 'combat_wrap';
 
-  // Rich flowing garment & banner flags — strictly tiered so Leaders, Champions, Specialists, Gangers, Prospects & Juves never blend together!
+  // Faction-authentic flowing garment & banner flags across tiers!
   const hasLongcoat =
     !isBrute &&
     !isJuve &&
@@ -1487,17 +1492,21 @@ export function resolveFighterSculptConfig(
     (houseId === 'delaque' || houseId === 'nomads' || houseId === 'venators');
   const hasRagSkirt =
     !isBrute &&
-    !isJuve &&
     !isProspect &&
-    (houseId === 'cawdor' || houseId === 'chaos_helot' || (houseId === 'outcasts' && equipment.cloakOrMantle));
-  const hasApron = !isBrute && !isJuve && houseId === 'corpsegrinder';
-  const hasHipSash = !isBrute && !isJuve && houseId === 'escher';
-  // ONLY Leaders (grand sweeping cape) and Champions (rugged veteran half-cape) wear shoulder capes!
+    (houseId === 'cawdor' ||
+      (!isJuve && houseId === 'chaos_helot') ||
+      (!isJuve && houseId === 'outcasts' && equipment.cloakOrMantle));
+  const hasApron = !isBrute && houseId === 'corpsegrinder';
+  const hasHipSash = !isBrute && houseId === 'escher';
+  // Leaders get faction-appropriate command capes (skip clunky capes on hi-tech Van Saar/Spyrers);
+  // Champions get rugged half-capes in outlaw/tribal/biker houses, while Enforcer/Van Saar/Spyrer Champions stay sleek!
   const hasCape =
     equipment.cloakOrMantle &&
     !hasLongcoat &&
-    (isLeader || isChamp);
-  // Heraldic tabards belong to Leaders, Champions, and zealot Gangers — never Specialists/Prospects/Juves!
+    houseId !== 'vansaar' &&
+    houseId !== 'spyrers' &&
+    (isLeader || (isChamp && houseId !== 'enforcers'));
+  // Heraldic tabards belong to Leaders, Champions in martial/zealot houses, and Cawdor/Chaos Gangers
   const hasTabard =
     !isBrute &&
     !hasLongcoat &&
@@ -1505,14 +1514,17 @@ export function resolveFighterSculptConfig(
     !isJuve &&
     !isProspect &&
     !isSpecialist &&
+    houseId !== 'vansaar' &&
+    houseId !== 'orlock' &&
+    houseId !== 'squats' &&
     (isLeader ||
       isChamp ||
       ((houseId === 'cawdor' || houseId === 'chaos_helot') && (seed & 1) === 0));
-  // ALL Leaders get a towering boss banner / house command icon; ALL Champions get a veteran trophy-pole & pennant!
+  // ALL Leaders get a FACTION-SPECIFIC towering boss standard/crest/beacon; ALL Champions get a faction-tuned lieutenant icon/pennant!
   const hasBanner = isLeader && !isBrute;
   const hasPennant = isChamp && !isBrute;
 
-  // Head selection: explicit override > tier-distinct archetype > deterministic house pool
+  // Head selection: explicit override > faction-faithful tier archetype > deterministic house pool
   const pool = base.headPool;
   let headVariant: UniversalHeadVariantId = overrides?.headVariant ?? pool[(seed >>> 5) % pool.length];
   if (!overrides?.headVariant) {
@@ -1531,21 +1543,58 @@ export function resolveFighterSculptConfig(
         pool[Math.min(1, pool.length - 1)]
       );
     } else if (isSpecialist) {
-      headVariant = pickFirstInPool(
-        ['bionic_veteran', 'goggled_diadem', 'visor_helm', 'chem_rebreather', 'shadow_bald_optics'],
-        houseId === 'delaque' ? 'shadow_bald_optics' : 'bionic_veteran'
-      );
+      headVariant =
+        houseId === 'cawdor'
+          ? 'hooded_cowl'
+          : houseId === 'corpsegrinder'
+          ? 'butcher_helm'
+          : houseId === 'nomads'
+          ? 'chem_rebreather'
+          : houseId === 'escher'
+          ? 'goggled_diadem'
+          : pickFirstInPool(
+              ['bionic_veteran', 'goggled_diadem', 'visor_helm', 'chem_rebreather', 'shadow_bald_optics'],
+              houseId === 'delaque' ? 'shadow_bald_optics' : 'bionic_veteran'
+            );
     } else if (isProspect) {
-      headVariant = pickFirstInPool(
-        ['goggled_diadem', 'liberty_spikes', 'undercut_sweep', 'topknot_shave', 'biker_quiff', 'wild_mane'],
-        'goggled_diadem'
-      );
+      headVariant =
+        houseId === 'nomads' || houseId === 'cawdor'
+          ? 'hooded_cowl'
+          : houseId === 'delaque'
+          ? 'shadow_bald_optics'
+          : houseId === 'vansaar' || houseId === 'enforcers' || houseId === 'spyrers'
+          ? 'visor_helm'
+          : houseId === 'orlock'
+          ? 'goggled_diadem'
+          : houseId === 'escher'
+          ? 'liberty_spikes'
+          : pickFirstInPool(
+              ['goggled_diadem', 'liberty_spikes', 'undercut_sweep', 'topknot_shave', 'biker_quiff', 'wild_mane'],
+              'goggled_diadem'
+            );
     } else if (isJuve) {
-      // Raw young bare-headed punk/rookie hair — never heavy veteran helms!
-      headVariant = pickFirstInPool(
-        ['undercut_sweep', 'liberty_spikes', 'scarred_buzzcut', 'wild_mane', 'topknot_shave', 'biker_quiff', 'chem_dreads', 'hybrid_ridged'],
-        houseId === 'delaque' ? 'shadow_bald_optics' : 'undercut_sweep'
-      );
+      // Faction-authentic rookie heads (Enforcer cadets, Nomad dust-wraps, Cawdor cowls, punk hair for House youth!)
+      headVariant =
+        houseId === 'nomads'
+          ? 'chem_rebreather'
+          : houseId === 'cawdor'
+          ? 'hooded_cowl'
+          : houseId === 'corpsegrinder'
+          ? 'skull_mask'
+          : houseId === 'delaque'
+          ? 'shadow_bald_optics'
+          : houseId === 'enforcers'
+          ? (seed & 1) === 0
+            ? 'scarred_buzzcut'
+            : 'visor_helm'
+          : houseId === 'squats'
+          ? 'goggled_diadem'
+          : houseId === 'genestealer'
+          ? 'hybrid_ridged'
+          : pickFirstInPool(
+              ['undercut_sweep', 'liberty_spikes', 'scarred_buzzcut', 'wild_mane', 'topknot_shave', 'biker_quiff', 'chem_dreads'],
+              'undercut_sweep'
+            );
     }
   }
 
@@ -1565,18 +1614,21 @@ export function resolveFighterSculptConfig(
   const vetScore = (fighter.careerKills || 0) + (fighter.advances || 0);
   const battleScarLevel: 0 | 1 | 2 = isJuve || isProspect
     ? (injuries.length >= 2 ? 1 : 0)
-    : injuries.length >= 2 || (isChamp && (seed & 1) === 0)
+    : injuries.length >= 2 || (isChamp && !isDisciplinedTechHouse && (seed & 1) === 0)
     ? 2
     : injuries.length >= 1 || vetScore >= 3 || isLeader || isChamp
     ? 1
     : 0;
-  const trophyTier: 0 | 1 | 2 = isJuve || isProspect
-    ? 0
-    : isBrute || isLeader || vetScore >= 5
-    ? 2
-    : isChamp || vetScore >= 2
-    ? 1
-    : 0;
+  // Disciplined/high-tech/stealth houses don't hang severed skulls on belts!
+  const takesSkullTrophies = !isDisciplinedTechHouse && !isStealthHouse;
+  const trophyTier: 0 | 1 | 2 =
+    isJuve || isProspect || !takesSkullTrophies
+      ? 0
+      : isBrute || isLeader || vetScore >= 5
+      ? 2
+      : isChamp || vetScore >= 2
+      ? 1
+      : 0;
 
   // --- SUBTLE PER-FIGHTER INDIVIDUAL VARIANCE (TIGHTENED SO TIER STATURE REMAINS UNMISTAKABLE!) ---
   const varScale = isBrute ? 0.50 : 0.68;
@@ -1610,28 +1662,30 @@ export function resolveFighterSculptConfig(
     seededSigned(seed, 29) * 0.012
   );
 
-  // Tier-driven pauldron silhouette:
-  // Leader = full twin heavy pauldrons; Champion = bold asymmetric heavy veteran shoulder;
-  // Specialist = braced left firing-shoulder shield (right shoulder carries servo-auspex!);
-  // Prospect & Juve = sleek single light shoulder pad (or bare on half of Juves); Ganger = gang-asymmetric mix!
+  // Faction-authentic tier pauldron layout:
+  // Uniformed armored houses (Enforcers, Van Saar, Squats, Spyrers) stay cleanly symmetric on upper tiers,
+  // while punk/tribal/biker/cult gangs rock bold asymmetric heavy shoulders on Champions & single pads on Prospects/Juves!
   const heavyUniformHouse =
     isBrute ||
     equipment.heavyCarapace ||
-    houseId === 'enforcers' ||
-    houseId === 'spyrers' ||
-    houseId === 'squats' ||
-    houseId === 'vansaar';
+    isDisciplinedTechHouse;
   const pauldronRoll = seededUnit(seed, 31);
   const pauldronMode: PauldronAsymmetryMode = isLeader
     ? 'both'
     : isChamp
-    ? (seed & 1) === 0
+    ? isDisciplinedTechHouse
+      ? 'both'
+      : (seed & 1) === 0
       ? 'heavy_left'
       : 'heavy_right'
     : isSpecialist
-    ? 'heavy_left'
+    ? isDisciplinedTechHouse
+      ? 'both'
+      : 'heavy_left'
     : isProspect || isJuve
-    ? (seed & 1) === 0
+    ? isDisciplinedTechHouse && !isJuve
+      ? 'both'
+      : (seed & 1) === 0
       ? 'left_only'
       : 'right_only'
     : heavyUniformHouse
@@ -1640,7 +1694,7 @@ export function resolveFighterSculptConfig(
       : pauldronRoll < 0.86
       ? 'heavy_left'
       : 'heavy_right'
-    : houseId === 'delaque'
+    : isStealthHouse
     ? pauldronRoll < 0.55
       ? 'left_only'
       : 'both'

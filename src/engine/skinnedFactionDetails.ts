@@ -801,16 +801,65 @@ export function appendHighPolyCoreArmorAndGear(
       : buckets.armor;
 
   if (isJuveRole && !isHeavy) {
-    // Stripped-down Juve rookie torso: NO heavy breastplate — just a simple scrappy diagonal leather chest harness!
-    const strapPts: THREE.Vector3[] = [];
-    for (let i = 0; i <= 6; i++) {
-      const u = i / 6;
-      const st = THREE.MathUtils.lerp(0.76, 0.22, u);
-      const sAng = THREE.MathUtils.lerp(Math.PI * 0.78, Math.PI * 0.22, u);
-      const sb = torso(st, sAng);
-      strapPts.push(sb.position.clone().addScaledVector(sb.normal, 0.015));
+    const isUniformedJuve =
+      house === 'vansaar' || house === 'enforcers' || house === 'spyrers' || house === 'squats';
+    if (isUniformedJuve) {
+      // Disciplined/tech rookies wear a slim, cropped lightweight faction chest-vest (no heavy gorget or bulky plates)
+      buckets.armor.push(
+        buildConformalArmorShell(torso, {
+          tMin: 0.45,
+          tMax: 0.72,
+          thetaMin: Math.PI * 0.22,
+          thetaMax: Math.PI * 0.78,
+          tSegs: segs(6),
+          thetaSegs: segs(12),
+          innerOffset: 0.002,
+          thickness: 0.0085,
+          bevelEdge: 0.45,
+          rgbTint: [0.95, 0.96, 1.0],
+        })
+      );
+    } else if (house === 'escher') {
+      // Escher Little Sister: sleek lightweight cropped corset bodice + slim diagonal strap
+      buckets.armor.push(
+        buildConformalArmorShell(torso, {
+          tMin: 0.40,
+          tMax: 0.68,
+          thetaMin: Math.PI * 0.20,
+          thetaMax: Math.PI * 0.80,
+          tSegs: segs(6),
+          thetaSegs: segs(12),
+          innerOffset: 0.002,
+          thickness: 0.008,
+          bevelEdge: 0.44,
+          rgbTint: [1.0, 0.96, 0.98],
+        })
+      );
+    } else {
+      // Raw/outlaw/brutal Juve rookie torso: NO heavy breastplate — scrappy diagonal leather chest harness!
+      const strapPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 6; i++) {
+        const u = i / 6;
+        const st = THREE.MathUtils.lerp(0.76, 0.22, u);
+        const sAng = THREE.MathUtils.lerp(Math.PI * 0.78, Math.PI * 0.22, u);
+        const sb = torso(st, sAng);
+        strapPts.push(sb.position.clone().addScaledVector(sb.normal, 0.015));
+      }
+      buckets.leather.push(buildRibbedHoseGeo(strapPts, 0.014, chestW, pelvisW, 10, 7, [0.82, 0.74, 0.66]));
+      // Orlock Greenhorn keeps a compact yellow/black hazard utility tab on the chest strap!
+      if (isOrlock) {
+        const sTab = torso(0.56, Math.PI * 0.56);
+        buckets.trim.push(
+          skinStaticPart(
+            makeBevelPlate(0.052, 0.036, 0.014, 0.003),
+            matOnSurface(sTab, 0.022),
+            sTab.weight,
+            [1.12, 1.04, 0.38],
+            false
+          )
+        );
+      }
     }
-    buckets.leather.push(buildRibbedHoseGeo(strapPts, 0.014, chestW, pelvisW, 10, 7, [0.82, 0.74, 0.66]));
   } else if (house !== 'delaque' || isHeavy || isLeaderRole) {
     const isCorset = house === 'escher' && !isHeavy;
     const isFurnace = house === 'goliath' || house === 'corpsegrinder' || cfg.role === 'Brute';
@@ -1231,34 +1280,174 @@ export function appendHighPolyCoreArmorAndGear(
       );
     }
 
-    // 3b. CHAMPION HEAVY-SHOULDER TROPHY SKULL & TWIN IRON SPIKE RACK (instantly marks Veteran Champions!)
+    // 3b. CHAMPION HEAVY-SHOULDER FACTION SIGNATURE CREST (tailored to each house!)
     if (isChampHeavySide) {
       const sCrown = samplePauldronDome(domeOpts, 0.5, 0.16, pauldronThick + 0.006);
-      buckets.trim.push(
-        skinStaticPart(
-          geos.skullCharm,
-          matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.024, 1.15, 1.15, 1.15),
-          sCrown.weight,
-          [0.98, 0.94, 0.84],
-          false
-        )
-      );
-      for (const uSpk of [0.24, 0.76]) {
-        const sSpk = samplePauldronDome(domeOpts, uSpk, 0.20, pauldronThick + 0.004);
+      if (house === 'vansaar' || house === 'enforcers' || house === 'spyrers') {
+        // Disciplined/Hi-Tech Champion: sleek tactical rank crest-fin + glowing officer badge!
+        buckets.trim.push(
+          skinStaticPart(
+            makeBevelPlate(0.022, 0.082, 0.058, 0.004),
+            matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.028),
+            sCrown.weight
+          )
+        );
+        buckets.accent.push(
+          skinStaticPart(
+            makeBevelPlate(0.026, 0.022, 0.044, 0.002),
+            matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.052),
+            sCrown.weight
+          )
+        );
+      } else if (house === 'orlock' || house === 'squats') {
+        // Road Sergeant / Squat Drill-Kyn Champion: bolted heavy bumper bar + rivet studs / work-lamp!
         buckets.steel.push(
           skinStaticPart(
-            new THREE.ConeGeometry(0.012, 0.072, 8),
+            makeBevelPlate(0.092, 0.028, 0.036, 0.005),
+            matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.016),
+            sCrown.weight
+          )
+        );
+        for (const uSt of [0.25, 0.75]) {
+          const sSt = samplePauldronDome(domeOpts, uSt, 0.22, pauldronThick + 0.004);
+          buckets.trim.push(
+            skinStaticPart(
+              new THREE.CylinderGeometry(0.012, 0.012, 0.024, 6),
+              matOnSurface(
+                { position: sSt.pos, normal: sSt.normal, weight: sSt.weight },
+                0.014,
+                1,
+                1,
+                1,
+                new THREE.Euler(Math.PI / 2, 0, 0)
+              ),
+              sSt.weight,
+              house === 'orlock' ? [1.14, 1.06, 0.40] : undefined,
+              false
+            )
+          );
+        }
+      } else if (house === 'escher') {
+        // Death-Maiden Champion: gilded twin swept blade-fins flanking a glowing chem-jewel!
+        buckets.accent.push(
+          skinStaticPart(
+            new THREE.OctahedronGeometry(0.022, 0),
+            matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.022),
+            sCrown.weight
+          )
+        );
+        for (const uFin of [0.22, 0.78]) {
+          const sFin = samplePauldronDome(domeOpts, uFin, 0.20, pauldronThick + 0.005);
+          buckets.trim.push(
+            skinStaticPart(
+              makeBevelPlate(0.012, 0.078, 0.036, 0.002),
+              matOnSurface(
+                { position: sFin.pos, normal: sFin.normal, weight: sFin.weight },
+                0.030,
+                1,
+                1,
+                1,
+                new THREE.Euler(0.18, 0, (uFin < 0.5 ? -1 : 1) * 0.28)
+              ),
+              sFin.weight
+            )
+          );
+        }
+      } else if (house === 'delaque') {
+        // Phantom Champion: sleek dorsal shadow-vane fin + glowing spy-eye lens!
+        buckets.steel.push(
+          skinStaticPart(
+            makeBevelPlate(0.014, 0.095, 0.048, 0.002),
+            matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.036),
+            sCrown.weight
+          )
+        );
+        buckets.accent.push(
+          skinStaticPart(
+            new THREE.SphereGeometry(0.012, 8, 6),
+            matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.018),
+            sCrown.weight
+          )
+        );
+      } else if (house === 'cawdor') {
+        // Deacon Champion: nailed iron shoulder mini-censer & flickering candle stub!
+        buckets.steel.push(
+          skinStaticPart(
+            new THREE.CylinderGeometry(0.026, 0.018, 0.042, 8),
             matOnSurface(
-              { position: sSpk.pos, normal: sSpk.normal, weight: sSpk.weight },
-              0.032,
+              { position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight },
+              0.024,
               1,
               1,
               1,
               new THREE.Euler(Math.PI / 2, 0, 0)
             ),
-            sSpk.weight
+            sCrown.weight
           )
         );
+        buckets.accent.push(
+          skinStaticPart(
+            new THREE.ConeGeometry(0.018, 0.048, 8),
+            matOnSurface(
+              { position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight },
+              0.056,
+              1,
+              1,
+              1,
+              new THREE.Euler(Math.PI / 2, 0, 0)
+            ),
+            sCrown.weight
+          )
+        );
+      } else if (house === 'nomads' || house === 'genestealer') {
+        // Watcher / Hybrid Champion: triple curved chitin carapace spines!
+        for (const uSpk of [0.22, 0.50, 0.78]) {
+          const sSpk = samplePauldronDome(domeOpts, uSpk, 0.22, pauldronThick + 0.004);
+          buckets.trim.push(
+            skinStaticPart(
+              new THREE.ConeGeometry(0.014, uSpk === 0.5 ? 0.078 : 0.056, 6),
+              matOnSurface(
+                { position: sSpk.pos, normal: sSpk.normal, weight: sSpk.weight },
+                0.030,
+                1,
+                1,
+                1,
+                new THREE.Euler(Math.PI / 2 - 0.24, 0, 0)
+              ),
+              sSpk.weight,
+              [0.86, 0.80, 0.68],
+              false
+            )
+          );
+        }
+      } else {
+        // Goliath, Corpse Grinder, Chaos Helot, Venators, Outcasts: brutal trophy skull & twin iron spike rack!
+        buckets.trim.push(
+          skinStaticPart(
+            geos.skullCharm,
+            matOnSurface({ position: sCrown.pos, normal: sCrown.normal, weight: sCrown.weight }, 0.024, 1.15, 1.15, 1.15),
+            sCrown.weight,
+            [0.98, 0.94, 0.84],
+            false
+          )
+        );
+        for (const uSpk of [0.24, 0.76]) {
+          const sSpk = samplePauldronDome(domeOpts, uSpk, 0.20, pauldronThick + 0.004);
+          buckets.steel.push(
+            skinStaticPart(
+              new THREE.ConeGeometry(0.012, 0.072, 8),
+              matOnSurface(
+                { position: sSpk.pos, normal: sSpk.normal, weight: sSpk.weight },
+                0.032,
+                1,
+                1,
+                1,
+                new THREE.Euler(Math.PI / 2, 0, 0)
+              ),
+              sSpk.weight
+            )
+          );
+        }
       }
     }
 
@@ -1322,83 +1511,320 @@ export function appendHighPolyCoreArmorAndGear(
     }
   });
 
-  // --- 2b. SPECIALIST SIGNATURE RIG: SHOULDER-MOUNTED SERVO-AUSPEX TARGETER, DATA-SLATE & POWER-FEED HOSE ---
+  // --- 2b. SPECIALIST FACTION-AUTHENTIC SIGNATURE RIGS ---
   if (isSpecRole) {
     const specBaseX = -a.chestHalfW * 0.78;
     const specBaseY = a.neckPt.y - 0.02;
     const specBaseZ = a.chestPt.z - a.chestDepth * 0.72;
-    // Articulated vertical gimbal arm rising cleanly over the right shoulder!
-    buckets.steel.push(
-      skinStaticPart(
-        makeBevelPlate(0.032, 0.16, 0.032, 0.004),
-        matTRS(specBaseX, specBaseY + 0.075, specBaseZ, 0.18, 0, -0.14),
-        chestW
-      )
-    );
-    // Forward servo-boom holding dual-lens targeting auspex pod beside the Specialist's head
-    const podX = specBaseX - 0.032;
-    const podY = a.neckPt.y + 0.145;
-    const podZ = a.chestPt.z + 0.025;
-    buckets.armor.push(
-      skinStaticPart(
-        makeBevelPlate(0.068, 0.056, 0.088, 0.008),
-        matTRS(podX, podY, podZ, 0.04, 0, 0),
-        chestW
-      )
-    );
-    // Twin glowing optical targeting lenses facing forward (+Z)
-    buckets.accent.push(
-      skinStaticPart(
-        new THREE.CylinderGeometry(0.018, 0.018, 0.018, 12),
-        matTRS(podX - 0.014, podY + 0.004, podZ + 0.046, Math.PI / 2, 0, 0),
-        chestW
-      )
-    );
-    buckets.accent.push(
-      skinStaticPart(
-        new THREE.CylinderGeometry(0.011, 0.011, 0.016, 10),
-        matTRS(podX + 0.016, podY - 0.006, podZ + 0.046, Math.PI / 2, 0, 0),
-        chestW
-      )
-    );
-    // Tall Specialist whip vox-aerial mast rising from the servo-auspex housing
-    buckets.steel.push(
-      skinStaticPart(
-        new THREE.CylinderGeometry(0.005, 0.008, 0.44, 6),
-        matTRS(podX + 0.018, podY + 0.22, podZ - 0.025, -0.12, 0, -0.06),
-        chestW
-      )
-    );
-    buckets.trim.push(
-      skinStaticPart(
-        new THREE.SphereGeometry(0.013, 8, 6),
-        matTRS(podX + 0.004, podY + 0.435, podZ - 0.075),
-        chestW
-      )
-    );
-    // Chest-mounted tactical rangefinder data-slate with glowing display
-    const sSlate = torso(0.64, Math.PI * 0.34);
-    buckets.steel.push(
-      skinStaticPart(makeBevelPlate(0.066, 0.052, 0.018, 0.004), matOnSurface(sSlate, 0.024), sSlate.weight)
-    );
-    buckets.accent.push(
-      skinStaticPart(makeBevelPlate(0.048, 0.032, 0.006, 0.001), matOnSurface(sSlate, 0.034), sSlate.weight)
-    );
-    // Heavy ribbed power-feed hose curving from dorsal pack around right rib to hip
-    buckets.steel.push(
-      buildRibbedHoseGeo(
+
+    if (house === 'escher') {
+      // Escher Chem-Alchemist Specialist: twin glowing overhead chem-brewing tanks + brass valves + arching hoses!
+      for (const side of [-1, 1] as const) {
+        const tx = side * a.chestHalfW * 0.68;
+        const ty = a.neckPt.y + 0.095;
+        const tz = a.chestPt.z - a.chestDepth * 1.18;
+        buckets.accent.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.034, 0.034, 0.20, 12), matTRS(tx, ty, tz, -0.10, 0, side * 0.14), chestW)
+        );
+        buckets.trim.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.040, 0.040, 0.026, 12), matTRS(tx, ty + 0.105, tz - 0.01, -0.10, 0, side * 0.14), chestW)
+        );
+        buckets.trim.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.040, 0.040, 0.026, 12), matTRS(tx, ty - 0.10, tz + 0.01, -0.10, 0, side * 0.14), chestW)
+        );
+        buckets.steel.push(
+          buildRibbedHoseGeo(
+            [
+              new THREE.Vector3(tx, ty + 0.115, tz - 0.01),
+              new THREE.Vector3(tx * 1.18, a.neckPt.y + 0.14, a.chestPt.z + 0.02),
+              new THREE.Vector3(side * a.chestHalfW * 0.56, a.chestPt.y + 0.04, a.chestPt.z + a.chestDepth * 0.85),
+            ],
+            0.011,
+            chestW,
+            chestW,
+            10,
+            6
+          )
+        );
+      }
+    } else if (house === 'goliath') {
+      // Goliath Stimm-Forge Specialist: twin oversized pressurized stimm-injector silos + iron cages + thick hoses!
+      for (const side of [-1, 1] as const) {
+        const sx = side * a.chestHalfW * 0.74;
+        const sy = a.neckPt.y + 0.11;
+        const sz = a.chestPt.z - a.chestDepth * 1.16;
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.052, 0.056, 0.25, 12), matTRS(sx, sy, sz, -0.12, 0, side * 0.16), chestW)
+        );
+        buckets.accent.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.055, 0.055, 0.075, 12), matTRS(sx, sy + 0.02, sz, -0.12, 0, side * 0.16), chestW)
+        );
+        buckets.trim.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.044, 0.056, 0.032, 10), matTRS(sx, sy + 0.135, sz - 0.016, -0.12, 0, side * 0.16), chestW)
+        );
+      }
+      buckets.steel.push(
+        buildRibbedHoseGeo(
+          [
+            new THREE.Vector3(-a.chestHalfW * 0.74, a.neckPt.y + 0.22, a.chestPt.z - a.chestDepth * 1.16),
+            new THREE.Vector3(-a.chestHalfW * 1.15, a.chestPt.y + 0.02, a.chestPt.z - 0.04),
+            new THREE.Vector3(-a.chestHalfW * 0.65, a.pelvisPt.y + 0.08, a.chestPt.z + a.chestDepth * 0.65),
+          ],
+          0.018,
+          chestW,
+          pelvisW,
+          12,
+          7
+        )
+      );
+    } else if (house === 'cawdor') {
+      // Cawdor Zealot Specialist: riveted promethium fuel drum + braided flame hose + blazing shoulder censer!
+      buckets.steel.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.072, 0.072, 0.24, 12),
+          matTRS(0, a.chestPt.y + a.torsoH * 0.24, a.chestPt.z - a.chestDepth * 1.24, 0, 0, Math.PI / 2),
+          chestW
+        )
+      );
+      buckets.trim.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.076, 0.076, 0.022, 12),
+          matTRS(-0.07, a.chestPt.y + a.torsoH * 0.24, a.chestPt.z - a.chestDepth * 1.24, 0, 0, Math.PI / 2),
+          chestW
+        )
+      );
+      // Blazing shoulder iron brazier rising above right shoulder
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.011, 0.014, 0.24, 8), matTRS(specBaseX, specBaseY + 0.11, specBaseZ, -0.08, 0, -0.12), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.042, 0.026, 0.056, 8), matTRS(specBaseX - 0.018, specBaseY + 0.23, specBaseZ - 0.01), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.ConeGeometry(0.032, 0.085, 8), matTRS(specBaseX - 0.018, specBaseY + 0.29, specBaseZ - 0.01), chestW)
+      );
+      buckets.steel.push(
+        buildRibbedHoseGeo(
+          [
+            new THREE.Vector3(-0.09, a.chestPt.y + a.torsoH * 0.24, a.chestPt.z - a.chestDepth * 1.24),
+            new THREE.Vector3(-a.chestHalfW * 1.12, a.chestPt.y - 0.04, a.chestPt.z - 0.06),
+            new THREE.Vector3(-a.chestHalfW * 0.82, a.pelvisPt.y + 0.05, a.chestPt.z + a.chestDepth * 0.42),
+          ],
+          0.015,
+          chestW,
+          pelvisW,
+          12,
+          7
+        )
+      );
+    } else if (house === 'corpsegrinder') {
+      // Corpse Grinder Flenser Specialist: iron meat-hook trophy bar + dangling chain + twin crimson blood-vial canisters!
+      buckets.steel.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.012, 0.012, a.chestHalfW * 1.9, 8),
+          matTRS(0, a.neckPt.y + 0.14, a.chestPt.z - a.chestDepth * 1.18, 0, 0, Math.PI / 2),
+          chestW
+        )
+      );
+      for (const side of [-1, 1] as const) {
+        const hx = side * a.chestHalfW * 0.78;
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.010, 0.012, 0.18, 8), matTRS(hx, a.neckPt.y + 0.05, a.chestPt.z - a.chestDepth * 1.16), chestW)
+        );
+        // Curved meat-hook & crimson blood-vial hanging off rack
+        buckets.steel.push(
+          skinStaticPart(
+            new THREE.TorusGeometry(0.028, 0.008, 6, 12, Math.PI * 1.35),
+            matTRS(hx, a.neckPt.y + 0.19, a.chestPt.z - a.chestDepth * 1.18, 0, 0, side * 0.4),
+            chestW
+          )
+        );
+        buckets.accent.push(
+          skinStaticPart(
+            new THREE.CylinderGeometry(0.026, 0.026, 0.14, 10),
+            matTRS(side * a.chestHalfW * 0.46, a.neckPt.y + 0.02, a.chestPt.z - a.chestDepth * 1.24),
+            chestW
+          )
+        );
+      }
+      appendChainAlongCurve(
+        buckets.steel,
         [
-          new THREE.Vector3(-a.chestHalfW * 0.65, a.chestPt.y + a.torsoH * 0.14, a.chestPt.z - a.chestDepth * 1.15),
-          new THREE.Vector3(-a.chestHalfW * 1.08, a.chestPt.y - a.torsoH * 0.06, a.chestPt.z - a.chestDepth * 0.35),
-          new THREE.Vector3(-a.chestHalfW * 0.88, a.pelvisPt.y + 0.04, a.chestPt.z + a.chestDepth * 0.32),
+          new THREE.Vector3(-a.chestHalfW * 0.75, a.neckPt.y + 0.13, a.chestPt.z - a.chestDepth * 1.18),
+          new THREE.Vector3(0, a.neckPt.y + 0.04, a.chestPt.z - a.chestDepth * 1.28),
+          new THREE.Vector3(a.chestHalfW * 0.75, a.neckPt.y + 0.13, a.chestPt.z - a.chestDepth * 1.18),
         ],
-        0.014,
-        chestW,
-        pelvisW,
-        12,
-        7
-      )
-    );
+        8,
+        0.013,
+        chestW
+      );
+    } else if (house === 'chaos_helot') {
+      // Chaos Helot Witch/Cult Specialist: dorsal iron warp-brazier cauldron + hovering warp flame + ritual chains!
+      const bzY = a.neckPt.y + 0.18;
+      const bzZ = a.chestPt.z - a.chestDepth * 1.20;
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.013, 0.016, 0.24, 8), matTRS(0, bzY - 0.12, bzZ, -0.08, 0, 0), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.068, 0.036, 0.072, 8), matTRS(0, bzY, bzZ), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.042, 0), matTRS(0, bzY + 0.068, bzZ), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.ConeGeometry(0.012, 0.085, 6), matTRS(side * 0.068, bzY + 0.04, bzZ, 0, 0, side * -0.42), chestW)
+        );
+      }
+      appendChainAlongCurve(
+        buckets.steel,
+        [
+          new THREE.Vector3(-0.06, bzY - 0.02, bzZ),
+          new THREE.Vector3(-a.chestHalfW * 0.92, a.chestPt.y + 0.04, a.chestPt.z - 0.02),
+          new THREE.Vector3(-a.chestHalfW * 0.56, a.pelvisPt.y + 0.08, a.chestPt.z + a.chestDepth * 0.55),
+        ],
+        9,
+        0.012,
+        chestW
+      );
+    } else if (house === 'nomads' || house === 'genestealer') {
+      // Ash Waste Nomads Stormcaller / Genestealer Seismic Specialist: tall weather/seismic beacon staff + storm/power canister!
+      const mastX = specBaseX;
+      const mastY = a.neckPt.y + 0.20;
+      const mastZ = a.chestPt.z - a.chestDepth * 1.16;
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.010, 0.014, 0.52, 8), matTRS(mastX, mastY, mastZ, -0.08, 0, -0.08), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.048, 0.010, 6, 14), matTRS(mastX - 0.02, mastY + 0.22, mastZ - 0.02), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.026, 0), matTRS(mastX - 0.02, mastY + 0.22, mastZ - 0.02), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.042, 0.042, 0.18, 10), matTRS(-specBaseX * 0.85, a.chestPt.y + a.torsoH * 0.24, mastZ - 0.02), chestW)
+      );
+      buckets.steel.push(
+        buildRibbedHoseGeo(
+          [
+            new THREE.Vector3(mastX, a.chestPt.y + a.torsoH * 0.14, mastZ),
+            new THREE.Vector3(-a.chestHalfW * 1.06, a.chestPt.y - 0.06, a.chestPt.z - 0.04),
+            new THREE.Vector3(-a.chestHalfW * 0.82, a.pelvisPt.y + 0.04, a.chestPt.z + a.chestDepth * 0.34),
+          ],
+          0.013,
+          chestW,
+          pelvisW,
+          12,
+          7
+        )
+      );
+    } else if (house === 'delaque') {
+      // Delaque Spy-Tech Specialist: slender dorsal optic-probe stalk + glowing teal spy-eye lens + neural spine cable!
+      const prX = specBaseX * 0.88;
+      const prY = a.neckPt.y + 0.14;
+      const prZ = a.chestPt.z - a.chestDepth * 0.92;
+      buckets.steel.push(
+        buildRibbedHoseGeo(
+          [
+            new THREE.Vector3(prX * 0.65, a.chestPt.y + a.torsoH * 0.16, a.chestPt.z - a.chestDepth * 1.12),
+            new THREE.Vector3(prX * 1.08, prY + 0.05, prZ + 0.04),
+            new THREE.Vector3(prX, prY + 0.03, a.chestPt.z + 0.06),
+          ],
+          0.011,
+          chestW,
+          chestW,
+          10,
+          7
+        )
+      );
+      buckets.steel.push(
+        skinStaticPart(new THREE.SphereGeometry(0.030, 10, 8), matTRS(prX, prY + 0.03, a.chestPt.z + 0.075), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.017, 0.017, 0.016, 10), matTRS(prX, prY + 0.03, a.chestPt.z + 0.104, Math.PI / 2, 0, 0), chestW)
+      );
+    } else {
+      // Tech / Industrial / Disciplined Specialists (Van Saar, Enforcers, Orlock, Squats, Spyrers, Venators, Outcasts):
+      // Shoulder-mounted servo-auspex targeting gimbal, twin glowing lenses, tall whip aerial, data-slate & feed hose!
+      buckets.steel.push(
+        skinStaticPart(
+          makeBevelPlate(0.032, 0.16, 0.032, 0.004),
+          matTRS(specBaseX, specBaseY + 0.075, specBaseZ, 0.18, 0, -0.14),
+          chestW
+        )
+      );
+      const podX = specBaseX - 0.032;
+      const podY = a.neckPt.y + 0.145;
+      const podZ = a.chestPt.z + 0.025;
+      buckets.armor.push(
+        skinStaticPart(
+          makeBevelPlate(0.068, 0.056, 0.088, 0.008),
+          matTRS(podX, podY, podZ, 0.04, 0, 0),
+          chestW
+        )
+      );
+      // Orlock industrial yellow/black hazard visor cap on top of the servo-auspex housing!
+      if (isOrlock) {
+        buckets.trim.push(
+          skinStaticPart(
+            makeBevelPlate(0.072, 0.016, 0.092, 0.003),
+            matTRS(podX, podY + 0.034, podZ, 0.04, 0, 0),
+            chestW,
+            [1.14, 1.06, 0.40],
+            false
+          )
+        );
+      }
+      buckets.accent.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.018, 0.018, 0.018, 12),
+          matTRS(podX - 0.014, podY + 0.004, podZ + 0.046, Math.PI / 2, 0, 0),
+          chestW
+        )
+      );
+      buckets.accent.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.011, 0.011, 0.016, 10),
+          matTRS(podX + 0.016, podY - 0.006, podZ + 0.046, Math.PI / 2, 0, 0),
+          chestW
+        )
+      );
+      buckets.steel.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.005, 0.008, 0.44, 6),
+          matTRS(podX + 0.018, podY + 0.22, podZ - 0.025, -0.12, 0, -0.06),
+          chestW
+        )
+      );
+      buckets.trim.push(
+        skinStaticPart(
+          new THREE.SphereGeometry(0.013, 8, 6),
+          matTRS(podX + 0.004, podY + 0.435, podZ - 0.075),
+          chestW
+        )
+      );
+      const sSlate = torso(0.64, Math.PI * 0.34);
+      buckets.steel.push(
+        skinStaticPart(makeBevelPlate(0.066, 0.052, 0.018, 0.004), matOnSurface(sSlate, 0.024), sSlate.weight)
+      );
+      buckets.accent.push(
+        skinStaticPart(makeBevelPlate(0.048, 0.032, 0.006, 0.001), matOnSurface(sSlate, 0.034), sSlate.weight)
+      );
+      buckets.steel.push(
+        buildRibbedHoseGeo(
+          [
+            new THREE.Vector3(-a.chestHalfW * 0.65, a.chestPt.y + a.torsoH * 0.14, a.chestPt.z - a.chestDepth * 1.15),
+            new THREE.Vector3(-a.chestHalfW * 1.08, a.chestPt.y - a.torsoH * 0.06, a.chestPt.z - a.chestDepth * 0.35),
+            new THREE.Vector3(-a.chestHalfW * 0.88, a.pelvisPt.y + 0.04, a.chestPt.z + a.chestDepth * 0.32),
+          ],
+          0.014,
+          chestW,
+          pelvisW,
+          12,
+          7
+        )
+      );
+    }
   }
 
   // --- 3. CONFORMAL FOREARM VAMBRACES, PATELLA KNEE COPS, FLUTED GREAVES & HINGED TASSETS ---
@@ -2090,42 +2516,79 @@ export function appendFlowingClothAndRoleBanners(
       );
     }
   } else if (isProspectCloth) {
-    // --- 1b. PROSPECT SIGNATURE WIND-WHIPPED SCOUT NECK-SCARF & STREAMING TAIL ---
-    // Conformal wrapped cloth scarf around neck
-    buckets.cloth.push(
-      buildConformalArmorShell(torso, {
-        tMin: 0.79,
-        tMax: 0.90,
-        thetaMin: 0,
-        thetaMax: Math.PI * 2,
-        tSegs: 4,
-        thetaSegs: isLow ? 10 : 18,
-        innerOffset: 0.008,
-        thickness: 0.016,
-        bevelEdge: 0.42,
-        profileRidge: (u) => Math.sin(u * Math.PI * 6) * 0.004,
-        rgbTint: [1.12, 1.08, 1.04],
-      })
-    );
-    // Long wind-whipped trailing scarf tail streaming dynamically over the left shoulder!
-    const scarfAnchor = torso(0.82, -Math.PI * 0.72);
-    buckets.clothFlow.push(
-      buildSculptedClothSheet({
-        uSegs: 5,
-        vSegs: isLow ? 6 : 12,
-        rgbTint: [1.14, 1.10, 1.04],
-        evaluate: (u, v) => {
-          const s = (u - 0.5) * 2;
-          const halfW = THREE.MathUtils.lerp(0.052, 0.026, v);
-          const waveX = Math.sin(v * Math.PI * 1.6) * 0.045 * v;
-          const x = scarfAnchor.position.x - v * 0.14 + waveX + s * halfW;
-          const y = scarfAnchor.position.y + 0.02 - v * 0.34 - Math.pow(v, 1.4) * 0.08;
-          const z = scarfAnchor.position.z - 0.05 - v * 0.32 + Math.sin(u * Math.PI * 2) * 0.008 * v;
-          const w = blendWeights(chestW, capeTopW, Math.min(1, v * 1.15));
-          return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 0.98 - v * 0.12 };
-        },
-      })
-    );
+    // --- 1b. PROSPECT FACTION-AUTHENTIC NECKWEAR (NO fluttering cloth scarf on Goliath/Van Saar/Enforcers/Spyrers/Squats!) ---
+    if (house === 'goliath') {
+      // Goliath Forge-Born: heavy diagonal iron forge-chain harness across chest & shoulder!
+      const chPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 6; i++) {
+        const u = i / 6;
+        const sb = torso(THREE.MathUtils.lerp(0.80, 0.24, u), THREE.MathUtils.lerp(Math.PI * 0.78, Math.PI * 0.22, u));
+        chPts.push(sb.position.clone().addScaledVector(sb.normal, 0.020));
+      }
+      helpers.appendChainAlongCurve(buckets.steel, chPts, 10, 0.015, chestW);
+    } else if (house === 'vansaar' || house === 'enforcers' || house === 'spyrers' || house === 'squats') {
+      // Disciplined/Hi-Tech Prospects (Neotek, Rookie Enforcer, Drill-Runner): sleek armored aero-collar neckguard!
+      buckets.armor.push(
+        buildConformalArmorShell(torso, {
+          tMin: 0.79,
+          tMax: 0.90,
+          thetaMin: -Math.PI * 0.95,
+          thetaMax: Math.PI * 0.12,
+          tSegs: 4,
+          thetaSegs: isLow ? 8 : 14,
+          innerOffset: 0.008,
+          thickness: 0.014,
+          bevelEdge: 0.46,
+          rgbTint: [1.02, 1.04, 1.08],
+        })
+      );
+      buckets.accent.push(
+        skinStaticPart(
+          helpers.makeBevelPlate(0.056, 0.014, 0.016, 0.002),
+          matTRS(0, a.neckPt.y - 0.01, a.chestPt.z - a.chestDepth * 0.96),
+          chestW
+        )
+      );
+    } else {
+      // Wyld Runner, Wrecker, Dust-Runner, Bonepicker, Psy-Gheist, Initiate, Outcast: wind-whipped scout scarf & tail!
+      const isTatteredScarf = house === 'cawdor' || house === 'corpsegrinder' || house === 'chaos_helot';
+      const isLongFlow = house === 'escher' || house === 'nomads';
+      buckets.cloth.push(
+        buildConformalArmorShell(torso, {
+          tMin: 0.79,
+          tMax: 0.90,
+          thetaMin: 0,
+          thetaMax: Math.PI * 2,
+          tSegs: 4,
+          thetaSegs: isLow ? 10 : 18,
+          innerOffset: 0.008,
+          thickness: 0.016,
+          bevelEdge: 0.42,
+          profileRidge: (u) => Math.sin(u * Math.PI * 6) * 0.004,
+          rgbTint: house === 'delaque' ? [0.78, 0.82, 0.88] : [1.12, 1.08, 1.04],
+        })
+      );
+      const scarfAnchor = torso(0.82, -Math.PI * 0.72);
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: 5,
+          vSegs: isLow ? 6 : 12,
+          rgbTint: house === 'delaque' ? [0.80, 0.84, 0.90] : [1.14, 1.10, 1.04],
+          evaluate: (u, v) => {
+            const s = (u - 0.5) * 2;
+            const halfW = THREE.MathUtils.lerp(0.052, isLongFlow ? 0.032 : 0.022, v);
+            const lenScale = isLongFlow ? 1.24 : 1.0;
+            const waveX = Math.sin(v * Math.PI * 1.6) * 0.048 * v;
+            const x = scarfAnchor.position.x - v * 0.14 * lenScale + waveX + s * halfW;
+            const jag = isTatteredScarf ? Math.sin(u * Math.PI * 7) * 0.022 * v : 0;
+            const y = scarfAnchor.position.y + 0.02 - v * 0.34 * lenScale - Math.pow(v, 1.4) * 0.08 + jag;
+            const z = scarfAnchor.position.z - 0.05 - v * 0.32 * lenScale + Math.sin(u * Math.PI * 2) * 0.008 * v;
+            const w = blendWeights(chestW, capeTopW, Math.min(1, v * 1.15));
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 0.98 - v * 0.12 };
+          },
+        })
+      );
+    }
   }
 
   // --- 2. 3-PANEL SPLIT LEG-CLEARING TRENCHCOAT (DELAQUE, ASH WASTE NOMADS, VENATORS) ---
@@ -2407,7 +2870,7 @@ export function appendFlowingClothAndRoleBanners(
     );
   }
 
-  // --- 7. LEADER TOWERING BOSS BANNER / HOUSE COMMAND ICON & CHAMPION TROPHY PENNANT (LIVE WIND RIPPLE!) ---
+  // --- 7. FACTION-MATCHED LEADER BOSS STANDARDS & CHAMPION VETERAN ICONS (LIVE WIND RIPPLE!) ---
   if (cfg.hasBanner) {
     const poleX = 0;
     const poleBaseY = a.chestPt.y + a.torsoH * 0.16;
@@ -2425,18 +2888,10 @@ export function appendFlowingClothAndRoleBanners(
         );
       }
       buckets.trim.push(
-        skinStaticPart(
-          new THREE.TorusGeometry(0.068, 0.012, 8, 18),
-          matTRS(0, poleBaseY + 0.54, poleZ - 0.03),
-          chestW
-        )
+        skinStaticPart(new THREE.TorusGeometry(0.068, 0.012, 8, 18), matTRS(0, poleBaseY + 0.54, poleZ - 0.03), chestW)
       );
       buckets.accent.push(
-        skinStaticPart(
-          new THREE.OctahedronGeometry(0.036, 1),
-          matTRS(0, poleBaseY + 0.54, poleZ - 0.03),
-          chestW
-        )
+        skinStaticPart(new THREE.OctahedronGeometry(0.036, 1), matTRS(0, poleBaseY + 0.54, poleZ - 0.03), chestW)
       );
     } else if (house === 'spyrers') {
       // Spyrer Patriarch / Matriarch: gilded twin aristocratic dorsal hunting crest-blades + glowing apex crystal!
@@ -2450,14 +2905,368 @@ export function appendFlowingClothAndRoleBanners(
         );
       }
       buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.042, 0), matTRS(0, poleBaseY + 0.44, poleZ - 0.04), chestW)
+      );
+    } else if (house === 'vansaar') {
+      // Van Saar Prime: hovering cyan holo-halo command array + twin swept aero tech-wings (NO cloth rag or skulls!)
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.014, 0.018, 0.42, 10), matTRS(0, poleBaseY + 0.21, poleZ, -0.06, 0, 0), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.TorusGeometry(0.115, 0.011, 8, 24), matTRS(0, poleBaseY + 0.48, poleZ - 0.02), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.034, 0), matTRS(0, poleBaseY + 0.48, poleZ - 0.02), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.armor.push(
+          skinStaticPart(
+            helpers.makeBevelPlate(0.24, 0.042, 0.024, 0.004),
+            matTRS(side * 0.17, poleBaseY + 0.36, poleZ - 0.02, -0.10, side * 0.18, side * 0.34),
+            chestW
+          )
+        );
+        buckets.accent.push(
+          skinStaticPart(
+            helpers.makeBevelPlate(0.18, 0.012, 0.028, 0.002),
+            matTRS(side * 0.17, poleBaseY + 0.36, poleZ - 0.02, -0.10, side * 0.18, side * 0.34),
+            chestW
+          )
+        );
+      }
+    } else if (house === 'enforcers') {
+      // Palanite Captain: armored command vox-rig + twin tall tactical aerials + flashing precinct strobe beacon!
+      buckets.armor.push(
+        skinStaticPart(helpers.makeBevelPlate(0.22, 0.14, 0.085, 0.010), matTRS(0, poleBaseY + 0.16, poleZ), chestW)
+      );
+      // Gilded Precinct Eagle-Crest wing bar
+      buckets.trim.push(
+        skinStaticPart(helpers.makeBevelPlate(0.32, 0.036, 0.024, 0.004), matTRS(0, poleBaseY + 0.28, poleZ - 0.01), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.028, 0.032, 0.052, 12), matTRS(0, poleBaseY + 0.34, poleZ - 0.01), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.006, 0.010, 0.56, 8), matTRS(side * 0.12, poleBaseY + 0.44, poleZ - 0.02, -0.08, 0, side * 0.06), chestW)
+        );
+        buckets.trim.push(
+          skinStaticPart(new THREE.SphereGeometry(0.014, 8, 6), matTRS(side * 0.135, poleBaseY + 0.72, poleZ - 0.05), chestW)
+        );
+      }
+    } else if (house === 'escher') {
+      // Escher Gang Queen: gilded crescent crown-halo crest + central chem-gem + twin flowing forked silk streamers!
+      buckets.trim.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.010, 0.014, 0.46, 8), matTRS(0, poleBaseY + 0.22, poleZ, -0.06, 0, 0), chestW)
+      );
+      const topY = poleBaseY + 0.48;
+      const topZ = poleZ - 0.03;
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.11, 0.015, 8, 22, Math.PI * 1.35), matTRS(0, topY, topZ, 0, 0, -Math.PI * 0.175), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.036, 0), matTRS(0, topY + 0.01, topZ), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.clothFlow.push(
+          buildSculptedClothSheet({
+            uSegs: 4,
+            vSegs: isLow ? 6 : 11,
+            rgbTint: [1.14, 1.06, 1.10],
+            evaluate: (u, v) => {
+              const s = (u - 0.5) * 2;
+              const halfW = THREE.MathUtils.lerp(0.044, 0.016, v);
+              const x = side * (0.10 + v * 0.08) + Math.sin(v * Math.PI * 2) * 0.022 * v + s * halfW;
+              const y = topY - 0.02 - v * 0.50;
+              const z = topZ - 0.02 - v * 0.14;
+              const w = blendWeights(chestW, capeTopW, v * 0.7);
+              return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 1.0 - v * 0.08 };
+            },
+          })
+        );
+      }
+    } else if (house === 'orlock') {
+      // Orlock Road Captain: bolted steel girder-frame industrial standard + yellow/black hazard header + amber work-beacon + gang cloth!
+      const poleH = 0.70;
+      const barY = poleBaseY + poleH - 0.08;
+      const barZ = poleZ - 0.035;
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.013, 0.015, poleH, 8), matTRS(side * 0.095, poleBaseY + poleH * 0.5, poleZ, -0.05, 0, 0), chestW)
+        );
+      }
+      // Riveted yellow/black hazard stripe steel header beam!
+      buckets.trim.push(
         skinStaticPart(
-          new THREE.OctahedronGeometry(0.042, 0),
-          matTRS(0, poleBaseY + 0.44, poleZ - 0.04),
-          chestW
+          helpers.makeBevelPlate(0.42, 0.072, 0.032, 0.005),
+          matTRS(0, barY, barZ),
+          chestW,
+          [1.14, 1.06, 0.40],
+          false
         )
       );
+      for (const bx of [-0.14, -0.04, 0.06, 0.16]) {
+        buckets.steel.push(
+          skinStaticPart(
+            helpers.makeBevelPlate(0.034, 0.076, 0.036, 0.002),
+            matTRS(bx, barY, barZ, 0, 0, -0.45),
+            chestW,
+            [0.14, 0.14, 0.16],
+            false
+          )
+        );
+      }
+      // Overhead glowing amber industrial construction work-beacon + protective cage!
+      buckets.accent.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.032, 0.036, 0.068, 12), matTRS(0, barY + 0.072, barZ), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(new THREE.TorusGeometry(0.052, 0.008, 6, 16, Math.PI), matTRS(0, barY + 0.055, barZ), chestW)
+      );
+      // Heavy industrial gang banner hanging cleanly below the girder
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: isLow ? 6 : 12,
+          vSegs: isLow ? 6 : 12,
+          rgbTint: [1.05, 1.02, 1.0],
+          evaluate: (u, v) => {
+            const s = (u - 0.5) * 2;
+            const halfW = THREE.MathUtils.lerp(0.175, 0.165, v);
+            const x = s * halfW;
+            const notch = Math.pow(1 - Math.abs(s), 1.6) * 0.075 * v;
+            const y = barY - 0.04 - v * 0.44 + notch;
+            const z = barZ - 0.016 - 0.032 * Math.pow(v, 1.2) + Math.sin(u * Math.PI * 3) * 0.012 * v;
+            const w = blendWeights(chestW, capeTopW, v * 0.7);
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 1.0 - v * 0.1 };
+          },
+        })
+      );
+    } else if (house === 'goliath') {
+      // Goliath Forge Tyrant: massive iron forge-boss trophy rack — twin curved exhaust horns + central iron jaw/skull icon & hanging chains!
+      const barY = poleBaseY + 0.44;
+      const barZ = poleZ - 0.03;
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.018, 0.022, 0.46, 10), matTRS(0, poleBaseY + 0.22, poleZ, -0.06, 0, 0), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(helpers.makeBevelPlate(0.42, 0.044, 0.042, 0.006), matTRS(0, barY, barZ), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        // Curved heavy forge exhaust horns flaring outward!
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.022, 0.036, 0.24, 10), matTRS(side * 0.22, barY + 0.10, barZ, -0.10, 0, side * -0.45), chestW)
+        );
+        buckets.trim.push(
+          skinStaticPart(new THREE.ConeGeometry(0.022, 0.11, 8), matTRS(side * 0.28, barY + 0.24, barZ - 0.01, -0.10, 0, side * -0.30), chestW)
+        );
+      }
+      // Central blazing furnace ring + massive trophy skull!
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.072, 0.016, 8, 16), matTRS(0, barY + 0.09, barZ), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(geos.skullCharm, matTRS(0, barY + 0.085, barZ + 0.022, 0, 0, 0, 1.45, 1.45, 1.45), chestW, [1, 0.95, 0.84], false)
+      );
+      helpers.appendChainAlongCurve(
+        buckets.steel,
+        [
+          new THREE.Vector3(-0.20, barY - 0.02, barZ),
+          new THREE.Vector3(0, barY - 0.16, barZ - 0.04),
+          new THREE.Vector3(0.20, barY - 0.02, barZ),
+        ],
+        10,
+        0.015,
+        chestW
+      );
+    } else if (house === 'cawdor') {
+      // Cawdor Word-Keeper: towering iron reliquary cathedral spire + 5-candle blazing brazier + tattered scripture banner!
+      const poleH = 0.72;
+      const barY = poleBaseY + poleH - 0.08;
+      const barZ = poleZ - 0.036;
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.014, 0.018, poleH, 8), matTRS(0, poleBaseY + poleH * 0.5, poleZ, -0.06, 0, 0), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(helpers.makeBevelPlate(0.38, 0.036, 0.056, 0.004), matTRS(0, barY, barZ), chestW)
+      );
+      // 5 blazing shrine candles along the cathedral crossbar!
+      for (let c = -2; c <= 2; c++) {
+        const ch = 0.085 + (c === 0 ? 0.055 : Math.abs(c) === 1 ? 0.025 : 0);
+        buckets.trim.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.012, 0.015, ch, 8), matTRS(c * 0.072, barY + 0.02 + ch * 0.5, barZ), chestW, [0.98, 0.94, 0.82], false)
+        );
+        buckets.accent.push(
+          skinStaticPart(new THREE.ConeGeometry(0.014, 0.048, 8), matTRS(c * 0.072, barY + 0.04 + ch, barZ), chestW)
+        );
+      }
+      // Tattered scripture banner hanging from the reliquary
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: isLow ? 6 : 12,
+          vSegs: isLow ? 6 : 12,
+          rgbTint: [0.96, 0.90, 0.80],
+          evaluate: (u, v) => {
+            const s = (u - 0.5) * 2;
+            const halfW = THREE.MathUtils.lerp(0.165, 0.145, v);
+            const x = s * halfW;
+            const shred = Math.sin(u * Math.PI * 9) * 0.042 * v;
+            const y = barY - 0.02 - v * 0.48 + shred;
+            const z = barZ - 0.014 - 0.034 * Math.pow(v, 1.2) + Math.sin(u * Math.PI * 3) * 0.014 * v;
+            const w = blendWeights(chestW, capeTopW, v * 0.7);
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 0.96 - v * 0.12 };
+          },
+        })
+      );
+    } else if (house === 'corpsegrinder') {
+      // Corpse Grinder Butcher: brutal iron butcher's meat-hook trophy arch hung with horned skulls & hanging chains!
+      const archY = poleBaseY + 0.44;
+      const archZ = poleZ - 0.03;
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.014, 0.018, 0.48, 8), matTRS(side * 0.17, poleBaseY + 0.24, poleZ, -0.06, 0, side * 0.06), chestW)
+        );
+        buckets.steel.push(
+          skinStaticPart(new THREE.TorusGeometry(0.036, 0.009, 6, 12, Math.PI * 1.4), matTRS(side * 0.17, archY - 0.04, archZ, 0, 0, side * 0.35), chestW)
+        );
+      }
+      buckets.steel.push(
+        skinStaticPart(new THREE.TorusGeometry(0.175, 0.018, 8, 18, Math.PI), matTRS(0, archY, archZ), chestW)
+      );
+      for (const skX of [-0.14, 0, 0.14]) {
+        const sc = skX === 0 ? 1.32 : 0.95;
+        buckets.trim.push(
+          skinStaticPart(geos.skullCharm, matTRS(skX, archY + (skX === 0 ? 0.165 : 0.08), archZ + 0.018, 0, 0, 0, sc, sc, sc), chestW, [1, 0.94, 0.84], false)
+        );
+      }
+      helpers.appendChainAlongCurve(
+        buckets.steel,
+        [
+          new THREE.Vector3(-0.16, archY, archZ),
+          new THREE.Vector3(0, archY - 0.14, archZ - 0.03),
+          new THREE.Vector3(0.16, archY, archZ),
+        ],
+        9,
+        0.015,
+        chestW
+      );
+    } else if (house === 'nomads') {
+      // Ash Waste Nomads Chieftain: tall carved bone/chitin tribal totem pole + horned crossbar + wind-shredded desert streamers!
+      const poleH = 0.76;
+      const barY = poleBaseY + poleH - 0.10;
+      const barZ = poleZ - 0.035;
+      buckets.trim.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.013, 0.019, poleH, 8), matTRS(0, poleBaseY + poleH * 0.5, poleZ, -0.07, 0, 0), chestW, [0.88, 0.82, 0.68], false)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.16, 0.014, 7, 16, Math.PI * 0.9), matTRS(0, barY + 0.08, barZ, 0, 0, Math.PI * 1.05), chestW, [0.90, 0.84, 0.70], false)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.034, 0), matTRS(0, barY + 0.02, barZ), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.clothFlow.push(
+          buildSculptedClothSheet({
+            uSegs: 4,
+            vSegs: isLow ? 6 : 10,
+            rgbTint: [1.04, 0.96, 0.84],
+            evaluate: (u, v) => {
+              const s = (u - 0.5) * 2;
+              const halfW = THREE.MathUtils.lerp(0.048, 0.018, v);
+              const x = side * 0.13 + Math.sin(v * Math.PI * 2.2) * 0.026 * v + s * halfW;
+              const y = barY - 0.02 - v * 0.46;
+              const z = barZ - 0.01 - v * 0.12;
+              const w = blendWeights(chestW, capeTopW, v * 0.7);
+              return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 0.96 - v * 0.1 };
+            },
+          })
+        );
+      }
+    } else if (house === 'squats') {
+      // Ironhead Squat Charter Master: reinforced gilded mining roll-cage crest + twin overhead floodlamps + compact brass clan banner!
+      const cageY = poleBaseY + 0.36;
+      const cageZ = poleZ - 0.025;
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.185, 0.018, 8, 18, Math.PI), matTRS(0, cageY, cageZ), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.016, 0.018, 0.38, 8), matTRS(side * 0.18, poleBaseY + 0.19, poleZ), chestW)
+        );
+        // Overhead mining floodlamps!
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.032, 0.024, 0.042, 10), matTRS(side * 0.13, cageY + 0.15, cageZ + 0.02, Math.PI / 2, 0, 0), chestW)
+        );
+        buckets.accent.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.026, 0.026, 0.012, 10), matTRS(side * 0.13, cageY + 0.15, cageZ + 0.045, Math.PI / 2, 0, 0), chestW)
+        );
+      }
+      // Compact brass-bound guild rune plate at apex
+      buckets.trim.push(
+        skinStaticPart(helpers.makeBevelPlate(0.12, 0.11, 0.024, 0.004), matTRS(0, cageY + 0.21, cageZ), chestW)
+      );
+    } else if (house === 'genestealer') {
+      // Genestealer Cult Alpha: tall industrial rebar Wyrm-Star standard + curved chitin pincers + glowing purple psychic node!
+      const poleH = 0.72;
+      const topY = poleBaseY + poleH - 0.04;
+      const topZ = poleZ - 0.035;
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.013, 0.016, poleH, 8), matTRS(0, poleBaseY + poleH * 0.5, poleZ, -0.06, 0, 0), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.105, 0.016, 8, 18, Math.PI * 1.65), matTRS(0, topY, topZ, 0, 0, -Math.PI * 0.32), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.042, 1), matTRS(0, topY, topZ), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.ConeGeometry(0.016, 0.13, 6), matTRS(side * 0.11, topY + 0.08, topZ, 0, 0, side * -0.45), chestW)
+        );
+      }
+    } else if (house === 'chaos_helot') {
+      // Chaos Helot Demagogue: towering 8-pointed blazing Chaos Star boss icon + jagged crimson banner & ritual chains!
+      const poleH = 0.74;
+      const starY = poleBaseY + poleH - 0.04;
+      const starZ = poleZ - 0.036;
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.015, 0.018, poleH, 8), matTRS(0, poleBaseY + poleH * 0.5, poleZ, -0.06, 0, 0), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.095, 0.015, 8, 18), matTRS(0, starY, starZ), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.038, 0), matTRS(0, starY, starZ), chestW)
+      );
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2;
+        const len = i % 2 === 0 ? 0.13 : 0.09;
+        buckets.trim.push(
+          skinStaticPart(
+            new THREE.ConeGeometry(0.014, len, 6),
+            matTRS(Math.cos(ang) * (0.10 + len * 0.4), starY + Math.sin(ang) * (0.10 + len * 0.4), starZ, 0, 0, ang - Math.PI / 2),
+            chestW
+          )
+        );
+      }
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: isLow ? 6 : 12,
+          vSegs: isLow ? 6 : 12,
+          rgbTint: [1.08, 0.88, 0.88],
+          evaluate: (u, v) => {
+            const s = (u - 0.5) * 2;
+            const halfW = THREE.MathUtils.lerp(0.16, 0.14, v);
+            const x = s * halfW;
+            const jag = Math.sin(u * Math.PI * 7) * 0.045 * v;
+            const y = starY - 0.10 - v * 0.46 + jag;
+            const z = starZ - 0.015 - 0.036 * Math.pow(v, 1.2);
+            const w = blendWeights(chestW, capeTopW, v * 0.7);
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 0.96 - v * 0.12 };
+          },
+        })
+      );
     } else {
-      // Iconic towering Gang Boss Banner with gilded crossbar, twin skull finials, glowing boss halo & swallowtail cloth!
+      // Venators / Outcasts: classic bounty/scum Boss Banner with gilded crossbar, trophy skulls, iron halo & swallowtail cloth!
       const poleH = 0.74;
       buckets.steel.push(
         skinStaticPart(
@@ -2469,35 +3278,17 @@ export function appendFlowingClothAndRoleBanners(
       const barY = poleBaseY + poleH - 0.07;
       const barZ = poleZ - 0.036;
       buckets.trim.push(
-        skinStaticPart(
-          new THREE.CylinderGeometry(0.014, 0.014, 0.42, 10),
-          matTRS(poleX, barY, barZ, 0, 0, Math.PI / 2),
-          chestW
-        )
-      );
-      // Central boss iron halo & finial spike
-      buckets.trim.push(
-        skinStaticPart(
-          new THREE.TorusGeometry(0.056, 0.011, 8, 18),
-          matTRS(poleX, barY + 0.082, barZ),
-          chestW
-        )
+        skinStaticPart(new THREE.CylinderGeometry(0.014, 0.014, 0.42, 10), matTRS(poleX, barY, barZ, 0, 0, Math.PI / 2), chestW)
       );
       buckets.trim.push(
-        skinStaticPart(
-          new THREE.ConeGeometry(0.026, 0.105, 8),
-          matTRS(poleX, barY + 0.14, barZ),
-          chestW
-        )
+        skinStaticPart(new THREE.TorusGeometry(0.056, 0.011, 8, 18), matTRS(poleX, barY + 0.082, barZ), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.ConeGeometry(0.026, 0.105, 8), matTRS(poleX, barY + 0.14, barZ), chestW)
       );
       buckets.accent.push(
-        skinStaticPart(
-          new THREE.OctahedronGeometry(0.024, 0),
-          matTRS(poleX, barY + 0.082, barZ),
-          chestW
-        )
+        skinStaticPart(new THREE.OctahedronGeometry(0.024, 0), matTRS(poleX, barY + 0.082, barZ), chestW)
       );
-      // Central + twin flanking trophy skulls on the Leader's crossbar!
       for (const skX of [-0.185, 0, 0.185]) {
         const sc = skX === 0 ? 1.18 : 0.88;
         buckets.trim.push(
@@ -2510,7 +3301,6 @@ export function appendFlowingClothAndRoleBanners(
           )
         );
       }
-      // Double-sided rippling grand swallowtail banner hanging cleanly from crossbar!
       buckets.clothFlow.push(
         buildSculptedClothSheet({
           uSegs: isLow ? 6 : 12,
@@ -2520,7 +3310,6 @@ export function appendFlowingClothAndRoleBanners(
             const s = (u - 0.5) * 2;
             const halfW = THREE.MathUtils.lerp(0.185, 0.162, v);
             const x = poleX + s * halfW;
-            // Deep swallowtail V-notch at center hem!
             const notch = Math.pow(1 - Math.abs(s), 1.4) * 0.135 * v;
             const y = barY - 0.012 - v * 0.48 + notch;
             const z = barZ - 0.014 - 0.036 * Math.pow(v, 1.2) + Math.sin(u * Math.PI * 3) * 0.014 * v;
@@ -2531,54 +3320,178 @@ export function appendFlowingClothAndRoleBanners(
       );
     }
   } else if (cfg.hasPennant) {
-    // Champion angled Veteran Trophy Pole topped with mounted skull, barbed spikes & streaming battle pennant!
+    // Faction-authentic Champion Lieutenant Back-Icon / Pennant!
     const poleX = -a.chestHalfW * 0.58;
     const poleBaseY = a.chestPt.y + a.torsoH * 0.18;
-    const poleH = 0.56;
+    const poleH = 0.54;
     const poleZ = a.chestPt.z - a.chestDepth * 1.18;
-    buckets.steel.push(
-      skinStaticPart(
-        new THREE.CylinderGeometry(0.012, 0.014, poleH, 8),
-        matTRS(poleX, poleBaseY + poleH * 0.5, poleZ, -0.08, 0, 0.14),
-        chestW
-      )
-    );
-    const tipX = poleX - 0.056;
+    const tipX = poleX - 0.052;
     const tipY = poleBaseY + poleH - 0.06;
-    const tipZ = poleZ - 0.036;
-    // Cross-bar & mounted Champion trophy skull
-    buckets.steel.push(
-      skinStaticPart(
-        new THREE.CylinderGeometry(0.009, 0.009, 0.16, 8),
-        matTRS(tipX, tipY + 0.01, tipZ, 0, 0, Math.PI / 2 + 0.14),
-        chestW
-      )
-    );
-    buckets.trim.push(
-      skinStaticPart(
-        geos.skullCharm,
-        matTRS(tipX, tipY + 0.045, tipZ + 0.012, 0, 0, 0.12, 1.05, 1.05, 1.05),
-        chestW,
-        [1, 0.95, 0.85],
-        false
-      )
-    );
-    // Flowing tapered pennant streaming backward from the pole!
-    buckets.clothFlow.push(
-      buildSculptedClothSheet({
-        uSegs: 4,
-        vSegs: isLow ? 6 : 10,
-        rgbTint: [1.06, 1.02, 1.0],
-        evaluate: (u, v) => {
-          const hHalf = THREE.MathUtils.lerp(0.074, 0.008, Math.pow(v, 0.92));
-          const x = tipX - v * 0.09 + Math.sin(v * Math.PI * 2) * 0.018 * v;
-          const y = tipY - 0.065 + (u - 0.5) * 2 * hHalf - v * 0.055;
-          const z = tipZ - v * 0.28;
-          const w = blendWeights(chestW, capeTopW, v * 0.65);
-          return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 1.0 - v * 0.08 };
-        },
-      })
-    );
+    const tipZ = poleZ - 0.034;
+
+    if (house === 'vansaar' || house === 'spyrers') {
+      // Sleek angled cyan holo-vane / dorsal hunting blade crest (NO skull or rag!)
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.009, 0.012, 0.44, 8), matTRS(poleX, poleBaseY + 0.22, poleZ, -0.08, 0, 0.14), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(helpers.makeBevelPlate(0.018, 0.24, 0.075, 0.003), matTRS(tipX, tipY - 0.06, tipZ, -0.14, 0.18, 0.16), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.024, 0), matTRS(tipX, tipY + 0.04, tipZ), chestW)
+      );
+    } else if (house === 'enforcers') {
+      // Precinct Sergeant: twin tactical comms whip aerials + glowing shoulder floodlight beacon!
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.006, 0.009, 0.50, 8), matTRS(poleX, poleBaseY + 0.25, poleZ, -0.08, 0, 0.10), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.005, 0.008, 0.36, 8), matTRS(poleX + 0.05, poleBaseY + 0.18, poleZ, -0.08, 0, 0.04), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.022, 0.024, 0.036, 10), matTRS(poleX - 0.02, poleBaseY + 0.24, poleZ + 0.02), chestW)
+      );
+    } else if (house === 'delaque') {
+      // Delaque Phantom: twin slender dorsal neural-needle spires + glowing eye-node!
+      for (const dx of [-0.04, 0.04]) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.005, 0.010, 0.46, 6), matTRS(poleX + dx, poleBaseY + 0.23, poleZ, -0.10, 0, 0.12), chestW)
+        );
+      }
+      buckets.accent.push(
+        skinStaticPart(new THREE.SphereGeometry(0.018, 8, 6), matTRS(tipX, tipY - 0.04, tipZ), chestW)
+      );
+    } else if (house === 'orlock' || house === 'squats') {
+      // Orlock Road Sergeant / Squat Drill-Kyn: bolted amber work-beacon mast + hazard/brass-capped rugged pennant!
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.012, 0.014, poleH, 8), matTRS(poleX, poleBaseY + poleH * 0.5, poleZ, -0.08, 0, 0.12), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(
+          helpers.makeBevelPlate(0.11, 0.032, 0.028, 0.004),
+          matTRS(tipX, tipY + 0.01, tipZ, 0, 0, 0.12),
+          chestW,
+          house === 'orlock' ? [1.14, 1.06, 0.40] : undefined,
+          false
+        )
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.022, 0.024, 0.042, 10), matTRS(tipX, tipY + 0.048, tipZ), chestW)
+      );
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: 4,
+          vSegs: isLow ? 6 : 10,
+          rgbTint: [1.04, 1.02, 1.0],
+          evaluate: (u, v) => {
+            const hHalf = THREE.MathUtils.lerp(0.068, 0.014, Math.pow(v, 0.9));
+            const x = tipX - v * 0.08 + Math.sin(v * Math.PI * 2) * 0.016 * v;
+            const y = tipY - 0.065 + (u - 0.5) * 2 * hHalf - v * 0.05;
+            const z = tipZ - v * 0.24;
+            const w = blendWeights(chestW, capeTopW, v * 0.65);
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 1.0 - v * 0.08 };
+          },
+        })
+      );
+    } else if (house === 'cawdor') {
+      // Cawdor Deacon: angled iron flaming censer pole + nailed tattered scripture strip!
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.011, 0.014, poleH, 8), matTRS(poleX, poleBaseY + poleH * 0.5, poleZ, -0.08, 0, 0.14), chestW)
+      );
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.038, 0.024, 0.056, 8), matTRS(tipX, tipY + 0.03, tipZ), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.ConeGeometry(0.028, 0.075, 8), matTRS(tipX, tipY + 0.085, tipZ), chestW)
+      );
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: 4,
+          vSegs: isLow ? 6 : 10,
+          rgbTint: [0.96, 0.90, 0.80],
+          evaluate: (u, v) => {
+            const hHalf = THREE.MathUtils.lerp(0.064, 0.012, v);
+            const x = tipX - v * 0.08 + Math.sin(v * Math.PI * 2) * 0.018 * v;
+            const y = tipY - 0.06 + (u - 0.5) * 2 * hHalf - v * 0.06;
+            const z = tipZ - v * 0.26;
+            const w = blendWeights(chestW, capeTopW, v * 0.65);
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 0.96 - v * 0.1 };
+          },
+        })
+      );
+    } else if (house === 'escher') {
+      // Escher Death-Maiden: gilded crescent finial pole + flowing vibrant silk ribbon!
+      buckets.trim.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.009, 0.012, poleH, 8), matTRS(poleX, poleBaseY + poleH * 0.5, poleZ, -0.08, 0, 0.16), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.056, 0.010, 6, 16, Math.PI * 1.25), matTRS(tipX, tipY + 0.04, tipZ, 0, 0, -0.2), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.OctahedronGeometry(0.020, 0), matTRS(tipX, tipY + 0.04, tipZ), chestW)
+      );
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: 4,
+          vSegs: isLow ? 6 : 10,
+          rgbTint: [1.14, 1.06, 1.10],
+          evaluate: (u, v) => {
+            const hHalf = THREE.MathUtils.lerp(0.058, 0.010, v);
+            const x = tipX - v * 0.10 + Math.sin(v * Math.PI * 2.4) * 0.024 * v;
+            const y = tipY - 0.05 + (u - 0.5) * 2 * hHalf - v * 0.06;
+            const z = tipZ - v * 0.30;
+            const w = blendWeights(chestW, capeTopW, v * 0.65);
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 1.0 - v * 0.08 };
+          },
+        })
+      );
+    } else {
+      // Goliath, Corpse Grinder, Chaos Helot, Nomads, Genestealer, Venators, Outcasts: Veteran Trophy Pole & streaming battle pennant!
+      buckets.steel.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.012, 0.014, poleH, 8),
+          matTRS(poleX, poleBaseY + poleH * 0.5, poleZ, -0.08, 0, 0.14),
+          chestW
+        )
+      );
+      buckets.steel.push(
+        skinStaticPart(
+          new THREE.CylinderGeometry(0.009, 0.009, 0.16, 8),
+          matTRS(tipX, tipY + 0.01, tipZ, 0, 0, Math.PI / 2 + 0.14),
+          chestW
+        )
+      );
+      if (house === 'nomads' || house === 'genestealer') {
+        buckets.accent.push(
+          skinStaticPart(new THREE.OctahedronGeometry(0.028, 0), matTRS(tipX, tipY + 0.048, tipZ), chestW)
+        );
+      } else {
+        buckets.trim.push(
+          skinStaticPart(
+            geos.skullCharm,
+            matTRS(tipX, tipY + 0.045, tipZ + 0.012, 0, 0, 0.12, 1.05, 1.05, 1.05),
+            chestW,
+            [1, 0.95, 0.85],
+            false
+          )
+        );
+      }
+      buckets.clothFlow.push(
+        buildSculptedClothSheet({
+          uSegs: 4,
+          vSegs: isLow ? 6 : 10,
+          rgbTint: [1.06, 1.02, 1.0],
+          evaluate: (u, v) => {
+            const hHalf = THREE.MathUtils.lerp(0.074, 0.008, Math.pow(v, 0.92));
+            const x = tipX - v * 0.09 + Math.sin(v * Math.PI * 2) * 0.018 * v;
+            const y = tipY - 0.065 + (u - 0.5) * 2 * hHalf - v * 0.055;
+            const z = tipZ - v * 0.28;
+            const w = blendWeights(chestW, capeTopW, v * 0.65);
+            return { pos: new THREE.Vector3(x, y, z), weight: w, ao: 1.0 - v * 0.08 };
+          },
+        })
+      );
+    }
   }
 }
 
@@ -4214,55 +5127,165 @@ export function appendSignatureFactionAndBruteRigs(
   }
 
   if (cfg.role === 'Prospect' && eq.backPack) {
-    // Prospect Fast-Attack Compact Twin-Vent Jump / Grapple Thruster Pack!
-    buckets.armor.push(
-      skinStaticPart(makeBevelPlate(0.175 * wSqrt, 0.185, 0.085, 0.014), matTRS(0, packY + 0.02, backZ - 0.03), chestW)
-    );
-    // Twin angled jump-jet exhaust thrusters + glowing boost cores + compact stabilizer wings
-    for (const side of [-1, 1] as const) {
-      buckets.steel.push(
-        skinStaticPart(
-          new THREE.CylinderGeometry(0.024, 0.038, 0.16, 10),
-          matTRS(side * 0.105 * wSqrt, packY - 0.02, backZ - 0.065, 0.32, 0, side * 0.22),
-          chestW
-        )
-      );
-      buckets.accent.push(
-        skinStaticPart(
-          new THREE.CylinderGeometry(0.026, 0.020, 0.022, 10),
-          matTRS(side * 0.122 * wSqrt, packY - 0.095, backZ - 0.09, 0.32, 0, side * 0.22),
-          chestW
-        )
-      );
-      // Swept scout stabilizer finlet
+    if (house === 'orlock') {
+      // Orlock Wrecker: bolted industrial demolition jump-booster pack with unmistakable yellow/black hazard casing!
       buckets.trim.push(
         skinStaticPart(
-          makeBevelPlate(0.014, 0.18, 0.065, 0.003),
-          matTRS(side * 0.145 * wSqrt, packY + 0.09, backZ - 0.06, -0.28, side * 0.26, side * -0.34),
-          chestW
+          makeBevelPlate(0.19 * wSqrt, 0.20, 0.095, 0.014),
+          matTRS(0, packY + 0.02, backZ - 0.03),
+          chestW,
+          [1.14, 1.06, 0.40],
+          false
         )
       );
+      for (const sy of [-0.045, 0.035]) {
+        buckets.steel.push(
+          skinStaticPart(
+            makeBevelPlate(0.20 * wSqrt, 0.024, 0.10, 0.002),
+            matTRS(0, packY + 0.02 + sy, backZ - 0.03, 0, 0, -0.26),
+            chestW,
+            [0.14, 0.14, 0.16],
+            false
+          )
+        );
+      }
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(
+            new THREE.CylinderGeometry(0.032, 0.046, 0.18, 10),
+            matTRS(side * 0.115 * wSqrt, packY - 0.02, backZ - 0.065, 0.34, 0, side * 0.20),
+            chestW
+          )
+        );
+        buckets.accent.push(
+          skinStaticPart(
+            new THREE.CylinderGeometry(0.030, 0.022, 0.024, 10),
+            matTRS(side * 0.132 * wSqrt, packY - 0.105, backZ - 0.092, 0.34, 0, side * 0.20),
+            chestW
+          )
+        );
+      }
+      // Top industrial roll-bar over the jump-booster!
+      buckets.steel.push(
+        skinStaticPart(new THREE.TorusGeometry(0.095 * wSqrt, 0.012, 6, 16, Math.PI), matTRS(0, packY + 0.115, backZ - 0.035), chestW)
+      );
+    } else if (house === 'vansaar' || house === 'enforcers' || house === 'spyrers' || house === 'squats' || house === 'venators') {
+      // Disciplined/Hi-Tech Prospects (Neotek, Enforcer Rookie, Drill-Runner, Bounty Scout): sleek twin-vent grav/tactical jump-grapple pack!
+      buckets.armor.push(
+        skinStaticPart(makeBevelPlate(0.175 * wSqrt, 0.185, 0.085, 0.014), matTRS(0, packY + 0.02, backZ - 0.03), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(
+            new THREE.CylinderGeometry(0.024, 0.038, 0.16, 10),
+            matTRS(side * 0.105 * wSqrt, packY - 0.02, backZ - 0.065, 0.32, 0, side * 0.22),
+            chestW
+          )
+        );
+        buckets.accent.push(
+          skinStaticPart(
+            new THREE.CylinderGeometry(0.026, 0.020, 0.022, 10),
+            matTRS(side * 0.122 * wSqrt, packY - 0.095, backZ - 0.09, 0.32, 0, side * 0.22),
+            chestW
+          )
+        );
+        buckets.trim.push(
+          skinStaticPart(
+            makeBevelPlate(0.014, 0.18, 0.065, 0.003),
+            matTRS(side * 0.145 * wSqrt, packY + 0.09, backZ - 0.06, -0.28, side * 0.26, side * -0.34),
+            chestW
+          )
+        );
+      }
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.036, 0.036, 0.12, 12), matTRS(0, packY + 0.125, backZ - 0.045, 0, 0, Math.PI / 2), chestW)
+      );
+    } else if (house === 'escher') {
+      // Escher Wyld Runner: diagonal feathered quiver & throwing-blade bandolier pack (NO bulky jetpack!)
+      buckets.leather.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.042, 0.032, 0.28, 10), matTRS(0.02, packY + 0.02, backZ - 0.03, 0.06, 0, -0.44), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.046, 0.046, 0.022, 10), matTRS(-0.04, packY + 0.13, backZ - 0.03, 0.06, 0, -0.44), chestW)
+      );
+      for (let f = 0; f < 4; f++) {
+        const ang = (f - 1.5) * 0.18;
+        buckets.hair.push(
+          buildTaperedPlumeGeo(
+            [
+              new THREE.Vector3(-0.05 + f * 0.012, packY + 0.14, backZ - 0.03),
+              new THREE.Vector3(-0.11 + ang * 0.16, packY + 0.25, backZ - 0.06),
+              new THREE.Vector3(-0.17 + ang * 0.24, packY + 0.28, backZ - 0.11),
+            ],
+            0.018,
+            0.004,
+            8,
+            6,
+            chestW,
+            [0.34, 0.12, 0.44],
+            [0.98, 0.30, 0.58],
+            0.35
+          )
+        );
+      }
+    } else if (house === 'goliath') {
+      // Goliath Forge-Born: compact single oversized stimm-booster canister + iron guard cage!
+      buckets.steel.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.062, 0.066, 0.24, 12), matTRS(0, packY + 0.02, backZ - 0.05, 0.08, 0, 0), chestW)
+      );
+      buckets.accent.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.066, 0.066, 0.065, 12), matTRS(0, packY + 0.04, backZ - 0.05, 0.08, 0, 0), chestW)
+      );
+      buckets.trim.push(
+        skinStaticPart(new THREE.TorusGeometry(0.078, 0.011, 6, 16), matTRS(0, packY + 0.02, backZ - 0.05, Math.PI / 2, 0, 0), chestW)
+      );
+    } else if (house === 'delaque') {
+      // Delaque Psy-Gheist: slim silent stealth spine + twin glowing neural needles!
+      buckets.steel.push(
+        skinStaticPart(makeBevelPlate(0.09, 0.22, 0.055, 0.008), matTRS(0, packY + 0.01, backZ - 0.02), chestW)
+      );
+      for (const side of [-1, 1] as const) {
+        buckets.steel.push(
+          skinStaticPart(new THREE.CylinderGeometry(0.005, 0.009, 0.28, 6), matTRS(side * 0.045, packY + 0.16, backZ - 0.035, -0.14, 0, side * -0.12), chestW)
+        );
+        buckets.accent.push(
+          skinStaticPart(new THREE.SphereGeometry(0.012, 8, 6), matTRS(side * 0.062, packY + 0.30, backZ - 0.055), chestW)
+        );
+      }
+    } else {
+      // Cawdor Bonepicker, Nomad Dust-Runner, Corpse Grinder Initiate, Chaos/Genestealer/Outcast Runner:
+      // Rugged scout satchel + rolled climbing rope/bedroll + iron grappling hook!
+      buckets.leather.push(
+        skinStaticPart(makeBevelPlate(0.17 * wSqrt, 0.16, 0.085, 0.016), matTRS(0, packY - 0.01, backZ - 0.03), chestW)
+      );
+      // Rolled canvas bedroll/rope cylinder strapped across top of satchel
+      buckets.cloth.push(
+        skinStaticPart(new THREE.CylinderGeometry(0.042, 0.042, 0.21 * wSqrt, 10), matTRS(0, packY + 0.105, backZ - 0.035, 0, 0, Math.PI / 2), chestW)
+      );
+      // Coiled grapple hook / iron hook slung on right flank
+      buckets.steel.push(
+        skinStaticPart(new THREE.TorusGeometry(0.036, 0.009, 6, 14), matTRS(0.10 * wSqrt, packY - 0.01, backZ - 0.055, 0, Math.PI / 2, 0), chestW)
+      );
+      if (house === 'nomads') {
+        for (const side of [-1, 1] as const) {
+          buckets.steel.push(
+            skinStaticPart(new THREE.CylinderGeometry(0.005, 0.008, 0.34, 6), matTRS(side * 0.085, packY + 0.22, backZ - 0.04, -0.14, 0, side * -0.12), chestW)
+          );
+        }
+      }
     }
-    // Coiled steel grapple-winch spool on top of the Prospect pack
-    buckets.steel.push(
-      skinStaticPart(
-        new THREE.CylinderGeometry(0.036, 0.036, 0.12, 12),
-        matTRS(0, packY + 0.125, backZ - 0.045, 0, 0, Math.PI / 2),
-        chestW
-      )
-    );
-    buckets.trim.push(
-      skinStaticPart(
-        new THREE.TorusGeometry(0.034, 0.008, 6, 14),
-        matTRS(0, packY + 0.125, backZ - 0.045, 0, Math.PI / 2, 0),
-        chestW
-      )
-    );
     return;
   }
 
-  // Specialist bonus flanking ammo-drum / energy-cell twin canisters on back-pack flanks!
-  if (cfg.role === 'Specialist' && eq.backPack) {
+  // Specialist bonus flanking ammo-drum / energy-cell twin canisters ONLY on tech/industrial ammo-fed houses!
+  const usesTechSpecFlanks =
+    house === 'vansaar' ||
+    house === 'enforcers' ||
+    house === 'orlock' ||
+    house === 'squats' ||
+    house === 'venators' ||
+    house === 'outcasts';
+  if (cfg.role === 'Specialist' && eq.backPack && usesTechSpecFlanks) {
     for (const side of [-1, 1] as const) {
       buckets.steel.push(
         skinStaticPart(

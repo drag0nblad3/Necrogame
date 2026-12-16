@@ -7024,44 +7024,102 @@ varying float vMiniWorldY;`
   facingChevron.position.set(0, 0.056, baseRadius * 1.02);
   group.add(facingChevron);
 
-  // Tabletop Tier Rank Rim Accents on the Base Bevel (instant role readability from overhead zoom!)
+  // Tabletop Tier Rank Rim Accents on the Base Bevel — tailored to each faction's aesthetic!
+  const rankHouse = fighter.houseId;
+  const isIndustrialBase = rankHouse === 'orlock' || rankHouse === 'squats' || rankHouse === 'genestealer';
+  const isTechBase =
+    rankHouse === 'vansaar' || rankHouse === 'enforcers' || rankHouse === 'spyrers' || rankHouse === 'delaque';
+  const isBrutalBase =
+    rankHouse === 'goliath' ||
+    rankHouse === 'corpsegrinder' ||
+    rankHouse === 'chaos_helot' ||
+    rankHouse === 'cawdor';
+
   if (isLeader) {
+    const bossRimMat =
+      rankHouse === 'orlock'
+        ? baseHazardMat
+        : isBrutalBase
+        ? darkSteelMat
+        : isTechBase
+        ? steelMat
+        : trimMat;
     const bossRim = new THREE.Mesh(
-      new THREE.TorusGeometry(baseRadius * 0.965, 0.017, 10, isLowDetail ? 28 : 48),
-      trimMat
+      new THREE.TorusGeometry(baseRadius * 0.965, 0.018, 10, isLowDetail ? 28 : 48),
+      bossRimMat
     );
     bossRim.rotation.x = Math.PI / 2;
     bossRim.position.y = 0.098;
     group.add(bossRim);
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const stud = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 0), trimMat);
-      stud.position.set(Math.cos(a) * baseRadius * 0.96, 0.112, Math.sin(a) * baseRadius * 0.96);
-      group.add(stud);
+      if (isIndustrialBase) {
+        const lug = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.024, 6), trimMat);
+        lug.position.set(Math.cos(a) * baseRadius * 0.96, 0.112, Math.sin(a) * baseRadius * 0.96);
+        group.add(lug);
+      } else if (isTechBase) {
+        const node = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.018, 0.022), accentMat);
+        node.position.set(Math.cos(a) * baseRadius * 0.96, 0.112, Math.sin(a) * baseRadius * 0.96);
+        node.rotation.y = -a + Math.PI / 2;
+        group.add(node);
+      } else if (isBrutalBase) {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.064, 6), trimMat);
+        spike.position.set(Math.cos(a) * baseRadius * 0.99, 0.114, Math.sin(a) * baseRadius * 0.99);
+        spike.rotation.z = -Math.PI / 2;
+        spike.rotation.y = -a;
+        group.add(spike);
+      } else {
+        const stud = new THREE.Mesh(new THREE.OctahedronGeometry(0.026, 0), trimMat);
+        stud.position.set(Math.cos(a) * baseRadius * 0.96, 0.112, Math.sin(a) * baseRadius * 0.96);
+        group.add(stud);
+      }
     }
   } else if (isChampion) {
     const champRim = new THREE.Mesh(
       new THREE.TorusGeometry(baseRadius * 0.965, 0.013, 8, isLowDetail ? 24 : 44),
-      steelMat
+      rankHouse === 'orlock' ? baseHazardMat : isBrutalBase ? darkSteelMat : steelMat
     );
     champRim.rotation.x = Math.PI / 2;
     champRim.position.y = 0.096;
     group.add(champRim);
     for (const side of [-1, 1] as const) {
-      const pip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.024, 0.032), trimMat);
-      pip.position.set(side * baseRadius * 0.95, 0.106, 0);
-      group.add(pip);
+      if (isIndustrialBase) {
+        const hex = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.022, 6), trimMat);
+        hex.position.set(side * baseRadius * 0.95, 0.108, 0);
+        group.add(hex);
+      } else if (isTechBase) {
+        const pip = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.018, 0.044), accentMat);
+        pip.position.set(side * baseRadius * 0.95, 0.106, 0);
+        group.add(pip);
+      } else if (isBrutalBase) {
+        const spk = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.052, 6), trimMat);
+        spk.position.set(side * baseRadius * 0.98, 0.108, 0);
+        spk.rotation.z = side * -Math.PI / 2;
+        group.add(spk);
+      } else {
+        const pip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.024, 0.032), trimMat);
+        pip.position.set(side * baseRadius * 0.95, 0.106, 0);
+        group.add(pip);
+      }
     }
   } else if (isSpecialist) {
     for (const side of [-1, 1] as const) {
-      const techPip = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.02, 0.026), accentMat);
+      const techPip = new THREE.Mesh(
+        isIndustrialBase
+          ? new THREE.CylinderGeometry(0.022, 0.022, 0.022, 8)
+          : new THREE.BoxGeometry(isTechBase ? 0.052 : 0.042, 0.018, 0.024),
+        accentMat
+      );
       techPip.position.set(side * baseRadius * 0.42, 0.098, baseRadius * 0.87);
       techPip.rotation.y = side * -0.45;
       group.add(techPip);
     }
   } else if (isProspect) {
     for (const side of [-1, 1] as const) {
-      const wing = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.09, 3), accentMat);
+      const wing = new THREE.Mesh(
+        new THREE.ConeGeometry(isBrutalBase ? 0.026 : 0.034, isTechBase ? 0.10 : 0.085, isBrutalBase ? 4 : 3),
+        rankHouse === 'orlock' ? baseHazardMat : isBrutalBase ? trimMat : accentMat
+      );
       wing.rotation.x = Math.PI / 2;
       wing.rotation.z = side * 0.48;
       wing.scale.set(1, 1, 0.32);
