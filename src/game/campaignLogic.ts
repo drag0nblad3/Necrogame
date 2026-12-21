@@ -2824,8 +2824,8 @@ export function payMedicalEscortForFighter(
   if (!fighter) return campaign;
   const officer = resolveOfficerForPostBattleAction(active, officerId);
   if (!officer) return campaign;
-  const docCost = getRogueDocCost(campaign, active.id);
-  const cost = docCost === 0 ? 0 : fighter.criticalMedicalCost ?? 40;
+  const escortBase = fighter.criticalMedicalCost ?? 30;
+  const cost = computeMedicalPriceBreakdown(campaign, active.id, escortBase).finalCost;
   if (active.credits < cost) return campaign;
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
@@ -3441,12 +3441,17 @@ export function installBionicForFighter(
       const nextStats = { ...f.stats };
       const nextInjuries = [...f.injuries];
 
-      // Cure matching lasting injury (or first lasting injury if keyword matches / general cyber)
+      // Cure matching lasting injury (or first negative lasting injury if keyword matches / general cyber)
       let cureIdx = -1;
       if (bionic.curesKeyword) {
         const kw = bionic.curesKeyword.toLowerCase();
         cureIdx = nextInjuries.findIndex(
           (inj) => inj.name.toLowerCase().includes(kw) || inj.id.toLowerCase().includes(kw)
+        );
+      }
+      if (cureIdx < 0 && nextInjuries.length > 0) {
+        cureIdx = nextInjuries.findIndex(
+          (inj) => inj.id !== 'out_cold' && inj.id !== 'impressive_scars'
         );
       }
       if (cureIdx < 0 && nextInjuries.length > 0) {
@@ -3456,9 +3461,30 @@ export function installBionicForFighter(
         const cured = nextInjuries[cureIdx];
         curedInjuryName = cured.name;
         if (cured.statPenalty) {
-          if (cured.statPenalty.ws) nextStats.ws = Math.max(2, nextStats.ws - cured.statPenalty.ws);
-          if (cured.statPenalty.bs) nextStats.bs = Math.max(2, nextStats.bs - cured.statPenalty.bs);
-          if (cured.statPenalty.cl) nextStats.cl = Math.max(3, nextStats.cl - cured.statPenalty.cl);
+          if (cured.statPenalty.ws) {
+            nextStats.ws = Math.min(6, Math.max(2, nextStats.ws - cured.statPenalty.ws));
+          }
+          if (cured.statPenalty.bs) {
+            nextStats.bs = Math.min(6, Math.max(2, nextStats.bs - cured.statPenalty.bs));
+          }
+          if (cured.statPenalty.cl) {
+            nextStats.cl = Math.min(10, Math.max(3, nextStats.cl - cured.statPenalty.cl));
+          }
+          if (cured.statPenalty.ld) {
+            nextStats.ld = Math.min(10, Math.max(3, nextStats.ld - cured.statPenalty.ld));
+          }
+          if (cured.statPenalty.i) {
+            nextStats.i = Math.min(6, Math.max(2, nextStats.i - cured.statPenalty.i));
+          }
+          if (cured.statPenalty.m) {
+            nextStats.m = Math.min(5, Math.max(2, nextStats.m - cured.statPenalty.m));
+          }
+          if (cured.statPenalty.s) {
+            nextStats.s = Math.min(6, Math.max(1, nextStats.s - cured.statPenalty.s));
+          }
+          if (cured.statPenalty.t) {
+            nextStats.t = Math.min(6, Math.max(1, nextStats.t - cured.statPenalty.t));
+          }
         }
         nextInjuries.splice(cureIdx, 1);
       }
@@ -3506,15 +3532,15 @@ export function assignOrlockLegendaryName(
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
     credits: g.credits - def.cost,
-    roster: g.roster.map((f) =>
-      f.id === fighterId
-        ? {
-            ...f,
-            legendaryName: nameId,
-            cost: f.cost + def.cost,
-          }
-        : f
-    ),
+    roster: g.roster.map((f) => {
+      if (f.id !== fighterId) return f;
+      const oldNameCost = f.legendaryName ? LEGENDARY_NAMES[f.legendaryName]?.cost ?? 0 : 0;
+      return {
+        ...f,
+        legendaryName: nameId,
+        cost: Math.max(20, f.cost - oldNameCost + def.cost),
+      };
+    }),
   }));
 
   const next: CampaignState = {

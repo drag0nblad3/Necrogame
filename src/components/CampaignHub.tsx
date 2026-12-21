@@ -2739,25 +2739,12 @@ export function CampaignHub({
 
                   {/* Critical Injury — Urgent Medical Escort (D66 64–65) */}
                   {selectedFighter.criticalInjury && (() => {
-                    const baseEscort = selectedFighter.criticalMedicalCost ?? 25;
-                    const escortBreakdown =
-                      rogueDocCost === 0
-                        ? {
-                            ...medicalBreakdown,
-                            baseCost: baseEscort,
-                            finalCost: 0,
-                            totalSaved: baseEscort,
-                            percentOff: baseEscort > 0 ? 100 : 0,
-                            hasDiscount: baseEscort > 0,
-                          }
-                        : {
-                            baseCost: baseEscort,
-                            finalCost: baseEscort,
-                            totalSaved: 0,
-                            percentOff: 0,
-                            hasDiscount: false,
-                            reasons: [],
-                          };
+                    const baseEscort = selectedFighter.criticalMedicalCost ?? 30;
+                    const escortBreakdown = computeMedicalPriceBreakdown(
+                      campaign,
+                      activePlayer.id,
+                      baseEscort
+                    );
                     return (
                       <div className="p-3 rounded-xl bg-[#2a1216] border border-[#dc2626] space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

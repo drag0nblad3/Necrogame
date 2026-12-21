@@ -432,6 +432,9 @@ export function toSkirmishFighter(
     }
   }
   const resolvedLegacy = source.venatorLegacy || (source.houseId === 'venators' ? options?.venatorLegacy || undefined : undefined);
+  if (resolvedLegacy === 'escher') {
+    stats.i = Math.max(2, stats.i - 1);
+  }
   const resolvedOutcastArchetype =
     source.houseId === 'outcasts' && source.role === 'Leader'
       ? source.outcastArchetype || options?.outcastArchetype || 'survivor'
@@ -2404,10 +2407,10 @@ export function evaluateShot(
     activeBonuses.push('Optic Targeting (+1 vs Cover)');
   }
 
-  // Delaque Shadow Stalkers & Cameleoline Cloak: extra -1 Hit when target is in cover or Pitch Black
-  if (target.houseId === 'delaque' && coverPenalty < 0) {
+  // Delaque Shadow Stalkers, Delaque Venator Legacy & Cameleoline Cloak: extra -1 Hit when target is in cover or Pitch Black
+  if ((target.houseId === 'delaque' || target.venatorLegacy === 'delaque') && coverPenalty < 0) {
     coverPenalty -= 1;
-    activeBonuses.push('Delaque Shadow (-1)');
+    activeBonuses.push(target.houseId === 'delaque' ? 'Delaque Shadow (-1)' : 'Shadow-Spy Legacy (-1)');
   }
   if (hasWargear(target, 'cameleoline_cloak') && (inCoverTile || state.pitchBlack)) {
     coverPenalty -= 1;
@@ -2489,10 +2492,11 @@ export function evaluateShot(
   const rangeMod = rangeBand === 'Short' ? weapon.accShort : weapon.accLong;
   const highGroundBonus = attacker.elevation > target.elevation ? 1 : 0;
 
-  // Van Saar Archeotek Precision: Aim grants +2; Telescopic/Mono-Sight/Psyber-Eagle/Fast Shot bonuses
+  // Van Saar Archeotek Precision & Van Saar Venator Legacy: Aim grants +2; Telescopic/Mono-Sight/Psyber-Eagle/Fast Shot bonuses
   let aimBonus = 0;
   if (attacker.aimed) {
-    aimBonus = attacker.houseId === 'vansaar' ? 2 : 1;
+    const hasArcheotekAim = attacker.houseId === 'vansaar' || attacker.venatorLegacy === 'vansaar';
+    aimBonus = hasArcheotekAim ? 2 : 1;
     if (hasAttachment(attacker, 'telescopic_sight') && rangeBand === 'Long') {
       aimBonus += 1;
       activeBonuses.push('Telescopic Scope (+1 Long)');
@@ -2508,8 +2512,8 @@ export function evaluateShot(
     if (hasSkill(attacker, 'fast_shot')) {
       aimBonus += 1;
       activeBonuses.push('Fast Shot Aim');
-    } else if (attacker.houseId === 'vansaar') {
-      activeBonuses.push('Van Saar +2 Aim');
+    } else if (hasArcheotekAim) {
+      activeBonuses.push(attacker.houseId === 'vansaar' ? 'Van Saar +2 Aim' : 'Archeotek Legacy +2 Aim');
     }
   }
 
@@ -3140,10 +3144,17 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
         const hasIronWill = teamFighters.some(
           (f) => f.condition === 'standing' && !f.broken && hasSkill(f, 'iron_will_skill')
         );
+        const teamAlliance = team === 'player' ? next.playerGuildAlliance : next.enemyGuildAlliance;
+        const enemyAlliance = team === 'player' ? next.enemyGuildAlliance : next.playerGuildAlliance;
+        const hasOrlockLegacy =
+          houseId === 'venators' && teamFighters.some((f) => f.venatorLegacy === 'orlock');
         const bottleBonus =
-          (houseId === 'orlock' ? 2 : 0) +
+          (houseId === 'orlock' || hasOrlockLegacy ? 2 : 0) +
           (hasBoon(next, team, 'drinking_hole') ? 2 : 0) +
-          (hasIronWill ? 2 : 0);
+          (hasIronWill ? 2 : 0) +
+          (teamAlliance === 'house_koiron' ? 2 : 0) +
+          (teamAlliance === 'house_greim' ? 1 : 0) -
+          (enemyAlliance === 'imperial_imposters' ? 1 : 0);
         const roll = d6() + teamDown - bottleBonus;
         if (roll > totalTeam) {
           if (team === 'enemy') enemyBottled = true;
@@ -3205,8 +3216,24 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
       }
     }
 
+    const fighterAlliance = f.team === 'player' ? next.playerGuildAlliance : next.enemyGuildAlliance;
+    const oppAlliance = f.team === 'player' ? next.enemyGuildAlliance : next.playerGuildAlliance;
+    const fighterPatron = f.team === 'player' ? next.playerChaosPatron : next.enemyChaosPatron;
+    const fighterRitual = f.team === 'player' ? next.playerDarkRitualActive : next.enemyDarkRitualActive;
+    const enemyCorpseGuildNear =
+      oppAlliance === 'corpse_guild' &&
+      next.fighters.some(
+        (e) =>
+          e.team !== f.team &&
+          e.condition === 'standing' &&
+          tileDistance(e.x, e.z, f.x, f.z) <= 3.15
+      );
+
     if (insane && condition !== 'out_of_action') {
-      const coolBonus = f.houseId === 'orlock' ? 2 : 0;
+      const coolBonus =
+        (f.houseId === 'orlock' || f.venatorLegacy === 'orlock' ? 2 : 0) +
+        (fighterAlliance === 'house_koiron' ? 2 : 0) -
+        (enemyCorpseGuildNear ? 1 : 0);
       if (twoD6() + coolBonus >= f.stats.cl) {
         insane = false;
         moraleNotes.push(`${f.name} recovered from Insanity!`);
@@ -3216,7 +3243,7 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
     }
 
     if (onFire) {
-      const extRoll = d6();
+      const extRoll = d6() + (fighterAlliance === 'water_guild' ? 1 : 0);
       if (extRoll >= 4) {
         onFire = false;
         blazeNotes.push(`${f.name} extinguished flames`);
@@ -3226,11 +3253,14 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
           if (f.stats.sv > 6 || d6() < f.stats.sv) {
             currentWounds = Math.max(0, currentWounds - 1);
             if (currentWounds === 0) {
+              const nurgleResil =
+                fighterRitual && fighterPatron === 'nurgle' && f.houseId === 'chaos_helot' ? -1 : 0;
               const injMod =
-                (f.houseId === 'goliath' ? -1 : 0) +
+                (f.houseId === 'goliath' || f.venatorLegacy === 'goliath' ? -1 : 0) +
                 (hasSkill(f, 'true_grit') || hasGeneSmithUpgrade(f, 'scarred_veteran') ? -1 : 0) +
                 (hasGeneSmithUpgrade(f, 'terminal_biology') ? 1 : 0) +
-                (f.chemElixir === 'night_night' ? -1 : 0);
+                (f.chemElixir === 'night_night' ? -1 : 0) +
+                nurgleResil;
               const inj = Math.max(1, d6() + injMod);
               if (inj >= 5 || condition === 'seriously_injured') {
                 condition = 'out_of_action';
@@ -3264,7 +3294,7 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
       if (rec >= 5) {
         condition = 'pinned';
         fleshWounds += 1;
-      } else if (rec <= 1 && f.houseId !== 'goliath' && !nearbyMedicae) {
+      } else if (rec <= 1 && f.houseId !== 'goliath' && f.venatorLegacy !== 'goliath' && !nearbyMedicae) {
         condition = 'out_of_action';
       }
     } else if (
@@ -3310,9 +3340,11 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
           tileDistance(l.x, l.z, f.x, f.z) <= 4.15
       );
       const coolBonus =
-        (f.houseId === 'orlock' ? 2 : 0) +
+        (f.houseId === 'orlock' || f.venatorLegacy === 'orlock' ? 2 : 0) +
+        (fighterAlliance === 'house_koiron' ? 2 : 0) +
         (leaderNearby ? 1 : 0) +
-        (inspirationalNearby ? 2 : 0);
+        (inspirationalNearby ? 2 : 0) -
+        (enemyCorpseGuildNear ? 1 : 0);
 
       if (broken) {
         // Test Rally (Regroup auto-rallies within 4 tiles!)
@@ -3929,6 +3961,10 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
   let lootBonusCredits = { ...state.lootBonusCredits };
   const reachedHomeEdge =
     fighter.team === 'player' ? actualDestZ >= state.arena.depth - 2.25 : actualDestZ <= 1.25;
+  const moverAlliance = fighter.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+  const moverAncestry = fighter.team === 'player' ? state.playerAncestry : state.enemyAncestry;
+  const isProspectorsExtract = fighter.houseId === 'squats' && moverAncestry === 'prospectors';
+  let extractBonusCr = 0;
   if (
     !triggeredTrap &&
     (state.arena.missionId === 'looters' || state.arena.missionId === 'caravan_heist') &&
@@ -3937,7 +3973,12 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
   ) {
     extractedLoot = true;
     lootExtracted[fighter.team] += 1;
-    lootBonusCredits[fighter.team] += state.arena.missionId === 'caravan_heist' ? 45 : 40;
+    const baseExtractCr = state.arena.missionId === 'caravan_heist' ? 45 : 40;
+    extractBonusCr =
+      (moverAlliance === 'cold_traders' ? 25 : 0) +
+      (moverAlliance === 'house_ran_lo' ? 15 : 0) +
+      (isProspectorsExtract ? 15 : 0);
+    lootBonusCredits[fighter.team] += baseExtractCr + extractBonusCr;
   }
   // Check Rescue Mission captive extraction at player home edge!
   if (
@@ -4011,7 +4052,10 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
           condition: collapseCond,
           actionsRemaining: escapedAmbush || collapsedNote || triggeredTrap ? 0 : remaining,
           activated: escapedAmbush || Boolean(collapsedNote) || Boolean(triggeredTrap) || remaining <= 0,
-          xpEarnedThisBattle: f.xpEarnedThisBattle + (extractedLoot || escapedAmbush ? 2 : 0),
+          xpEarnedThisBattle:
+            f.xpEarnedThisBattle +
+            (extractedLoot || escapedAmbush ? 2 : 0) +
+            (extractedLoot && isProspectorsExtract ? 1 : 0),
         }
       : f
   );
@@ -4026,7 +4070,7 @@ export function executeMove(state: SkirmishState, fighterId: string, toX: number
   const missionNote = extractedCaptive
     ? ' — CAPTIVE EXTRACTED SAFELY (+35 Cr)!'
     : extractedLoot
-    ? ` — EXTRACTED ${state.arena.missionId === 'caravan_heist' ? 'GUILD CARGO (+45 Cr)' : 'LOOT CASKET (+40 Cr)'}!`
+    ? ` — EXTRACTED ${state.arena.missionId === 'caravan_heist' ? 'GUILD CARGO' : 'LOOT CASKET'} (+${(state.arena.missionId === 'caravan_heist' ? 45 : 40) + extractBonusCr} Cr${isProspectorsExtract ? ', Prospectors +1 XP' : ''})!`
     : escapedAmbush
     ? ' — BROKE OUT OF AMBUSH (+25 Cr)!'
     : '';
@@ -4071,11 +4115,12 @@ export function executeStandUp(state: SkirmishState, fighterId: string): Skirmis
   const fighter = state.fighters.find((f) => f.id === fighterId);
   if (!fighter || fighter.condition !== 'pinned' || fighter.actionsRemaining <= 0) return state;
 
-  // Spring Up skill: pass Initiative check (Escher gets +1) to stand up for 0 AP!
+  // Spring Up skill: pass Initiative check (Escher & House Ulanti get +1) to stand up for 0 AP!
   let freeStand = false;
   let rollNote = '';
   if (hasSkill(fighter, 'spring_up')) {
-    const mod = fighter.houseId === 'escher' ? 1 : 0;
+    const teamAlliance = fighter.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+    const mod = (fighter.houseId === 'escher' ? 1 : 0) + (teamAlliance === 'house_ulanti' ? 1 : 0);
     const roll = d6() + mod;
     if (roll >= fighter.stats.i) {
       freeStand = true;
@@ -4261,6 +4306,9 @@ export function executeCoupDeGrace(
 
   const remaining = attacker.actionsRemaining - 1;
   const spyrerHeal = attacker.houseId === 'spyrers' ? 1 : 0;
+  const attackerAlliance = attacker.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+  const corpseGuildXpBonus = attackerAlliance === 'corpse_guild' ? 1 : 0;
+  const cdgXp = 2 + corpseGuildXpBonus;
 
   const baseFighters = state.fighters.map((f) => {
     if (f.id === attackerId) {
@@ -4271,7 +4319,7 @@ export function executeCoupDeGrace(
         actionsRemaining: remaining,
         activated: remaining <= 0,
         killsThisBattle: f.killsThisBattle + 1,
-        xpEarnedThisBattle: f.xpEarnedThisBattle + 2,
+        xpEarnedThisBattle: f.xpEarnedThisBattle + cdgXp,
         battleStats: addBattleStats(f, { kills: 1, meleeKills: 1 }),
       };
     }
@@ -4291,7 +4339,7 @@ export function executeCoupDeGrace(
     round: state.round,
     team: attacker.team,
     headline: `${attacker.name} delivered Coup de Grâce to ${target.name}!`,
-    detail: `${target.name} ${target.webbed ? '(Webbed) ' : ''}taken Out of Action (+2 XP).${spyrerHeal ? ' Hunting Rig regenerated +1W!' : ''}`,
+    detail: `${target.name} ${target.webbed ? '(Webbed) ' : ''}taken Out of Action (+${cdgXp} XP${corpseGuildXpBonus ? ' · Corpse Guild' : ''}).${spyrerHeal ? ' Hunting Rig regenerated +1W!' : ''}`,
   });
   const nerveRes = applyNerveTests(state, baseFighters, [target], baseLogs);
 
@@ -4392,8 +4440,22 @@ function applyNerveTests(
           hasSkill(l, 'inspirational') &&
           tileDistance(l.x, l.z, ally.x, ally.z) <= 3.15
       );
+      const allyAlliance = ally.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+      const oppAlliance = ally.team === 'player' ? state.enemyGuildAlliance : state.playerGuildAlliance;
+      const corpseGuildNear =
+        oppAlliance === 'corpse_guild' &&
+        fighters.some(
+          (e) =>
+            e.team !== ally.team &&
+            e.condition === 'standing' &&
+            tileDistance(e.x, e.z, ally.x, ally.z) <= 3.15
+        );
       const coolBonus =
-        (ally.houseId === 'orlock' ? 2 : 0) + (leaderNearby ? 1 : 0) + (inspNearby ? 2 : 0);
+        (ally.houseId === 'orlock' || ally.venatorLegacy === 'orlock' ? 2 : 0) +
+        (allyAlliance === 'house_koiron' ? 2 : 0) +
+        (leaderNearby ? 1 : 0) +
+        (inspNearby ? 2 : 0) -
+        (corpseGuildNear ? 1 : 0);
       const roll = twoD6() + coolBonus;
       if (roll < ally.stats.cl) {
         brokenIds.add(ally.id);
@@ -5473,10 +5535,20 @@ export function executeInteractObjective(state: SkirmishState, fighterId: string
   const key = `${obj.x},${obj.z}`;
   const remaining = fighter.actionsRemaining - 1;
   const isLooters = obj.kind === 'loot_casket';
+  const objAlliance = fighter.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+  const objAncestry = fighter.team === 'player' ? state.playerAncestry : state.enemyAncestry;
+  const isProspectorsObj = fighter.houseId === 'squats' && objAncestry === 'prospectors';
+  const cacheCr = isLooters
+    ? 0
+    : 25 +
+      (objAlliance === 'cold_traders' ? 25 : 0) +
+      (objAlliance === 'house_ran_lo' ? 15 : 0) +
+      (isProspectorsObj ? 15 : 0);
   const lootBonusCredits = {
     ...state.lootBonusCredits,
-    [fighter.team]: state.lootBonusCredits[fighter.team] + (isLooters ? 0 : 25),
+    [fighter.team]: state.lootBonusCredits[fighter.team] + cacheCr,
   };
+  const objXp = 1 + (isProspectorsObj ? 1 : 0);
 
   const fighters = state.fighters.map((f) =>
     f.id === fighterId
@@ -5486,7 +5558,7 @@ export function executeInteractObjective(state: SkirmishState, fighterId: string
           outOfAmmoIds: isLooters ? f.outOfAmmoIds : [],
           actionsRemaining: remaining,
           activated: remaining <= 0,
-          xpEarnedThisBattle: f.xpEarnedThisBattle + 1,
+          xpEarnedThisBattle: f.xpEarnedThisBattle + objXp,
           battleStats: addBattleStats(f, { objectivesSecured: 1 }),
         }
       : f
@@ -5503,10 +5575,10 @@ export function executeInteractObjective(state: SkirmishState, fighterId: string
       team: fighter.team,
       headline: isLooters
         ? `${fighter.name} hoisted a Loot Casket!`
-        : `${fighter.name} raided Supply Cache (+25 Cr)!`,
+        : `${fighter.name} raided Supply Cache (+${cacheCr} Cr)!`,
       detail: isLooters
-        ? 'Carrying heavy casket (-1 Move). Reach your home deployment edge to extract (+40 Cr, 2 wins!).'
-        : 'Secured +25 Cr salvage and reloaded all jammed weapons.',
+        ? `Carrying heavy casket (-1 Move). Reach your home deployment edge to extract (+40 Cr, 2 wins!).${isProspectorsObj ? ' Claim-Stake Prospectors +1 XP!' : ''}`
+        : `Secured +${cacheCr} Cr salvage and reloaded all jammed weapons.${isProspectorsObj ? ' Claim-Stake Prospectors bonus!' : ''}`,
     }),
   });
 }
@@ -6403,7 +6475,7 @@ function resolveShootCore(
         tileDistance(a.x, a.z, attacker.x, attacker.z) <= 3.15
     );
     const ammoBonus =
-      (attacker.houseId === 'vansaar' ? 1 : 0) +
+      (attacker.houseId === 'vansaar' || attacker.venatorLegacy === 'vansaar' ? 1 : 0) +
       (hasBoon(state, attacker.team, 'promethium_cache') ? 1 : 0) +
       (hasWargear(attacker, 'ammo_belt') ? 1 : 0) +
       (hasSkill(attacker, 'wisdom_dependable_like_kin') && isRapidFire ? 2 : 0) +
@@ -6656,7 +6728,21 @@ function resolveShootCore(
             hasSkill(l, 'inspirational') &&
             tileDistance(l.x, l.z, target.x, target.z) <= 3.15
         );
-        const coolBonus = (target.houseId === 'orlock' ? 2 : 0) + (inspAura ? 2 : 0);
+        const targetAlliancePin = target.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+        const attackerAlliancePin = attacker.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+        const corpseGuildNearPin =
+          attackerAlliancePin === 'corpse_guild' &&
+          state.fighters.some(
+            (e) =>
+              e.team !== target.team &&
+              e.condition === 'standing' &&
+              tileDistance(e.x, e.z, target.x, target.z) <= 3.15
+          );
+        const coolBonus =
+          (target.houseId === 'orlock' || target.venatorLegacy === 'orlock' ? 2 : 0) +
+          (targetAlliancePin === 'house_koiron' ? 2 : 0) +
+          (inspAura ? 2 : 0) -
+          (corpseGuildNearPin ? 1 : 0);
         if (twoD6() + coolBonus >= target.stats.cl) {
           resistedPin = true;
           traitNotes.push('Nerves of Steel (stayed Standing!)');
@@ -6672,6 +6758,7 @@ function resolveShootCore(
     if (
       attacker.bruteVariantId === 'sanctioner' &&
       target.houseId !== 'goliath' &&
+      target.venatorLegacy !== 'goliath' &&
       !hasSkill(target, 'iron_jaw') &&
       !hasWargear(target, 'web_solvent')
     ) {
@@ -6734,7 +6821,15 @@ function resolveShootCore(
         });
         rollSummary += autoWound ? ' · Shock Auto-Wnd' : ` · Wnd ${wRoll}/${shot.woundNeed}+`;
         if (wounded) {
-          const effSaveNeed = precisionBypass && h === 0 ? 7 : shot.saveNeed;
+          const attackerAllianceShot =
+            attacker.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+          const coldTradersNat6Ap =
+            !isTemplate && hitRoll === 6 && attackerAllianceShot === 'cold_traders' ? 1 : 0;
+          if (coldTradersNat6Ap > 0 && h === 0) {
+            traitNotes.push('Cold Traders Archeotech (-1 AP on Nat 6!)');
+          }
+          const effSaveNeed =
+            precisionBypass && h === 0 ? 7 : Math.min(7, shot.saveNeed + coldTradersNat6Ap);
           if (effSaveNeed <= 6) {
             const svRoll = d6();
             const saved = svRoll >= effSaveNeed;
@@ -6750,7 +6845,12 @@ function resolveShootCore(
             } else {
               savedAny = true;
               savesMadeCount++;
-              if (hasWargear(target, 'conversion_field') && shot.distance <= 3.2 && attacker.houseId !== 'goliath') {
+              if (
+                hasWargear(target, 'conversion_field') &&
+                shot.distance <= 3.2 &&
+                attacker.houseId !== 'goliath' &&
+                attacker.venatorLegacy !== 'goliath'
+              ) {
                 attackerSelfConcussed = true;
                 traitNotes.push('Conversion Field flash Concussed shooter!');
               } else if (hasWargear(target, 'displacer_field') && !knockbackTriggered) {
@@ -6800,7 +6900,10 @@ function resolveShootCore(
 
     // Insane trait: Cool test or afflicted with Insanity!
     if (isInsane && newCondition !== 'out_of_action') {
-      const coolBonus = target.houseId === 'orlock' ? 2 : 0;
+      const targetAllianceIns = target.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+      const coolBonus =
+        (target.houseId === 'orlock' || target.venatorLegacy === 'orlock' ? 2 : 0) +
+        (targetAllianceIns === 'house_koiron' ? 2 : 0);
       const clRoll = twoD6() + coolBonus;
       rollSummary += ` · Insanity Cl ${clRoll}/${target.stats.cl}+`;
       if (clRoll < target.stats.cl) {
@@ -6992,9 +7095,11 @@ function resolveShootCore(
       }
     }
 
-    // Blaze ignite check (Cawdor Articles of Faith ignites on 3+!)
+    // Blaze ignite check (Cawdor Articles of Faith & House Ko'iron ignite on 3+!)
+    const attackerAllianceBlaze =
+      attacker.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
     if (isBlaze && !newOnFire) {
-      const blazeNeed = attacker.houseId === 'cawdor' ? 3 : 4;
+      const blazeNeed = attacker.houseId === 'cawdor' || attackerAllianceBlaze === 'house_koiron' ? 3 : 4;
       if (d6() >= blazeNeed) {
         newOnFire = true;
         blazeTriggered = true;
@@ -7002,10 +7107,11 @@ function resolveShootCore(
       }
     }
 
-    // Concussion (Goliath, Cranial Cyber, Iron Jaw & Web Solvent ignore Concussion!)
+    // Concussion (Goliath, Goliath Venator Legacy, Cranial Cyber, Iron Jaw & Web Solvent ignore Concussion!)
     if (
       isConcussion &&
       target.houseId !== 'goliath' &&
+      target.venatorLegacy !== 'goliath' &&
       !hasBionic(target, 'cranial_cyber') &&
       !hasSkill(target, 'iron_jaw') &&
       !hasWargear(target, 'web_solvent')
@@ -7038,9 +7144,14 @@ function resolveShootCore(
             (hasSkill(m, 'medicae') || hasWargear(m, 'medicae_kit')) &&
             tileDistance(m.x, m.z, target.x, target.z) <= 2.25
         );
+        const targetPatronShoot = target.team === 'player' ? state.playerChaosPatron : state.enemyChaosPatron;
+        const targetRitualShoot =
+          target.team === 'player' ? state.playerDarkRitualActive : state.enemyDarkRitualActive;
+        const nurgleShootResil =
+          targetRitualShoot && targetPatronShoot === 'nurgle' && target.houseId === 'chaos_helot' ? 1 : 0;
         const injMod =
           (weapon.traits.includes('Sever') ? 1 : 0) -
-          (target.houseId === 'goliath' ? 1 : 0) -
+          (target.houseId === 'goliath' || target.venatorLegacy === 'goliath' ? 1 : 0) -
           (hasSkill(target, 'true_grit') ||
           target.bruteVariantId === 'genestealer_aberrant' ||
           hasGeneSmithUpgrade(target, 'scarred_veteran')
@@ -7049,7 +7160,8 @@ function resolveShootCore(
           (hasGeneSmithUpgrade(target, 'terminal_biology') ? 1 : 0) -
           (hasBionic(target, 'bionic_heart') ? 1 : 0) -
           (nearbyMedicae ? 1 : 0) -
-          (target.chemElixir === 'night_night' ? 1 : 0);
+          (target.chemElixir === 'night_night' ? 1 : 0) -
+          nurgleShootResil;
         const injRoll = Math.max(1, d6() + injMod);
         if (injRoll >= 5 || target.condition === 'seriously_injured') {
           newCondition = 'out_of_action';
@@ -7132,11 +7244,16 @@ function resolveShootCore(
       secondaryPoints.push({ x: sf.x, y: sf.elevation, z: sf.z });
       let sCond = sf.condition === 'standing' ? ('pinned' as const) : sf.condition;
       let sWounds = sf.currentWounds;
-      const blazeNeed = attacker.houseId === 'cawdor' ? 3 : 4;
+      const splashAlliance = attacker.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+      const blazeNeed = attacker.houseId === 'cawdor' || splashAlliance === 'house_koiron' ? 3 : 4;
       let sFire = Boolean(sf.onFire) || (isBlaze && d6() >= blazeNeed);
       const sConc =
         Boolean(sf.concussed) ||
-        (isConcussion && sf.houseId !== 'goliath' && !hasSkill(sf, 'iron_jaw') && !hasWargear(sf, 'web_solvent'));
+        (isConcussion &&
+          sf.houseId !== 'goliath' &&
+          sf.venatorLegacy !== 'goliath' &&
+          !hasSkill(sf, 'iron_jaw') &&
+          !hasWargear(sf, 'web_solvent'));
       let sWeb = Boolean(sf.webbed);
       let sBlind = Boolean(sf.blind);
       let sInsane = Boolean(sf.insane);
@@ -7569,7 +7686,7 @@ function resolveShootCore(
     dragTriggered ? 'DRAGGED!' : null,
     blazeTriggered ? 'BLAZE!' : null,
     wallSlamTriggered ? 'WALL SLAM! +1D' : knockbackTriggered ? 'KNOCKBACK' : null,
-    isConcussion && numHits > 0 && target.houseId !== 'goliath' ? 'CONCUSSED' : null,
+    isConcussion && numHits > 0 && target.houseId !== 'goliath' && target.venatorLegacy !== 'goliath' ? 'CONCUSSED' : null,
     nerveRes.anyFailed ? 'NERVE FAILED!' : null,
     isSingleShot ? 'SINGLE SHOT SPENT' : ammoFailed ? 'JAMMED!' : null,
     numHits > 1 ? 'RAPID VOLLEY x2' : null,
@@ -7930,6 +8047,7 @@ function resolveMeleeExchange(
     (attacker.role === 'Leader' || attacker.role === 'Champion' || attacker.role === 'Prospect');
   const attackerAllianceMelee = attacker.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
   const ulantiChargeBonus = isCharge && attackerAllianceMelee === 'house_ulanti' ? 1 : 0;
+  const slaveChargeBonus = isCharge && attackerAllianceMelee === 'slave_guild' ? 1 : 0;
   const impetuousHitBonus = isCharge && hasSkill(attacker, 'impetuous') ? 1 : 0;
   const virtuosoHitBonus = hasSkill(attacker, 'finesse_combat_virtuoso') ? 1 : 0;
   const millisaurPenalty = target.exoticBeast === 'millisaurs' ? -1 : 0;
@@ -7955,6 +8073,7 @@ function resolveMeleeExchange(
         interferenceEnemies +
         (delaqueAmbush ? 1 : 0) +
         ulantiChargeBonus +
+        slaveChargeBonus +
         impetuousHitBonus +
         virtuosoHitBonus +
         millisaurPenalty +
@@ -8383,9 +8502,14 @@ function resolveMeleeExchange(
           (hasSkill(m, 'medicae') || hasWargear(m, 'medicae_kit')) &&
           tileDistance(m.x, m.z, target.x, target.z) <= 2.25
       );
+      const targetPatronMelee = target.team === 'player' ? state.playerChaosPatron : state.enemyChaosPatron;
+      const targetRitualMelee =
+        target.team === 'player' ? state.playerDarkRitualActive : state.enemyDarkRitualActive;
+      const nurgleMeleeResil =
+        targetRitualMelee && targetPatronMelee === 'nurgle' && target.houseId === 'chaos_helot' ? 1 : 0;
       const injMod =
         (!isDisarmed && meleeWeapon.traits.includes('Sever') ? 1 : 0) -
-        (target.houseId === 'goliath' ? 1 : 0) -
+        (target.houseId === 'goliath' || target.venatorLegacy === 'goliath' ? 1 : 0) -
         (hasSkill(target, 'true_grit') ||
         target.bruteVariantId === 'genestealer_aberrant' ||
         hasGeneSmithUpgrade(target, 'scarred_veteran')
@@ -8394,7 +8518,8 @@ function resolveMeleeExchange(
         (hasGeneSmithUpgrade(target, 'terminal_biology') ? 1 : 0) -
         (hasBionic(target, 'bionic_heart') ? 1 : 0) -
         (nearbyMedicae ? 1 : 0) -
-        (target.chemElixir === 'night_night' ? 1 : 0);
+        (target.chemElixir === 'night_night' ? 1 : 0) -
+        nurgleMeleeResil;
       const inj = Math.max(1, d6() + injMod);
       if (inj >= 4 || target.condition === 'seriously_injured') {
         targetCond = 'out_of_action';
@@ -8649,6 +8774,7 @@ function resolveMeleeExchange(
     hits > 0 &&
     hasSkill(attacker, 'headbutt') &&
     target.houseId !== 'goliath' &&
+    target.venatorLegacy !== 'goliath' &&
     !hasSkill(target, 'iron_jaw') &&
     !hasWargear(target, 'web_solvent');
   const mentorAura = state.fighters.some(
@@ -9056,6 +9182,14 @@ export function executeRetreat(state: SkirmishState, fighterId: string): Skirmis
     }
   }
 
+  // Slave Guild Shock-Stave Enforcers: chance to pin foes retreating from engaged slavers
+  const oppRetreatAlliance =
+    fighter.team === 'player' ? state.enemyGuildAlliance : state.playerGuildAlliance;
+  if (oppRetreatAlliance === 'slave_guild' && enemies.length > 0 && newCond === 'standing' && d6() === 6) {
+    newCond = 'pinned';
+    reactionNote += ' Slave Guild shock-stave snared & Pinned the retreating fighter!';
+  }
+
   const dest = retreatTiles[0];
   const remaining = fighter.actionsRemaining - 1;
   const survivedMove = newCond === 'standing' || newCond === 'pinned';
@@ -9200,11 +9334,14 @@ export function executeWyrdPower(
   }
 
   const casterAlliance = caster.team === 'player' ? state.playerGuildAlliance : state.enemyGuildAlliance;
+  const casterPatron = caster.team === 'player' ? state.playerChaosPatron : state.enemyChaosPatron;
+  const casterRitual = caster.team === 'player' ? state.playerDarkRitualActive : state.enemyDarkRitualActive;
   const wyrdMasterBonus =
     (caster.houseId === 'outcasts' && caster.outcastArchetype === 'wyrd' ? 1 : 0) +
     (caster.fighterVariantId === 'outcast_wyrd' ? 1 : 0) +
     (caster.dramatisId === 'thaetos_23_2' ? 1 : 0) +
-    (casterAlliance === 'psi_syndica' ? 1 : 0);
+    (casterAlliance === 'psi_syndica' ? 1 : 0) +
+    (casterRitual && casterPatron === 'tzeentch' && caster.houseId === 'chaos_helot' ? 1 : 0);
 
   // Delaque Psychoteric Choir: +1 Willpower per friendly Delaque within 3 tiles (max +3) & +2" (+1 tile) Wyrd range!
   const choirCount =
