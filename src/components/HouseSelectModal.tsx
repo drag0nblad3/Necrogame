@@ -21,6 +21,7 @@ import {
   BoardSize,
   BoardStyle,
   CampaignMode,
+  ChaosPatronId,
   Fighter,
   HouseId,
   LayoutArchetypeId,
@@ -28,6 +29,7 @@ import {
   PlayMode,
   SavedGang,
   SectorBiomeId,
+  SquatAncestryId,
 } from '../types/game';
 import { HouseCrest } from './HouseCrest';
 
@@ -37,9 +39,15 @@ export interface HouseSelectResult {
   playerHouseId: HouseId;
   gangName: string;
   playerCustomRoster?: Fighter[];
+  playerSquatAncestry?: SquatAncestryId;
+  playerChaosPatron?: ChaosPatronId;
+  playerVenatorLegacy?: HouseId;
   enemyHouseId?: HouseId;
   enemyGangName?: string;
   enemyCustomRoster?: Fighter[];
+  enemySquatAncestry?: SquatAncestryId;
+  enemyChaosPatron?: ChaosPatronId;
+  enemyVenatorLegacy?: HouseId;
   hotseatPlayers?: CampaignPlayerSetup[];
   arena?: ArenaBlueprint;
   pitchBlack?: boolean;
@@ -203,6 +211,9 @@ export function HouseSelectModal({
           houseId: saved ? saved.houseId : slot.houseId,
           gangName: slot.gangName.trim() || saved?.name || getDefaultGangName(slot.houseId),
           customRoster: saved?.fighters,
+          squatAncestry: saved?.squatAncestry,
+          chaosPatron: saved?.chaosPatron,
+          venatorLegacy: saved?.venatorLegacy,
         };
       });
       onConfirm({
@@ -224,12 +235,18 @@ export function HouseSelectModal({
       playerHouseId: playerSaved ? playerSaved.houseId : selectedHouse,
       gangName: gangName.trim() || playerSaved?.name || getDefaultGangName(selectedHouse),
       playerCustomRoster: playerSaved?.fighters,
+      playerSquatAncestry: playerSaved?.squatAncestry,
+      playerChaosPatron: playerSaved?.chaosPatron,
+      playerVenatorLegacy: playerSaved?.venatorLegacy,
       enemyHouseId: mode === 'skirmish' ? (enemySaved ? enemySaved.houseId : enemyHouse) : undefined,
       enemyGangName:
         mode === 'skirmish'
           ? enemyGangName.trim() || enemySaved?.name || getDefaultGangName(enemyHouse)
           : undefined,
       enemyCustomRoster: mode === 'skirmish' ? enemySaved?.fighters : undefined,
+      enemySquatAncestry: mode === 'skirmish' ? enemySaved?.squatAncestry : undefined,
+      enemyChaosPatron: mode === 'skirmish' ? enemySaved?.chaosPatron : undefined,
+      enemyVenatorLegacy: mode === 'skirmish' ? enemySaved?.venatorLegacy : undefined,
       arena: mode === 'skirmish' ? previewArena : undefined,
       pitchBlack: mode === 'skirmish' ? (pitchBlack || badzoneCondition === 'pitch_black') : undefined,
       badzoneCondition: mode === 'skirmish' ? badzoneCondition : undefined,

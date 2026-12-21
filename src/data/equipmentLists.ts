@@ -11,6 +11,7 @@ import {
 } from '../types/game';
 import { ARMOR_CATALOG, WEAPON_CATALOG } from './weapons';
 import { BIONICS_CATALOG, EXOTIC_BEASTS, WARGEAR_CATALOG, WEAPON_ATTACHMENTS } from './wargear';
+import { hasGeneSmithUpgrade } from './geneSmithing';
 
 export type EquipmentKind = 'weapon' | 'armor' | 'wargear' | 'attachment' | 'beast' | 'bionic';
 
@@ -816,7 +817,8 @@ export function roleHasPostFoundingMarketAccess(houseId: HouseId, role: FighterR
 }
 
 export function fighterCanAccessMarketSource(
-  fighter: Pick<Fighter, 'houseId' | 'role' | 'specialMarketAccess'>,
+  fighter: Pick<Fighter, 'houseId' | 'role' | 'specialMarketAccess'> &
+    Partial<Pick<Fighter, 'geneSmith' | 'geneSmithUpgrades'>>,
   source: EquipmentSource,
   context: 'founding' | 'campaign' | 'open'
 ): { allowed: boolean; reason?: string } {
@@ -827,6 +829,9 @@ export function fighterCanAccessMarketSource(
     return { allowed: true };
   }
   if (fighter.specialMarketAccess) {
+    return { allowed: true };
+  }
+  if (hasGeneSmithUpgrade(fighter, 'guild_taught_savant')) {
     return { allowed: true };
   }
   if (context === 'founding') {

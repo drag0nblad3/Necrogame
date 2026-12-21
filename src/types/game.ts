@@ -147,6 +147,44 @@ export type AbhumanLineageId = 'human' | 'beastman' | 'ogryn' | 'squat' | 'ratli
 
 export type OutcastArchetypeId = 'survivor' | 'gunslinger' | 'mastermind' | 'wyrd';
 
+export type GeneSmithOriginId = 'vatborn' | 'natborn' | 'unborn';
+
+export type GeneSmithUpgradeId =
+  // Vatborn
+  | 'terminal_biology'
+  | 'proto_goliath'
+  | 'muscle_bound'
+  | 'dermal_hardening'
+  | 'over_developed_musculature'
+  | 'corrupted_slough'
+  // Natborn
+  | 'prime_specimen'
+  | 'iron_willed'
+  | 'tyrants_own'
+  | 'scarred_veteran'
+  // Unborn
+  | 'wasteland_cunning'
+  | 'outsiders_eye'
+  | 'sump_survivor'
+  | 'guild_taught_savant';
+
+export interface PriceModifierReason {
+  label: string;
+  effect: string;
+  detail: string;
+  kind?: 'percent' | 'flat' | 'override' | 'surcharge';
+}
+
+export interface PriceBreakdown {
+  baseCost: number;
+  finalCost: number;
+  totalSaved: number;
+  hasDiscount: boolean;
+  percentOff: number;
+  reasons: PriceModifierReason[];
+  capApplied?: string;
+}
+
 export type BruteVariantId =
   | 'ambot'
   | 'servitor_ogryn'
@@ -663,7 +701,8 @@ export interface Fighter {
   legendaryName?: LegendaryNameId;
   thirdArm?: boolean;
   chemElixir?: string;
-  geneSmith?: 'natborn' | 'vatborn';
+  geneSmith?: GeneSmithOriginId;
+  geneSmithUpgrades?: GeneSmithUpgradeId[];
   rigUpgrades?: number;
   isMercenary?: boolean;
   dramatisId?: DramatisPersonaeId;
@@ -752,6 +791,9 @@ export interface SavedGang {
   houseId: HouseId;
   fighters: Fighter[];
   budgetCredits: number; // e.g. 1000 standard, 0 = open
+  squatAncestry?: SquatAncestryId;
+  chaosPatron?: ChaosPatronId;
+  venatorLegacy?: HouseId;
   createdAt: number;
   updatedAt: number;
 }
@@ -959,7 +1001,8 @@ export interface SkirmishFighter {
   blessedWrath?: boolean;
   blessedDevotion?: boolean;
   chemElixir?: string;
-  geneSmith?: 'natborn' | 'vatborn';
+  geneSmith?: GeneSmithOriginId;
+  geneSmithUpgrades?: GeneSmithUpgradeId[];
   dramatisId?: DramatisPersonaeId;
   venatorLegacy?: HouseId;
   abhumanLineage?: AbhumanLineageId;

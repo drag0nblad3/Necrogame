@@ -149,6 +149,18 @@ export default function App() {
         pitchBlack: config.pitchBlack,
         badzoneCondition: config.badzoneCondition || (config.pitchBlack ? 'pitch_black' : 'standard'),
         badzoneEventsEnabled: config.badzoneEventsEnabled ?? true,
+        playerAncestry:
+          config.playerHouseId === 'squats' ? config.playerSquatAncestry || 'vartijan' : undefined,
+        enemyAncestry:
+          config.enemyHouseId === 'squats' ? config.enemySquatAncestry || 'vartijan' : undefined,
+        playerChaosPatron:
+          config.playerHouseId === 'chaos_helot' ? config.playerChaosPatron || 'khorne' : null,
+        enemyChaosPatron:
+          config.enemyHouseId === 'chaos_helot' ? config.enemyChaosPatron || 'khorne' : null,
+        playerVenatorLegacy:
+          config.playerHouseId === 'venators' ? config.playerVenatorLegacy || 'orlock' : null,
+        enemyVenatorLegacy:
+          config.enemyHouseId === 'venators' ? config.enemyVenatorLegacy || 'orlock' : null,
         playerOutcastArchetype:
           config.playerHouseId === 'outcasts'
             ? playerRoster.find((f) => f.role === 'Leader')?.outcastArchetype || 'survivor'
@@ -167,6 +179,9 @@ export default function App() {
         mode: config.playMode,
         campaignMode: config.campaignMode || 'dominion',
         customRoster: config.playerCustomRoster,
+        squatAncestry: config.playerSquatAncestry,
+        chaosPatron: config.playerChaosPatron,
+        venatorLegacy: config.playerVenatorLegacy,
         hotseatPlayers: config.hotseatPlayers,
       });
       saveCampaign(nextCampaign);

@@ -73,11 +73,18 @@ import {
   UNDERDOG_TACTICS_CARDS,
 } from '../data/skills';
 import {
+  applyGeneSmithStats,
+  formatGeneSmithLabel,
+  GENE_SMITH_UPGRADES,
+} from '../data/geneSmithing';
+import {
   BIONICS_CATALOG,
   BIONICS_LIST,
+  CAWDOR_FAITH_ACTS,
   ESCHER_CHEMS,
   EXOTIC_BEASTS,
   EXOTIC_BEAST_LIST,
+  getWyrdPowersForFighter,
   HANGERS_ON_CATALOG,
   HANGERS_ON_LIST,
   LEGENDARY_NAMES,
@@ -103,7 +110,11 @@ import {
   canSpyrerEvolve,
   claimDowntimeMilestone,
   claimSpyrerRigEvolution,
+  computeChemPriceBreakdown,
   computeGangRating,
+  computeItemPriceBreakdown,
+  computeMedicalPriceBreakdown,
+  computeRecruitPriceBreakdown,
   dissolveGuildAlliance,
   equipSpyrerRigSetInCampaign,
   equipWeaponFromStash,
@@ -111,10 +122,7 @@ import {
   forgeGuildAlliance,
   getActiveCampaignPlayer,
   getCampaignPlayers,
-  getEffectiveItemCost,
-  getJuveDiscount,
   getPostBattleOfficerSlots,
-  getRogueDocCost,
   getStarterWeaponForRole,
   getTradingPostDiscount,
   grantGenestealerThirdArm,
@@ -163,11 +171,16 @@ import {
   CapturedFighterRecord,
   EquipmentSource,
   FighterRole,
+  GeneSmithOriginId,
+  GeneSmithUpgradeId,
+  LegendaryNameId,
   SkillId,
   SkillTreeId,
   Territory,
 } from '../types/game';
 import { AppNavMenuButton } from './AppNavMenu';
+import { DiscountedPrice } from './DiscountedPrice';
+import { GeneSmithEditor } from './GeneSmithEditor';
 import { HouseCrest } from './HouseCrest';
 import { LongPressRule } from './RuleReminderProvider';
 import { RulesReferenceModal } from './RulesReferenceModal';
@@ -177,6 +190,8 @@ import {
   getBeastReminder,
   getBionicReminder,
   getChemReminder,
+  getGeneSmithSummaryReminder,
+  getGeneSmithUpgradeReminder,
   getHangerOnReminder,
   getHouseRuleReminder,
   getLegendaryNameReminder,
@@ -266,6 +281,13 @@ export function CampaignHub({
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [selectedOfficerId, setSelectedOfficerId] = useState<string | null>(null);
+  const [rosterGeneOrigin, setRosterGeneOrigin] = useState<GeneSmithOriginId>('vatborn');
+  const [rosterGeneUpgrades, setRosterGeneUpgrades] = useState<GeneSmithUpgradeId[]>([]);
+  const [recruitGeneOrigin, setRecruitGeneOrigin] = useState<GeneSmithOriginId | undefined>(undefined);
+  const [recruitGeneUpgrades, setRecruitGeneUpgrades] = useState<GeneSmithUpgradeId[]>([]);
+  const [recruitThirdArm, setRecruitThirdArm] = useState(false);
+  const [recruitLegendaryName, setRecruitLegendaryName] = useState<LegendaryNameId | ''>('');
+  const [showRosterWyrdPowers, setShowRosterWyrdPowers] = useState(false);
 
   const hotSeat = isHotSeatCampaign(campaign);
   const players = useMemo(() => getCampaignPlayers(campaign), [campaign]);
@@ -321,14 +343,11 @@ export function CampaignHub({
     () => getTradingPostDiscount(campaign, activePlayer.id),
     [campaign, activePlayer.id]
   );
-  const rogueDocCost = useMemo(
-    () => getRogueDocCost(campaign, activePlayer.id),
+  const medicalBreakdown = useMemo(
+    () => computeMedicalPriceBreakdown(campaign, activePlayer.id),
     [campaign, activePlayer.id]
   );
-  const juveDiscount = useMemo(
-    () => getJuveDiscount(campaign, activePlayer.id),
-    [campaign, activePlayer.id]
-  );
+  const rogueDocCost = medicalBreakdown.finalCost;
   const capturedList = activePlayer.capturedFighters || [];
   const enemyCaptives = activePlayer.enemyCaptives || [];
   const stashWeapons = activePlayer.stashWeapons || [];
@@ -2086,12 +2105,30 @@ export function CampaignHub({
                             </LongPressRule>
                           )}
                           {selectedFighter.geneSmith && (
-                            <LongPressRule
-                              reminder={getStatusReminder(selectedFighter.geneSmith === 'natborn' ? 'gene_natborn' : 'gene_vatborn')}
-                              className="px-2 py-0.5 rounded bg-[#291714] border border-[#b91c1c] text-[#fca5a5] font-medium cursor-help"
-                            >
-                              Gene-Smith: {selectedFighter.geneSmith === 'natborn' ? 'Natborn' : 'Vatborn'}
-                            </LongPressRule>
+                            <>
+                              <LongPressRule
+                                reminder={getGeneSmithSummaryReminder(
+                                  selectedFighter.geneSmith,
+                                  selectedFighter.geneSmithUpgrades
+                                )}
+                                className="px-2 py-0.5 rounded bg-[#291714] border border-[#b91c1c] text-[#fca5a5] font-medium cursor-help"
+                              >
+                                Gene-Smith: {formatGeneSmithLabel(selectedFighter.geneSmith, selectedFighter.geneSmithUpgrades)}
+                              </LongPressRule>
+                              {(selectedFighter.geneSmithUpgrades || []).map((uid) => {
+                                const u = GENE_SMITH_UPGRADES[uid];
+                                if (!u) return null;
+                                return (
+                                  <LongPressRule
+                                    key={uid}
+                                    reminder={getGeneSmithUpgradeReminder(uid)}
+                                    className="px-2 py-0.5 rounded bg-[#1d1417] border border-[#991b1b]/70 text-[#fecaca] font-medium cursor-help"
+                                  >
+                                    {u.name}
+                                  </LongPressRule>
+                                );
+                              })}
+                            </>
                           )}
                         </div>
                       )}
@@ -2114,6 +2151,87 @@ export function CampaignHub({
                     </div>
                   </div>
 
+                  {/* Collapsible Wyrd / Psychoterica Powers Preview for Psyker-Capable Fighters */}
+                  {(() => {
+                    const wyrdPowers = getWyrdPowersForFighter(
+                      selectedFighter.houseId,
+                      selectedFighter.role,
+                      {
+                        fighterVariantId: selectedFighter.fighterVariantId,
+                        outcastArchetype: selectedFighter.outcastArchetype,
+                        guildAlliance:
+                          activePlayer.guildAlliance && !activePlayer.guildAlliance.brokePact
+                            ? activePlayer.guildAlliance.guildId
+                            : null,
+                      }
+                    );
+                    if (wyrdPowers.length === 0) return null;
+                    return (
+                      <div className="rounded-xl bg-[#101420] border border-[#6366f1]/30 px-3 py-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#a5b4fc]">
+                            Wyrd / Psychoterica Powers ({wyrdPowers.length} accessible in battle)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowRosterWyrdPowers((v) => !v)}
+                            className="h-7 px-2 rounded bg-[#182034] border border-[#4f46e5]/40 text-[10px] font-semibold text-[#c7d2fe] hover:text-white whitespace-nowrap"
+                          >
+                            {showRosterWyrdPowers ? 'Hide Powers' : 'Inspect Powers'}
+                          </button>
+                        </div>
+                        {showRosterWyrdPowers && (
+                          <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {wyrdPowers.map((p) => (
+                              <div
+                                key={p.id}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#0c1018] border border-[#232c3d] text-[10px]"
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-semibold text-white">{p.name}</span>
+                                  <span className="text-[9px] text-[#818cf8] uppercase">
+                                    {p.discipline}
+                                  </span>
+                                </div>
+                                <p className="text-[#94a3b8] leading-snug mt-0.5">{p.summary}</p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* House Doctrine Summary for Cawdor / Enforcers / Nomads */}
+                  {(activePlayer.houseId === 'cawdor' ||
+                    activePlayer.houseId === 'enforcers' ||
+                    activePlayer.houseId === 'nomads') && (
+                    <div className="px-3 py-2 rounded-xl bg-[#11161d] border border-[#232c36] text-[11px] text-[#94a3b8] leading-snug">
+                      {activePlayer.houseId === 'cawdor' && (
+                        <>
+                          <span className="text-[#fbbf24] font-semibold">Path of Faith: </span>
+                          Channel Faith Dice each round in battle for{' '}
+                          {Object.values(CAWDOR_FAITH_ACTS)
+                            .map((a) => `${a.name} (${a.faithCost}F)`)
+                            .join(' · ')}
+                          .
+                        </>
+                      )}
+                      {activePlayer.houseId === 'enforcers' && (
+                        <>
+                          <span className="text-[#7dd3fc] font-semibold">Precinct Discipline: </span>
+                          Carapace & Subjugator Riot Shields hold lanes; Concussion and Photon Flash suppress enemy activations.
+                        </>
+                      )}
+                      {activePlayer.houseId === 'nomads' && (
+                        <>
+                          <span className="text-[#d9b382] font-semibold">Ash Wastes Nomads: </span>
+                          Sky Mantle conceals fighters in cover past 12"; Stormcallers summon Ash Storms that Nomads see through unhindered.
+                        </>
+                      )}
+                    </div>
+                  )}
+
                   {/* Juve -> Specialist Promotion Banner */}
                   {canPromoteJuve(selectedFighter) && (
                     <div className="p-2.5 rounded-xl bg-[#13251a] border border-[#15803d] flex items-center justify-between gap-2.5">
@@ -2135,7 +2253,6 @@ export function CampaignHub({
 
                   {/* Faction-Specific Campaign Upgrades (Escher Chem-Alchemy, Goliath Gene-Smithing, Spyrer Rig Evolution) */}
                   {activePlayer.houseId === 'escher' && (() => {
-                    const hasChymist = campHangersOn.includes('chymist');
                     return (
                       <div className="pt-2 border-t border-[#232c36] space-y-1.5">
                         <div className="text-[11px] font-semibold text-[#e9d5ff] flex items-center justify-between gap-2">
@@ -2143,43 +2260,50 @@ export function CampaignHub({
                             <FlaskConical className="w-3.5 h-3.5 text-[#c084fc]" />
                             <span>House Escher Chem-Alchemy ({ESCHER_CHEMS.length} Elixirs)</span>
                           </span>
-                          {hasChymist && (
-                            <span className="text-[10px] text-[#4ade80] font-mono-tabular">
-                              Clan Chymist -50%
-                            </span>
-                          )}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
                           {ESCHER_CHEMS.map((chem) => {
                             const equipped = selectedFighter.chemElixir === chem.id;
-                            const effectiveCost = hasChymist
-                              ? Math.max(10, Math.round(chem.cost * 0.5))
-                              : chem.cost;
+                            const priceBreakdown = computeChemPriceBreakdown(
+                              campaign,
+                              activePlayer.id,
+                              chem.id
+                            );
+                            const canAfford = activePlayer.credits >= priceBreakdown.finalCost;
                             return (
-                              <LongPressRule key={chem.id} as="div" reminder={getChemReminder(chem.id)}>
+                              <LongPressRule
+                                key={chem.id}
+                                as="div"
+                                reminder={getChemReminder(chem.id)}
+                                className={`p-2 rounded-lg border transition-colors flex flex-col justify-between gap-1.5 ${
+                                  equipped
+                                    ? 'bg-[#2a1835] border-[#c084fc] text-white'
+                                    : 'bg-[#0f141a] border-[#252f3b] text-[#cbd5e1]'
+                                }`}
+                              >
+                                <div>
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="text-[11px] font-semibold truncate">
+                                      {equipped ? '✓ ' : ''}
+                                      {chem.name}
+                                    </span>
+                                    <DiscountedPrice breakdown={priceBreakdown} size="xs" />
+                                  </div>
+                                  <div className="text-[10px] text-[#94a3b8] line-clamp-1 mt-0.5">
+                                    {chem.effect}
+                                  </div>
+                                </div>
                                 <button
-                                  disabled={equipped || activePlayer.credits < effectiveCost}
+                                  type="button"
+                                  disabled={equipped || !canAfford}
                                   onClick={() =>
                                     onUpdateCampaign(
                                       applyEscherChem(campaign, selectedFighter.id, chem.id)
                                     )
                                   }
-                                  className={`w-full p-2 rounded-lg border text-left transition-colors disabled:pointer-events-none ${
-                                    equipped
-                                      ? 'bg-[#2a1835] border-[#c084fc] text-white'
-                                      : 'bg-[#0f141a] hover:bg-[#1b2230] disabled:opacity-40 border-[#252f3b] text-[#cbd5e1]'
-                                  }`}
+                                  className="w-full h-7 rounded-md bg-[#1d2733] hover:bg-[#c084fc] hover:text-[#0e1114] disabled:opacity-40 text-[10px] font-semibold text-white transition-colors"
                                 >
-                                  <div className="flex items-baseline justify-between gap-1">
-                                    <span className="text-[11px] font-semibold truncate">
-                                      {equipped ? '✓ ' : ''}
-                                      {chem.name}
-                                    </span>
-                                    <span className="text-[10px] font-mono-tabular text-[#e89b2d] shrink-0">
-                                      {effectiveCost}Cr
-                                    </span>
-                                  </div>
-                                  <div className="text-[10px] text-[#94a3b8] line-clamp-1">{chem.effect}</div>
+                                  {equipped ? 'Equipped' : canAfford ? 'Brew & Equip' : 'Need Credits'}
                                 </button>
                               </LongPressRule>
                             );
@@ -2190,38 +2314,43 @@ export function CampaignHub({
                   })()}
 
                   {activePlayer.houseId === 'goliath' && (
-                    <div className="pt-2 border-t border-[#232c36] flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[11px] text-[#fca5a5]">
-                        <span className="font-semibold text-white">Goliath Gene-Smithing: </span>
-                        {selectedFighter.geneSmith
-                          ? `${selectedFighter.geneSmith === 'natborn' ? 'Natborn (+WS/Cl/Ld)' : 'Vatborn (+S/T)'} applied`
-                          : 'Permanent genetic template (1 per fighter)'}
-                      </div>
-                      {!selectedFighter.geneSmith && (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            disabled={activePlayer.credits < 25}
-                            onClick={() =>
-                              onUpdateCampaign(
-                                applyGoliathGeneSmith(campaign, selectedFighter.id, 'natborn')
-                              )
-                            }
-                            className="min-h-[34px] px-2.5 rounded-lg bg-[#241618] hover:bg-[#3a2024] disabled:opacity-40 border border-[#b91c1c] text-white text-[11px] font-semibold whitespace-nowrap"
-                          >
-                            Natborn (+WS/Cl/Ld · 25 Cr)
-                          </button>
-                          <button
-                            disabled={activePlayer.credits < 20}
-                            onClick={() =>
-                              onUpdateCampaign(
-                                applyGoliathGeneSmith(campaign, selectedFighter.id, 'vatborn')
-                              )
-                            }
-                            className="min-h-[34px] px-2.5 rounded-lg bg-[#241618] hover:bg-[#3a2024] disabled:opacity-40 border border-[#b91c1c] text-white text-[11px] font-semibold whitespace-nowrap"
-                          >
-                            Vatborn (+S/T · 20 Cr)
-                          </button>
+                    <div className="pt-2 border-t border-[#232c36]">
+                      {selectedFighter.geneSmith ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#fca5a5]">
+                          <div>
+                            <span className="font-semibold text-white">Goliath Gene-Smithing: </span>
+                            <span>
+                              {formatGeneSmithLabel(
+                                selectedFighter.geneSmith,
+                                selectedFighter.geneSmithUpgrades
+                              )}{' '}
+                              applied permanently
+                            </span>
+                          </div>
                         </div>
+                      ) : (
+                        <GeneSmithEditor
+                          mode="campaign_apply"
+                          origin={rosterGeneOrigin}
+                          upgrades={rosterGeneUpgrades}
+                          onChange={(nextOrigin, nextUpgrades) => {
+                            if (nextOrigin) setRosterGeneOrigin(nextOrigin);
+                            setRosterGeneUpgrades(nextUpgrades);
+                          }}
+                          availableCredits={activePlayer.credits}
+                          onApplyCampaign={() => {
+                            onUpdateCampaign(
+                              applyGoliathGeneSmith(
+                                campaign,
+                                selectedFighter.id,
+                                rosterGeneOrigin,
+                                rosterGeneUpgrades
+                              )
+                            );
+                            setRosterGeneUpgrades([]);
+                          }}
+                          compact
+                        />
                       )}
                     </div>
                   )}
@@ -2609,61 +2738,84 @@ export function CampaignHub({
                   )}
 
                   {/* Critical Injury — Urgent Medical Escort (D66 64–65) */}
-                  {selectedFighter.criticalInjury && (
-                    <div className="p-3 rounded-xl bg-[#2a1216] border border-[#dc2626] space-y-2">
-                      <div className="text-xs">
-                        <span className="font-semibold text-[#fca5a5]">
-                          Critical Injury (D66 64–65):{' '}
-                        </span>
-                        <span className="text-[#fde68a]">
-                          Fighter cannot deploy and requires a Medical Escort to stabilize, or will succumb (weapons salvaged to Stash).
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          onClick={() =>
-                            onUpdateCampaign(
-                              payMedicalEscortForFighter(
-                                campaign,
-                                selectedFighter.id,
-                                effectiveOfficerId
+                  {selectedFighter.criticalInjury && (() => {
+                    const baseEscort = selectedFighter.criticalMedicalCost ?? 25;
+                    const escortBreakdown =
+                      rogueDocCost === 0
+                        ? {
+                            ...medicalBreakdown,
+                            baseCost: baseEscort,
+                            finalCost: 0,
+                            totalSaved: baseEscort,
+                            percentOff: baseEscort > 0 ? 100 : 0,
+                            hasDiscount: baseEscort > 0,
+                          }
+                        : {
+                            baseCost: baseEscort,
+                            finalCost: baseEscort,
+                            totalSaved: 0,
+                            percentOff: 0,
+                            hasDiscount: false,
+                            reasons: [],
+                          };
+                    return (
+                      <div className="p-3 rounded-xl bg-[#2a1216] border border-[#dc2626] space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <span className="font-semibold text-[#fca5a5]">
+                              Critical Injury (D66 64–65):{' '}
+                            </span>
+                            <span className="text-[#fde68a]">
+                              Fighter cannot deploy and requires a Medical Escort to stabilize, or will succumb (weapons salvaged to Stash).
+                            </span>
+                          </div>
+                          <DiscountedPrice breakdown={escortBreakdown} size="sm" showZeroAsFree />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            onClick={() =>
+                              onUpdateCampaign(
+                                payMedicalEscortForFighter(
+                                  campaign,
+                                  selectedFighter.id,
+                                  effectiveOfficerId
+                                )
                               )
-                            )
-                          }
-                          disabled={
-                            officerSlots.remaining === 0 ||
-                            activePlayer.credits <
-                              (rogueDocCost === 0 ? 0 : selectedFighter.criticalMedicalCost ?? 25)
-                          }
-                          className="min-h-[36px] px-3 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-40 text-[#0e1114] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
-                        >
-                          <HeartPulse className="w-3.5 h-3.5" />
-                          <span>
-                            {officerSlots.remaining === 0
-                              ? 'Needs Ready Officer'
-                              : rogueDocCost === 0
-                              ? 'Free Clinic Stabilize'
-                              : `Medical Escort (${selectedFighter.criticalMedicalCost ?? 25} Cr)`}
-                          </span>
-                        </button>
-                        <button
-                          onClick={() =>
-                            onUpdateCampaign(
-                              letCriticalFighterSuccumb(campaign, selectedFighter.id)
-                            )
-                          }
-                          className="min-h-[36px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#7f1d1d] border border-[#5c2228] text-[#fca5a5] hover:text-white text-xs font-semibold whitespace-nowrap"
-                        >
-                          Let Succumb (Salvage Gear)
-                        </button>
+                            }
+                            disabled={
+                              officerSlots.remaining === 0 ||
+                              activePlayer.credits < escortBreakdown.finalCost
+                            }
+                            className="min-h-[36px] px-3 rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] disabled:opacity-40 text-[#0e1114] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <HeartPulse className="w-3.5 h-3.5" />
+                            <span>
+                              {officerSlots.remaining === 0
+                                ? 'Needs Ready Officer'
+                                : escortBreakdown.finalCost === 0
+                                ? 'Free Clinic Stabilize'
+                                : `Medical Escort (${escortBreakdown.finalCost} Cr)`}
+                            </span>
+                          </button>
+                          <button
+                            onClick={() =>
+                              onUpdateCampaign(
+                                letCriticalFighterSuccumb(campaign, selectedFighter.id)
+                              )
+                            }
+                            className="min-h-[36px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#7f1d1d] border border-[#5c2228] text-[#fca5a5] hover:text-white text-xs font-semibold whitespace-nowrap"
+                          >
+                            Let Succumb (Salvage Gear)
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Recovery Rogue Doc Action (Dynamic Territory Boon Pricing) */}
                   {selectedFighter.inRecovery && !selectedFighter.criticalInjury && (
-                    <div className="p-2.5 rounded-xl bg-[#241416] border border-[#5c2228] flex items-center justify-between gap-3">
-                      <div className="text-xs">
+                    <div className="p-2.5 rounded-xl bg-[#241416] border border-[#5c2228] flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs min-w-0 flex-1">
                         <span className="font-semibold text-[#fca5a5]">In Recovery: </span>
                         <span className="text-[#cbd5e1]">
                           Misses next battle unless treated.
@@ -2672,16 +2824,19 @@ export function CampaignHub({
                             : ' (Camp Clinic provides safe free healing.)'}
                         </span>
                       </div>
-                      <button
-                        onClick={() => onUpdateCampaign(healFighterAtDoc(campaign, selectedFighter.id))}
-                        disabled={activePlayer.credits < rogueDocCost}
-                        className="min-h-[38px] px-3 rounded-lg bg-[#e89b2d] disabled:opacity-40 text-[#0e1114] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                      >
-                        <HeartPulse className="w-3.5 h-3.5" />
-                        <span>
-                          {rogueDocCost === 0 ? 'Free Clinic Heal' : `Heal (${rogueDocCost} Cr)`}
-                        </span>
-                      </button>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <DiscountedPrice breakdown={medicalBreakdown} size="sm" showZeroAsFree />
+                        <button
+                          onClick={() => onUpdateCampaign(healFighterAtDoc(campaign, selectedFighter.id))}
+                          disabled={activePlayer.credits < rogueDocCost}
+                          className="min-h-[38px] px-3 rounded-lg bg-[#e89b2d] disabled:opacity-40 text-[#0e1114] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <HeartPulse className="w-3.5 h-3.5" />
+                          <span>
+                            {rogueDocCost === 0 ? 'Free Clinic Heal' : `Heal (${rogueDocCost} Cr)`}
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -3144,12 +3299,18 @@ export function CampaignHub({
                 ) : (
                   filteredWeapons.map((w) => {
                     const alreadyOwned = selectedFighter?.weapons.includes(w.id);
-                    const effCost = getEffectiveItemCost(
+                    const priceBreakdown = computeItemPriceBreakdown(
                       campaign,
                       activePlayer.id,
                       w.cost,
-                      marketSource === 'black_market'
+                      {
+                        source: marketSource,
+                        category: 'weapon',
+                        itemId: w.id,
+                        weaponTraits: w.traits,
+                      }
                     );
+                    const effCost = priceBreakdown.finalCost;
                     const canAfford = activePlayer.credits >= effCost;
                     const reqTrade = getRequiredTradeScore(
                       activePlayer.houseId,
@@ -3174,14 +3335,12 @@ export function CampaignHub({
                         }`}
                       >
                         <div>
-                          <div className="flex items-baseline justify-between gap-1.5">
+                          <div className="flex items-center justify-between gap-1.5">
                             <span className="font-display font-bold text-xs text-white flex items-center gap-1 truncate">
                               {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
                               <span className="truncate">{w.name}</span>
                             </span>
-                            <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
-                              {effCost} Cr
-                            </span>
+                            <DiscountedPrice breakdown={priceBreakdown} size="xs" />
                           </div>
                           <div className="text-[10px] font-mono-tabular text-[#94a3b8] mt-0.5 flex items-center justify-between gap-1">
                             <span>
@@ -3249,12 +3408,17 @@ export function CampaignHub({
                 ) : (
                   availableArmor.map((a) => {
                     const equipped = selectedFighter?.armorId === a.id;
-                    const effCost = getEffectiveItemCost(
+                    const priceBreakdown = computeItemPriceBreakdown(
                       campaign,
                       activePlayer.id,
                       a.cost,
-                      marketSource === 'black_market'
+                      {
+                        source: marketSource,
+                        category: 'armor',
+                        itemId: a.id,
+                      }
                     );
+                    const effCost = priceBreakdown.finalCost;
                     const canAfford = activePlayer.credits >= effCost;
                     const reqTrade = getRequiredTradeScore(
                       activePlayer.houseId,
@@ -3274,14 +3438,12 @@ export function CampaignHub({
                         }`}
                       >
                         <div>
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-display font-bold text-xs text-white flex items-center gap-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-display font-bold text-xs text-white flex items-center gap-1 truncate">
                               {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
-                              <span>{a.name}</span>
+                              <span className="truncate">{a.name}</span>
                             </span>
-                            <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d]">
-                              {effCost} Cr
-                            </span>
+                            <DiscountedPrice breakdown={priceBreakdown} size="xs" />
                           </div>
                           <p className="text-[11px] text-[#94a3b8] mt-1 leading-snug">{a.description}</p>
                         </div>
@@ -3323,12 +3485,17 @@ export function CampaignHub({
                 ) : (
                   filteredWargear.map((g) => {
                     const owned = Boolean(selectedFighter?.wargear?.includes(g.id));
-                    const effCost = getEffectiveItemCost(
+                    const priceBreakdown = computeItemPriceBreakdown(
                       campaign,
                       activePlayer.id,
                       g.cost,
-                      marketSource === 'black_market'
+                      {
+                        source: marketSource,
+                        category: 'wargear',
+                        itemId: g.id,
+                      }
                     );
+                    const effCost = priceBreakdown.finalCost;
                     const canAfford = activePlayer.credits >= effCost;
                     const reqTrade = getRequiredTradeScore(
                       activePlayer.houseId,
@@ -3348,14 +3515,12 @@ export function CampaignHub({
                         }`}
                       >
                         <div>
-                          <div className="flex items-baseline justify-between gap-1.5">
+                          <div className="flex items-center justify-between gap-1.5">
                             <span className="font-display font-bold text-xs text-white flex items-center gap-1 truncate">
                               {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
                               <span className="truncate">{g.name}</span>
                             </span>
-                            <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
-                              {effCost} Cr
-                            </span>
+                            <DiscountedPrice breakdown={priceBreakdown} size="xs" />
                           </div>
                           <div className="text-[10px] text-[#7dd3fc] mt-0.5">
                             {marketSource === 'house_list' ? 'House List' : g.rarity} Wargear
@@ -3406,12 +3571,17 @@ export function CampaignHub({
                       {filteredAttachments.map((att) => {
                         const owned = Boolean(selectedFighter?.attachments?.includes(att.id));
                         const maxed = (selectedFighter?.attachments?.length || 0) >= 2;
-                        const effCost = getEffectiveItemCost(
+                        const priceBreakdown = computeItemPriceBreakdown(
                           campaign,
                           activePlayer.id,
                           att.cost,
-                          marketSource === 'black_market'
+                          {
+                            source: marketSource,
+                            category: 'attachment',
+                            itemId: att.id,
+                          }
                         );
+                        const effCost = priceBreakdown.finalCost;
                         const canAfford = activePlayer.credits >= effCost;
                         const reqTrade = getRequiredTradeScore(
                           activePlayer.houseId,
@@ -3431,14 +3601,12 @@ export function CampaignHub({
                             }`}
                           >
                             <div>
-                              <div className="flex items-baseline justify-between gap-1">
+                              <div className="flex items-center justify-between gap-1">
                                 <span className="font-display font-bold text-xs text-white truncate flex items-center gap-1">
                                   {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
                                   <span className="truncate">{att.name}</span>
                                 </span>
-                                <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
-                                  {effCost} Cr
-                                </span>
+                                <DiscountedPrice breakdown={priceBreakdown} size="xs" />
                               </div>
                               <div className="text-[10px] text-[#7dd3fc]">
                                 {att.shortTag} · {marketSource === 'house_list' ? 'House List' : att.rarity}
@@ -3488,12 +3656,17 @@ export function CampaignHub({
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {filteredBeasts.map((beast) => {
                         const owned = selectedFighter?.exoticBeast === beast.id;
-                        const effCost = getEffectiveItemCost(
+                        const priceBreakdown = computeItemPriceBreakdown(
                           campaign,
                           activePlayer.id,
                           beast.cost,
-                          marketSource === 'black_market'
+                          {
+                            source: marketSource,
+                            category: 'beast',
+                            itemId: beast.id,
+                          }
                         );
+                        const effCost = priceBreakdown.finalCost;
                         const canAfford = activePlayer.credits >= effCost;
                         const locked = !marketSourceAccess.allowed;
                         return (
@@ -3506,13 +3679,11 @@ export function CampaignHub({
                             }`}
                           >
                             <div>
-                              <div className="flex items-baseline justify-between gap-1.5">
+                              <div className="flex items-center justify-between gap-1.5">
                                 <span className="font-display font-bold text-xs text-white truncate">
                                   {beast.name}
                                 </span>
-                                <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
-                                  {effCost} Cr
-                                </span>
+                                <DiscountedPrice breakdown={priceBreakdown} size="xs" />
                               </div>
                               <div className="text-[10px] text-[#4ade80] mt-0.5">
                                 {beast.houses.length > 0
@@ -3565,12 +3736,17 @@ export function CampaignHub({
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     {filteredBionics.map((b) => {
                       const owned = Boolean(selectedFighter?.bionics?.includes(b.id));
-                      const effCost = getEffectiveItemCost(
+                      const priceBreakdown = computeItemPriceBreakdown(
                         campaign,
                         activePlayer.id,
                         b.cost,
-                        marketSource === 'black_market'
+                        {
+                          source: marketSource,
+                          category: 'bionic',
+                          itemId: b.id,
+                        }
                       );
+                      const effCost = priceBreakdown.finalCost;
                       const canAfford = activePlayer.credits >= effCost;
                       const reqTrade = getRequiredTradeScore(
                         activePlayer.houseId,
@@ -3590,14 +3766,12 @@ export function CampaignHub({
                           }`}
                         >
                           <div>
-                            <div className="flex items-baseline justify-between gap-1.5">
+                            <div className="flex items-center justify-between gap-1.5">
                               <span className="font-display font-bold text-xs text-white truncate flex items-center gap-1">
                                 {locked && <Lock className="w-3 h-3 text-[#f87171] shrink-0" />}
                                 <span className="truncate">{b.name}</span>
                               </span>
-                              <span className="font-mono-tabular text-[11px] font-bold text-[#e89b2d] shrink-0">
-                                {effCost} Cr
-                              </span>
+                              <DiscountedPrice breakdown={priceBreakdown} size="xs" />
                             </div>
                             <div className="text-[10px] text-[#22d3ee] mt-0.5">
                               {b.houseExclusive ? 'Van Saar Cyberteknika' : 'Trading Post Bionic'} · {b.shortTag}
@@ -3908,6 +4082,91 @@ export function CampaignHub({
                   </div>
                 )}
 
+                {/* Goliath Gene-Smithing Template for New Recruits */}
+                {activePlayer.houseId === 'goliath' && (
+                  <GeneSmithEditor
+                    mode="recruit"
+                    origin={recruitGeneOrigin}
+                    upgrades={recruitGeneUpgrades}
+                    onChange={(nextOrigin, nextUpgrades) => {
+                      setRecruitGeneOrigin(nextOrigin);
+                      setRecruitGeneUpgrades(nextUpgrades);
+                    }}
+                  />
+                )}
+
+                {/* Genestealer Cult Recruit Option: Extra Third Arm */}
+                {activePlayer.houseId === 'genestealer' && (
+                  <div className="p-3 rounded-xl bg-[#131820] border border-[#a855f7]/35 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-[#e9d5ff]">
+                        Genestealer Recruit Mutation: Extra Third Arm
+                      </div>
+                      <div className="text-[11px] text-[#94a3b8]">
+                        Spawn new recruits with +1 Melee Attack & ignore Unwieldy (+20 Cr).
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRecruitThirdArm((v) => !v)}
+                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        recruitThirdArm
+                          ? 'bg-[#2b1538] border-[#a855f7] text-[#e9d5ff]'
+                          : 'bg-[#0e1114] border-[#252f3b] text-[#cbd5e1] hover:border-[#7e22ce]'
+                      }`}
+                    >
+                      {recruitThirdArm ? '✓ Include Third Arm (+20 Cr)' : '+ Include Third Arm (20 Cr)'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Orlock Recruit Option: Champion Legendary Name */}
+                {activePlayer.houseId === 'orlock' && (
+                  <div className="p-3 rounded-xl bg-[#131820] border border-[#f59e0b]/30 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#fde68a]">
+                        Optional Orlock Legendary Name (Applies to Recruited Champions)
+                      </span>
+                      <span className="text-[11px] text-[#94a3b8]">
+                        {recruitLegendaryName
+                          ? `"${LEGENDARY_NAMES[recruitLegendaryName].name}" (+${LEGENDARY_NAMES[recruitLegendaryName].cost} Cr)`
+                          : 'None selected'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setRecruitLegendaryName('')}
+                        className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          recruitLegendaryName === ''
+                            ? 'bg-[#2b2010] border-[#f59e0b] text-[#fde68a]'
+                            : 'bg-[#0e1114] border-[#252f3b] text-[#94a3b8] hover:text-white'
+                        }`}
+                      >
+                        No Name
+                      </button>
+                      {LEGENDARY_NAME_LIST.map((ln) => {
+                        const active = recruitLegendaryName === ln.id;
+                        return (
+                          <LongPressRule key={ln.id} reminder={getLegendaryNameReminder(ln.id)}>
+                            <button
+                              type="button"
+                              onClick={() => setRecruitLegendaryName(active ? '' : ln.id)}
+                              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                active
+                                  ? 'bg-[#2b2010] border-[#f59e0b] text-[#fde68a]'
+                                  : 'bg-[#0e1114] border-[#252f3b] text-[#cbd5e1] hover:border-[#475569]'
+                              }`}
+                            >
+                              "{ln.name}" (+{ln.cost} Cr)
+                            </button>
+                          </LongPressRule>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   {(['Juve', 'Prospect', 'Ganger', 'Specialist', 'Champion', 'Brute'] as FighterRole[]).map(
                     (role) => {
@@ -3917,28 +4176,35 @@ export function CampaignHub({
                         activePlayer.houseId === 'venators' && !isBrute
                           ? recruitLineage
                           : undefined;
-                      const base = bruteDef
+                      const rawBase = bruteDef
                         ? bruteDef.stats
                         : effectiveLin
                         ? applyAbhumanLineageStats(playerHouse.baseStats[role], effectiveLin, role)
                         : playerHouse.baseStats[role];
-                      const lineageDelta = effectiveLin
-                        ? getAbhumanLineageCostDelta(effectiveLin, role)
-                        : 0;
+                      const base =
+                        activePlayer.houseId === 'goliath' && recruitGeneOrigin
+                          ? applyGeneSmithStats(rawBase, recruitGeneOrigin, recruitGeneUpgrades)
+                          : rawBase;
                       const starterWep = getStarterWeaponForRole(activePlayer.houseId, role);
-                      const roleDiscount =
-                        role === 'Juve' || (activePlayer.houseId === 'outcasts' && role === 'Ganger')
-                          ? juveDiscount
-                          : 0;
-                      const cost = bruteDef
-                        ? bruteDef.cost
-                        : Math.max(
-                            15,
-                            playerHouse.roleCosts[role] +
-                              lineageDelta +
-                              (WEAPON_CATALOG[starterWep]?.cost ?? 15) -
-                              roleDiscount
-                          );
+                      const effectiveLegendaryForRole =
+                        activePlayer.houseId === 'orlock' && role === 'Champion' && recruitLegendaryName
+                          ? recruitLegendaryName
+                          : undefined;
+                      const priceBreakdown = computeRecruitPriceBreakdown(
+                        campaign,
+                        activePlayer.id,
+                        role,
+                        {
+                          abhumanLineage: effectiveLin,
+                          bruteVariantId: isBrute ? effectiveBruteVariant : undefined,
+                          geneSmith: activePlayer.houseId === 'goliath' ? recruitGeneOrigin : undefined,
+                          geneSmithUpgrades:
+                            activePlayer.houseId === 'goliath' ? recruitGeneUpgrades : undefined,
+                          thirdArm: activePlayer.houseId === 'genestealer' ? recruitThirdArm : false,
+                          legendaryName: effectiveLegendaryForRole,
+                        }
+                      );
+                      const cost = priceBreakdown.finalCost;
                       const bruteCount = activePlayer.roster.filter((f) => f.role === 'Brute').length;
                       const maxBrutes = Math.max(1, Math.floor((activePlayer.reputation + 4) / 5));
                       const bruteCapped = isBrute && bruteCount >= maxBrutes;
@@ -3956,17 +4222,18 @@ export function CampaignHub({
                           className="p-3 rounded-xl bg-[#131820] border border-[#252f3b] flex flex-col justify-between gap-2.5"
                         >
                           <div>
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="font-display font-bold text-sm text-white">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-display font-bold text-sm text-white truncate">
                                 {bruteDef ? bruteDef.name : `${linPrefix}${playerHouse.roleTitles[role]}`}
                               </span>
-                              <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
-                                {cost} Cr
-                              </span>
+                              <DiscountedPrice breakdown={priceBreakdown} size="sm" />
                             </div>
                             <div className="text-[10px] text-[#e89b2d] font-medium">
                               {role} · {roleInfo.category}
                               {isBrute ? ` (${bruteCount}/${maxBrutes} @ Rep ${activePlayer.reputation})` : ''}
+                              {activePlayer.houseId === 'goliath' && recruitGeneOrigin
+                                ? ` · ${formatGeneSmithLabel(recruitGeneOrigin, recruitGeneUpgrades)}`
+                                : ''}
                             </div>
 
                             {isBrute && (
@@ -4016,7 +4283,15 @@ export function CampaignHub({
                                   role,
                                   undefined,
                                   effectiveLin,
-                                  isBrute ? effectiveBruteVariant : undefined
+                                  isBrute ? effectiveBruteVariant : undefined,
+                                  undefined,
+                                  {
+                                    geneSmith: activePlayer.houseId === 'goliath' ? recruitGeneOrigin : undefined,
+                                    geneSmithUpgrades:
+                                      activePlayer.houseId === 'goliath' ? recruitGeneUpgrades : undefined,
+                                    thirdArm: activePlayer.houseId === 'genestealer' ? recruitThirdArm : false,
+                                    legendaryName: effectiveLegendaryForRole,
+                                  }
                                 )
                               )
                             }
@@ -4049,29 +4324,53 @@ export function CampaignHub({
                         {playerHouse.shortName} Specialist Fighter Variants ({availableFighterVariants.length})
                       </span>
                       <span className="text-[10px] text-[#8c9baa]">
-                        Iconic House Book archetypes with bespoke stats, skills & gear
+                        Iconic House Book archetypes (price includes default gear)
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {availableFighterVariants.map((variant) => {
+                        const effectiveLegendaryForVariant =
+                          activePlayer.houseId === 'orlock' &&
+                          variant.role === 'Champion' &&
+                          recruitLegendaryName
+                            ? recruitLegendaryName
+                            : undefined;
+                        const variantPrice = computeRecruitPriceBreakdown(
+                          campaign,
+                          activePlayer.id,
+                          variant.role,
+                          {
+                            fighterVariantId: variant.id,
+                            geneSmith: activePlayer.houseId === 'goliath' ? recruitGeneOrigin : undefined,
+                            geneSmithUpgrades:
+                              activePlayer.houseId === 'goliath' ? recruitGeneUpgrades : undefined,
+                            thirdArm: activePlayer.houseId === 'genestealer' ? recruitThirdArm : false,
+                            legendaryName: effectiveLegendaryForVariant,
+                          }
+                        );
+                        const variantStats =
+                          activePlayer.houseId === 'goliath' && recruitGeneOrigin
+                            ? applyGeneSmithStats(variant.stats, recruitGeneOrigin, recruitGeneUpgrades)
+                            : variant.stats;
                         const rosterFull = activePlayer.roster.length >= 10;
-                        const canRecruit = activePlayer.credits >= variant.cost && !rosterFull;
+                        const canRecruit = activePlayer.credits >= variantPrice.finalCost && !rosterFull;
                         return (
                           <div
                             key={variant.id}
                             className="p-3 rounded-xl bg-[#161923] border border-[#3a2f52] flex flex-col justify-between gap-2.5"
                           >
                             <div>
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="font-display font-bold text-sm text-white">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-display font-bold text-sm text-white truncate">
                                   {variant.name}
                                 </span>
-                                <span className="font-mono-tabular text-xs font-bold text-[#e89b2d]">
-                                  {variant.cost} Cr
-                                </span>
+                                <DiscountedPrice breakdown={variantPrice} size="sm" />
                               </div>
                               <div className="text-[10px] text-[#c084fc] font-medium">
                                 {variant.role} Variant
+                                {activePlayer.houseId === 'goliath' && recruitGeneOrigin
+                                  ? ` · ${formatGeneSmithLabel(recruitGeneOrigin, recruitGeneUpgrades)}`
+                                  : ''}
                               </div>
                               <div className="text-[11px] text-[#cbd5e1] mt-1">
                                 {variant.defaultWeapons
@@ -4081,7 +4380,7 @@ export function CampaignHub({
                                 {ARMOR_CATALOG[variant.defaultArmor]?.name || variant.defaultArmor}
                               </div>
                               <div className="font-mono-tabular text-[11px] text-[#94a3b8] mt-1">
-                                M{variant.stats.m * 2}" · WS{variant.stats.ws}+ · BS{variant.stats.bs}+ · S{variant.stats.s} · T{variant.stats.t} · W{variant.stats.w}
+                                M{variantStats.m * 2}" · WS{variantStats.ws}+ · BS{variantStats.bs}+ · S{variantStats.s} · T{variantStats.t} · W{variantStats.w}
                               </div>
                               <p className="text-[10px] text-[#94a3b8] mt-1 leading-snug">
                                 {variant.summary}
@@ -4097,7 +4396,14 @@ export function CampaignHub({
                                     undefined,
                                     undefined,
                                     undefined,
-                                    variant.id
+                                    variant.id,
+                                    {
+                                      geneSmith: activePlayer.houseId === 'goliath' ? recruitGeneOrigin : undefined,
+                                      geneSmithUpgrades:
+                                        activePlayer.houseId === 'goliath' ? recruitGeneUpgrades : undefined,
+                                      thirdArm: activePlayer.houseId === 'genestealer' ? recruitThirdArm : false,
+                                      legendaryName: effectiveLegendaryForVariant,
+                                    }
                                   )
                                 )
                               }
@@ -4107,7 +4413,7 @@ export function CampaignHub({
                               <span>
                                 {rosterFull
                                   ? 'Roster Full (10/10)'
-                                  : activePlayer.credits < variant.cost
+                                  : activePlayer.credits < variantPrice.finalCost
                                   ? 'Insufficient Credits'
                                   : `Recruit ${variant.shortName}`}
                               </span>
@@ -4193,10 +4499,10 @@ export function CampaignHub({
               </div>
             </div>
 
-            {/* All 12 Necromunda Houses & Factions Codex */}
+            {/* All Necromunda Houses & Factions Codex */}
             <div>
               <h3 className="font-display text-sm font-bold text-white mb-2">
-                Houses & Factions of Hive Primus (All 12)
+                Houses & Factions of Hive Primus (All {HOUSE_LIST.length})
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
                 {HOUSE_LIST.map((h) => (

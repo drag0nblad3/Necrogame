@@ -39,6 +39,14 @@ import {
   VENATOR_LEGACIES,
 } from '../data/expansionContent';
 import {
+  applyGeneSmithStats,
+  formatGeneSmithLabel,
+  GENE_SMITH_ORIGINS,
+  GENE_SMITH_UPGRADES,
+  getGeneSmithCostDelta,
+  hasGeneSmithUpgrade,
+} from '../data/geneSmithing';
+import {
   AbhumanLineageId,
   BattleAward,
   BionicId,
@@ -49,11 +57,14 @@ import {
   CapturedFighterRecord,
   ChaosPatronId,
   DramatisPersonaeId,
+  EquipmentSource,
   ExoticBeastId,
   Fighter,
   FighterRivalry,
   FighterRole,
   FighterVariantId,
+  GeneSmithOriginId,
+  GeneSmithUpgradeId,
   GuildAllianceId,
   HangerOnId,
   HouseId,
@@ -63,6 +74,8 @@ import {
   PlayMode,
   PostBattleGangSummary,
   PostBattleReport,
+  PriceBreakdown,
+  PriceModifierReason,
   RivalGang,
   SavedGang,
   SkillId,
@@ -71,6 +84,7 @@ import {
   Territory,
   WargearId,
   WeaponAttachmentId,
+  WeaponTrait,
 } from '../types/game';
 import { cloneRosterForBattle, upsertSavedGang } from './customGangs';
 
@@ -437,14 +451,35 @@ export function getGangOwnedTerritoryIds(campaign: CampaignState, gangId: string
   return campaign.territories.filter((t) => t.ownerId === gangId).map((t) => t.id);
 }
 
+export interface ItemPriceContext {
+  source: EquipmentSource;
+  category: 'weapon' | 'armor' | 'wargear' | 'attachment' | 'beast' | 'bionic';
+  itemId?: string;
+  weaponTraits?: WeaponTrait[];
+}
+
+export interface RecruitPriceOptions {
+  abhumanLineage?: AbhumanLineageId;
+  bruteVariantId?: BruteVariantId;
+  fighterVariantId?: FighterVariantId;
+  geneSmith?: GeneSmithOriginId;
+  geneSmithUpgrades?: GeneSmithUpgradeId[];
+  thirdArm?: boolean;
+  legendaryName?: LegendaryNameId;
+}
+
 export function getTradingPostDiscount(campaign: CampaignState, gangId: string): number {
   const owned = getGangOwnedTerritoryIds(campaign, gangId);
   const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
   let disc = owned.includes('guilder_toll') ? 0.15 : 0;
   if (gang?.guildAlliance && !gang.guildAlliance.brokePact && gang.guildAlliance.guildId === 'coin_guild') {
-    disc = Math.min(0.3, disc + 0.15);
+    disc = Math.min(0.35, disc + 0.15);
   }
-  if (gang?.roster.some((f) => !f.inRecovery && f.skills.includes('savvy_trader'))) {
+  if (
+    gang?.roster.some(
+      (f) => !f.inRecovery && (f.skills.includes('savvy_trader') || hasGeneSmithUpgrade(f, 'guild_taught_savant'))
+    )
+  ) {
     disc = Math.min(0.35, disc + 0.15);
   }
   if (gang?.hangersOn?.includes('bullet_merchant')) {
@@ -456,50 +491,348 @@ export function getTradingPostDiscount(campaign: CampaignState, gangId: string):
   return disc;
 }
 
+export function computeItemPriceBreakdown(
+  campaign: CampaignState,
+  gangId: string,
+  baseCost: number,
+  context: ItemPriceContext
+): PriceBreakdown {
+  if (baseCost <= 0) {
+    return {
+      baseCost: 0,
+      finalCost: 0,
+      totalSaved: 0,
+      percentOff: 0,
+      hasDiscount: false,
+      reasons: [],
+    };
+  }
+
+  const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
+  const owned = getGangOwnedTerritoryIds(campaign, gangId);
+  const activeGuild = gang?.guildAlliance && !gang.guildAlliance.brokePact ? gang.guildAlliance.guildId : null;
+  const isBlackMarket = context.source === 'black_market';
+
+  const reasons: PriceModifierReason[] = [];
+  let rawPoolPct = 0;
+
+  if (owned.includes('guilder_toll')) {
+    rawPoolPct += 0.15;
+    reasons.push({
+      label: 'Guilder Toll Crossing',
+      effect: '-15%',
+      detail: 'Controlled territory lowers market equipment prices.',
+    });
+  }
+
+  if (activeGuild === 'coin_guild') {
+    rawPoolPct += 0.15;
+    reasons.push({
+      label: 'Mercator Gelt (Coin Guild)',
+      effect: '-15%',
+      detail: 'Active Guild Alliance grants merchant-tier discounts.',
+    });
+  }
+
+  const savvyFighter = gang?.roster.find(
+    (f) => !f.inRecovery && (f.skills.includes('savvy_trader') || hasGeneSmithUpgrade(f, 'guild_taught_savant'))
+  );
+  if (savvyFighter) {
+    const isSavant = !savvyFighter.skills.includes('savvy_trader');
+    rawPoolPct += 0.15;
+    reasons.push({
+      label: isSavant ? `Guild-Taught Savant (${savvyFighter.name})` : `Savvy Trader (${savvyFighter.name})`,
+      effect: '-15%',
+      detail: 'Standing fighter haggles down equipment purchase costs.',
+    });
+  }
+
+  if (gang?.hangersOn?.includes('bullet_merchant')) {
+    if (context.category === 'attachment') {
+      rawPoolPct += 0.2;
+      reasons.push({
+        label: 'Bullet Merchant',
+        effect: '-20%',
+        detail: 'Hanger-on discounts Weapon Attachments & Special Ammo by 20%.',
+      });
+    } else {
+      rawPoolPct += 0.1;
+      reasons.push({
+        label: 'Bullet Merchant',
+        effect: '-10%',
+        detail: 'Hanger-on ordnance broker reduces general gear by 10%.',
+      });
+    }
+  }
+
+  if (gang?.hangersOn?.includes('heretek')) {
+    if (context.category === 'bionic') {
+      rawPoolPct += 0.15;
+      reasons.push({
+        label: 'Rogue Heretek',
+        effect: '-15%',
+        detail: 'Hanger-on cuts Bionics & Cyberteknika installation by 15%.',
+      });
+    } else {
+      rawPoolPct += 0.05;
+      reasons.push({
+        label: 'Rogue Heretek',
+        effect: '-5%',
+        detail: 'Hanger-on archeotech salvage lowers general market cost.',
+      });
+    }
+  }
+
+  if (isBlackMarket && gang?.alignment === 'outlaw') {
+    rawPoolPct += 0.15;
+    reasons.push({
+      label: 'Outlaw Alignment',
+      effect: '-15%',
+      detail: 'Outlaw gangs buy Black Market contraband at 15% off.',
+    });
+  }
+
+  if (isBlackMarket && gang?.hangersOn?.includes('scabber')) {
+    rawPoolPct += 0.15;
+    reasons.push({
+      label: 'Scabber Hanger-on',
+      effect: '-15%',
+      detail: 'Black Market fence lowers contraband pricing.',
+    });
+  }
+
+  if (isBlackMarket && activeGuild === 'cold_traders') {
+    rawPoolPct += 0.2;
+    reasons.push({
+      label: 'Cold Traders Alliance',
+      effect: '-20%',
+      detail: 'Smuggler cabal discounts Black Market goods.',
+    });
+  }
+
+  if (isBlackMarket && campaign.campaignMode === 'law_and_misrule') {
+    rawPoolPct += 0.1;
+    reasons.push({
+      label: 'Law & Misrule Black Market',
+      effect: '-10%',
+      detail: 'Campaign rule lowers Black Market contraband costs.',
+    });
+  }
+
+  const poolCap = isBlackMarket ? 0.4 : 0.35;
+  const effectivePoolPct = Math.min(poolCap, rawPoolPct);
+  const capApplied =
+    rawPoolPct > poolCap + 0.001
+      ? `General market discount capped at ${Math.round(poolCap * 100)}% (combined ${Math.round(rawPoolPct * 100)}%)`
+      : undefined;
+
+  let price = Math.max(5, Math.round(baseCost * (1 - effectivePoolPct)));
+
+  // Specialized Guild / Noble House category pacts
+  if (
+    activeGuild === 'promethium_guild' &&
+    context.category === 'weapon' &&
+    context.weaponTraits?.includes('Blaze')
+  ) {
+    price = Math.max(5, Math.round(price * 0.75));
+    reasons.push({
+      label: 'Promethium Guild',
+      effect: '-25%',
+      detail: 'Allied fuel guild cuts Blaze & flamer weapon prices.',
+    });
+  }
+
+  const isCarapaceArmor =
+    context.category === 'armor' && Boolean(context.itemId?.toLowerCase().includes('carapace'));
+  const isBoltWeapon =
+    context.category === 'weapon' &&
+    Boolean(
+      context.itemId?.toLowerCase().includes('bolt') ||
+        (context.itemId && WEAPON_CATALOG[context.itemId]?.name.toLowerCase().includes('bolt'))
+    );
+  if (activeGuild === 'house_greim' && (isCarapaceArmor || isBoltWeapon)) {
+    price = Math.max(5, Math.round(price * 0.85));
+    reasons.push({
+      label: 'House Greim Pact',
+      effect: '-15%',
+      detail: 'Noble military patronage discounts Carapace Armor & Bolt weapons.',
+    });
+  }
+
+  if (
+    activeGuild === 'narco_lords' &&
+    context.category === 'wargear' &&
+    context.itemId === 'stimm_slug'
+  ) {
+    price = Math.max(5, Math.round(price * 0.5));
+    reasons.push({
+      label: 'Narco Lords Pact',
+      effect: '-50%',
+      detail: 'Chems syndicate supplies Stimm-Slugs at half price.',
+    });
+  }
+
+  if (activeGuild === 'water_guild' && context.category === 'bionic') {
+    price = Math.max(5, price - 15);
+    reasons.push({
+      label: 'Water Guild Alliance',
+      effect: '-15 Cr',
+      detail: 'Nautican med-techs discount Bionics & Cyberteknika by 15 Cr.',
+    });
+  }
+
+  const finalCost = Math.min(baseCost, Math.max(5, price));
+  const totalSaved = Math.max(0, baseCost - finalCost);
+  const percentOff = baseCost > 0 && totalSaved > 0 ? Math.round((totalSaved / baseCost) * 100) : 0;
+
+  return {
+    baseCost,
+    finalCost,
+    totalSaved,
+    percentOff,
+    hasDiscount: totalSaved > 0,
+    reasons,
+    ...(capApplied ? { capApplied } : {}),
+  };
+}
+
 export function getEffectiveItemCost(
   campaign: CampaignState,
   gangId: string,
   baseCost: number,
   isRareOrBlackMarket = false
 ): number {
+  return computeItemPriceBreakdown(campaign, gangId, baseCost, {
+    source: isRareOrBlackMarket ? 'black_market' : 'trading_post',
+    category: 'weapon',
+  }).finalCost;
+}
+
+export function computeChemPriceBreakdown(
+  campaign: CampaignState,
+  gangId: string,
+  chemId: 'night_night' | 'frenzon_mix' | 'bane_venom' | 'acidic_blood' | 'icrotic_slime'
+): PriceBreakdown {
+  const chem = ESCHER_CHEMS.find((c) => c.id === chemId);
+  if (!chem) {
+    return { baseCost: 0, finalCost: 0, totalSaved: 0, percentOff: 0, hasDiscount: false, reasons: [] };
+  }
   const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
-  let disc = getTradingPostDiscount(campaign, gangId);
-  if (isRareOrBlackMarket && gang?.alignment === 'outlaw') {
-    disc = Math.min(0.35, disc + 0.15);
+  if (gang?.hangersOn?.includes('chymist')) {
+    const finalCost = Math.max(5, Math.round(chem.cost * 0.5));
+    const totalSaved = Math.max(0, chem.cost - finalCost);
+    return {
+      baseCost: chem.cost,
+      finalCost,
+      totalSaved,
+      percentOff: chem.cost > 0 ? Math.round((totalSaved / chem.cost) * 100) : 0,
+      hasDiscount: finalCost < chem.cost,
+      reasons: [
+        {
+          label: 'Clan Chymist',
+          effect: '-50%',
+          detail: 'Escher Hanger-on halves Chem-Alchemy Elixir synthesis cost.',
+        },
+      ],
+    };
   }
-  if (isRareOrBlackMarket && gang?.hangersOn?.includes('scabber')) {
-    disc = Math.min(0.4, disc + 0.15);
+  return {
+    baseCost: chem.cost,
+    finalCost: chem.cost,
+    totalSaved: 0,
+    percentOff: 0,
+    hasDiscount: false,
+    reasons: [],
+  };
+}
+
+export function computeMedicalPriceBreakdown(
+  campaign: CampaignState,
+  gangId: string,
+  baseCost = 30
+): PriceBreakdown {
+  const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
+  const owned = getGangOwnedTerritoryIds(campaign, gangId);
+  const activeGuild = gang?.guildAlliance && !gang.guildAlliance.brokePact ? gang.guildAlliance.guildId : null;
+  const reasons: PriceModifierReason[] = [];
+
+  if (owned.includes('rogue_doc')) {
+    reasons.push({
+      label: 'Rogue Doc Clinic (Territory)',
+      effect: 'Free',
+      detail: 'Controlled clinic treats recovering fighters at no cost.',
+    });
   }
-  if (
-    isRareOrBlackMarket &&
-    gang?.guildAlliance &&
-    !gang.guildAlliance.brokePact &&
-    gang.guildAlliance.guildId === 'cold_traders'
-  ) {
-    disc = Math.min(0.4, disc + 0.2);
+  if (gang?.hangersOn?.includes('rogue_doc')) {
+    reasons.push({
+      label: 'Camp Rogue Doc (Hanger-on)',
+      effect: 'Free',
+      detail: 'Attached gang sawbones treats injured fighters for free.',
+    });
   }
-  if (isRareOrBlackMarket && campaign.campaignMode === 'law_and_misrule') {
-    disc = Math.min(0.4, disc + 0.1);
+  if (activeGuild === 'water_guild') {
+    reasons.push({
+      label: 'Water Guild Alliance',
+      effect: 'Free',
+      detail: 'Allied guild med-bay waives Rogue Doc treatment fees.',
+    });
   }
-  return Math.max(5, Math.round(baseCost * (1 - disc)));
+  if (activeGuild === 'house_koiron') {
+    reasons.push({
+      label: "House Ko'iron Pact",
+      effect: 'Free',
+      detail: 'Noble House chirurgeons provide free medical treatment.',
+    });
+  }
+  if (reasons.length > 0) {
+    return {
+      baseCost,
+      finalCost: 0,
+      totalSaved: baseCost,
+      percentOff: baseCost > 0 ? 100 : 0,
+      hasDiscount: baseCost > 0,
+      reasons,
+    };
+  }
+
+  let flatOff = 0;
+  if (owned.includes('chem_pit')) {
+    flatOff += 15;
+    reasons.push({
+      label: 'Chem Pit Territory',
+      effect: '-15 Cr',
+      detail: 'Local stimms and chems halve street Doc fees.',
+    });
+  }
+
+  const medFighter = gang?.roster.find(
+    (f) => !f.inRecovery && (f.skills.includes('medicae') || f.wargear?.includes('medicae_kit'))
+  );
+  if (medFighter) {
+    flatOff += 15;
+    reasons.push({
+      label: medFighter.skills.includes('medicae')
+        ? `Medicae Skill (${medFighter.name})`
+        : `Medicae Kit (${medFighter.name})`,
+      effect: '-15 Cr',
+      detail: 'Field triage cuts medical treatment costs by 15 Cr.',
+    });
+  }
+
+  const finalCost = Math.max(0, baseCost - flatOff);
+  const totalSaved = Math.max(0, baseCost - finalCost);
+  return {
+    baseCost,
+    finalCost,
+    totalSaved,
+    percentOff: baseCost > 0 && totalSaved > 0 ? Math.round((totalSaved / baseCost) * 100) : 0,
+    hasDiscount: finalCost < baseCost,
+    reasons,
+  };
 }
 
 export function getRogueDocCost(campaign: CampaignState, gangId: string): number {
-  const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
-  const owned = getGangOwnedTerritoryIds(campaign, gangId);
-  if (owned.includes('rogue_doc') || gang?.hangersOn?.includes('rogue_doc')) return 0;
-  if (
-    gang?.guildAlliance &&
-    !gang.guildAlliance.brokePact &&
-    (gang.guildAlliance.guildId === 'water_guild' || gang.guildAlliance.guildId === 'house_koiron')
-  ) {
-    return 0;
-  }
-  const hasFieldMed = gang?.roster.some(
-    (f) => !f.inRecovery && (f.skills.includes('medicae') || f.wargear?.includes('medicae_kit'))
-  );
-  if (owned.includes('chem_pit')) return hasFieldMed ? 0 : 15;
-  return hasFieldMed ? 15 : 30;
+  return computeMedicalPriceBreakdown(campaign, gangId).finalCost;
 }
 
 export function getJuveDiscount(campaign: CampaignState, gangId: string): number {
@@ -508,6 +841,130 @@ export function getJuveDiscount(campaign: CampaignState, gangId: string): number
   let disc = owned.includes('settlement_alpha') ? 10 : 0;
   if (gang?.hangersOn?.includes('agitator')) disc += 10;
   return disc;
+}
+
+export function computeRecruitPriceBreakdown(
+  campaign: CampaignState,
+  gangId: string,
+  role: FighterRole,
+  options?: RecruitPriceOptions
+): PriceBreakdown {
+  const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
+  if (!gang) {
+    return { baseCost: 0, finalCost: 0, totalSaved: 0, percentOff: 0, hasDiscount: false, reasons: [] };
+  }
+  const house = HOUSES[gang.houseId];
+  const variantDef = options?.fighterVariantId ? FIGHTER_VARIANTS[options.fighterVariantId] : null;
+  const effectiveRole: FighterRole = variantDef ? variantDef.role : role;
+  const effectiveBruteVariant: BruteVariantId | undefined =
+    effectiveRole === 'Brute'
+      ? options?.bruteVariantId || getDefaultBruteForHouse(gang.houseId)
+      : undefined;
+  const bruteDef = effectiveBruteVariant ? BRUTE_VARIANTS[effectiveBruteVariant] : null;
+  const effectiveLineage: AbhumanLineageId | undefined =
+    gang.houseId === 'venators'
+      ? options?.abhumanLineage || (effectiveRole === 'Brute' ? 'ogryn' : 'human')
+      : undefined;
+
+  const baseBodyCost = variantDef
+    ? variantDef.cost
+    : bruteDef
+    ? bruteDef.cost
+    : house.roleCosts[effectiveRole];
+
+  const starterWeapon = getStarterWeaponForRole(gang.houseId, effectiveRole);
+  const weaponCost = variantDef
+    ? variantDef.defaultWeapons.reduce((s, id) => s + (WEAPON_CATALOG[id]?.cost ?? 0), 0)
+    : bruteDef
+    ? bruteDef.defaultWeapons.reduce((s, id) => s + (WEAPON_CATALOG[id]?.cost ?? 0), 0)
+    : WEAPON_CATALOG[starterWeapon]?.cost ?? 15;
+
+  const reasons: PriceModifierReason[] = [];
+  let additions = 0;
+  let discounts = 0;
+
+  const lineageDelta = effectiveLineage
+    ? getAbhumanLineageCostDelta(effectiveLineage, effectiveRole)
+    : 0;
+  if (lineageDelta > 0) {
+    additions += lineageDelta;
+  } else if (lineageDelta < 0 && effectiveLineage) {
+    discounts += Math.abs(lineageDelta);
+    reasons.push({
+      label: `${ABHUMAN_LINEAGES[effectiveLineage].name} Lineage`,
+      effect: `${lineageDelta} Cr`,
+      detail: 'Smaller abhuman physique reduces base Venator hire cost.',
+    });
+  }
+
+  if (gang.houseId === 'goliath' && options?.geneSmith) {
+    const origin = GENE_SMITH_ORIGINS[options.geneSmith];
+    if (origin.baseCost > 0) additions += origin.baseCost;
+    for (const uid of options.geneSmithUpgrades || []) {
+      const upg = GENE_SMITH_UPGRADES[uid];
+      if (!upg || upg.origin !== options.geneSmith) continue;
+      if (upg.costDelta > 0) {
+        additions += upg.costDelta;
+      } else if (upg.costDelta < 0) {
+        discounts += Math.abs(upg.costDelta);
+        reasons.push({
+          label: `Vatborn Flaw: ${upg.name}`,
+          effect: `${upg.costDelta} Cr`,
+          detail: `${upg.statTag} — lowers fighter hire cost.`,
+        });
+      }
+    }
+  }
+
+  if (gang.houseId === 'genestealer' && options?.thirdArm) {
+    additions += 20;
+  }
+
+  if (
+    gang.houseId === 'orlock' &&
+    (effectiveRole === 'Champion' || effectiveRole === 'Leader') &&
+    options?.legendaryName &&
+    LEGENDARY_NAMES[options.legendaryName]
+  ) {
+    additions += LEGENDARY_NAMES[options.legendaryName].cost;
+  }
+
+  const eligibleForJuveDiscount =
+    effectiveRole === 'Juve' || (gang.houseId === 'outcasts' && effectiveRole === 'Ganger');
+  if (eligibleForJuveDiscount) {
+    const owned = getGangOwnedTerritoryIds(campaign, gangId);
+    if (owned.includes('settlement_alpha')) {
+      discounts += 10;
+      reasons.push({
+        label: 'Settlement Alpha Territory',
+        effect: '-10 Cr',
+        detail: 'Controlled settlement draws cheap Juve & Scum recruits.',
+      });
+    }
+    if (gang.hangersOn?.includes('agitator')) {
+      discounts += 10;
+      reasons.push({
+        label: 'Agitator Hanger-on',
+        effect: '-10 Cr',
+        detail: 'Rabble-rouser reduces Juve & Scum hiring cost by 10 Cr.',
+      });
+    }
+  }
+
+  const grossBaseCost = baseBodyCost + weaponCost + additions;
+  const finalCost = Math.max(15, grossBaseCost - discounts);
+  const totalSaved = Math.max(0, grossBaseCost - finalCost);
+  const percentOff =
+    grossBaseCost > 0 && totalSaved > 0 ? Math.round((totalSaved / grossBaseCost) * 100) : 0;
+
+  return {
+    baseCost: grossBaseCost,
+    finalCost,
+    totalSaved,
+    percentOff,
+    hasDiscount: totalSaved > 0,
+    reasons,
+  };
 }
 
 export function computeRareTradeRoll(gang: CampaignPlayerGang, campaignMode: CampaignMode = 'dominion'): number {
@@ -561,6 +1018,9 @@ export interface CampaignPlayerSetup {
   houseId: HouseId;
   gangName?: string;
   customRoster?: Fighter[];
+  squatAncestry?: SquatAncestryId;
+  chaosPatron?: ChaosPatronId;
+  venatorLegacy?: HouseId;
 }
 
 export function createNewCampaign(
@@ -570,6 +1030,9 @@ export function createNewCampaign(
     mode?: PlayMode;
     campaignMode?: CampaignMode;
     customRoster?: Fighter[];
+    squatAncestry?: SquatAncestryId;
+    chaosPatron?: ChaosPatronId;
+    venatorLegacy?: HouseId;
     hotseatPlayers?: CampaignPlayerSetup[];
   }
 ): CampaignState {
@@ -579,7 +1042,16 @@ export function createNewCampaign(
   const humanSetups: CampaignPlayerSetup[] =
     mode === 'hotseat' && options?.hotseatPlayers && options.hotseatPlayers.length >= 2
       ? options.hotseatPlayers
-      : [{ houseId, gangName, customRoster: options?.customRoster }];
+      : [
+          {
+            houseId,
+            gangName,
+            customRoster: options?.customRoster,
+            squatAncestry: options?.squatAncestry,
+            chaosPatron: options?.chaosPatron,
+            venatorLegacy: options?.venatorLegacy,
+          },
+        ];
 
   const players: CampaignPlayerGang[] = humanSetups.map((setup, idx) => {
     const roster =
@@ -605,12 +1077,12 @@ export function createNewCampaign(
       alignment: setup.houseId === 'chaos_helot' || setup.houseId === 'outcasts' ? 'outlaw' : 'law_abiding',
       meatStash: 0,
       bloodFeastReady: false,
-      squatAncestry: setup.houseId === 'squats' ? 'vartijan' : undefined,
+      squatAncestry: setup.houseId === 'squats' ? setup.squatAncestry || 'vartijan' : undefined,
       guildAlliance: null,
       hiredDramatis: null,
-      chaosPatron: setup.houseId === 'chaos_helot' ? 'khorne' : null,
+      chaosPatron: setup.houseId === 'chaos_helot' ? setup.chaosPatron || 'khorne' : null,
       darkRitualActive: false,
-      venatorLegacy: setup.houseId === 'venators' ? 'orlock' : null,
+      venatorLegacy: setup.houseId === 'venators' ? setup.venatorLegacy || 'orlock' : null,
       outcastArchetype: leaderArch,
       houseFavoursUsedCycle: 0,
       dataCrystals: 0,
@@ -1663,16 +2135,12 @@ export function buyWeaponForFighter(
   );
   if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
 
-  const isBlackMarketDiscountable = source === 'black_market';
-  let price = getEffectiveItemCost(campaign, active.id, weapon.cost, isBlackMarketDiscountable);
-  if (
-    active.guildAlliance &&
-    !active.guildAlliance.brokePact &&
-    active.guildAlliance.guildId === 'promethium_guild' &&
-    weapon.traits.includes('Blaze')
-  ) {
-    price = Math.max(5, Math.round(price * 0.75));
-  }
+  const price = computeItemPriceBreakdown(campaign, active.id, weapon.cost, {
+    source,
+    category: 'weapon',
+    itemId: weaponId,
+    weaponTraits: weapon.traits,
+  }).finalCost;
   if (active.credits < price) return campaign;
   if (targetFighter.weapons.includes(weaponId)) return campaign;
   if (!canRoleEquipWeapon(active.houseId, targetFighter.role, weapon).allowed) return campaign;
@@ -1723,7 +2191,11 @@ export function buyArmorForFighter(
   );
   if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
 
-  const price = getEffectiveItemCost(campaign, active.id, armor.cost, source === 'black_market');
+  const price = computeItemPriceBreakdown(campaign, active.id, armor.cost, {
+    source,
+    category: 'armor',
+    itemId: armorId,
+  }).finalCost;
   if (active.credits < price) return campaign;
 
   const next = updatePlayerGang(campaign, active.id, (g) => {
@@ -1898,7 +2370,13 @@ export function recruitNewFighter(
   customName?: string,
   abhumanLineage?: AbhumanLineageId,
   bruteVariantId?: BruteVariantId,
-  fighterVariantId?: FighterVariantId
+  fighterVariantId?: FighterVariantId,
+  recruitExtras?: {
+    geneSmith?: GeneSmithOriginId;
+    geneSmithUpgrades?: GeneSmithUpgradeId[];
+    thirdArm?: boolean;
+    legendaryName?: LegendaryNameId;
+  }
 ): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
   const house = HOUSES[active.houseId];
@@ -1921,28 +2399,38 @@ export function recruitNewFighter(
     active.houseId === 'venators'
       ? abhumanLineage || (effectiveRole === 'Brute' ? 'ogryn' : 'human')
       : undefined;
-  const lineageDelta = effectiveLineage
-    ? getAbhumanLineageCostDelta(effectiveLineage, effectiveRole)
-    : 0;
-  const discount =
-    effectiveRole === 'Juve' || (active.houseId === 'outcasts' && effectiveRole === 'Ganger')
-      ? getJuveDiscount(campaign, active.id)
-      : 0;
-  const starterWeapon = getStarterWeaponForRole(active.houseId, effectiveRole);
-  const weaponCost = variantDef
-    ? variantDef.defaultWeapons.reduce((s, id) => s + (WEAPON_CATALOG[id]?.cost ?? 0), 0)
-    : bruteDef
-    ? bruteDef.defaultWeapons.reduce((s, id) => s + (WEAPON_CATALOG[id]?.cost ?? 0), 0)
-    : WEAPON_CATALOG[starterWeapon]?.cost ?? 15;
-  const baseBodyCost = variantDef
-    ? variantDef.cost
-    : bruteDef
-    ? bruteDef.cost
-    : house.roleCosts[effectiveRole];
-  const totalCost = Math.max(15, baseBodyCost + lineageDelta + weaponCost - discount);
+
+  const effectiveGeneSmith: GeneSmithOriginId | undefined =
+    active.houseId === 'goliath' ? recruitExtras?.geneSmith : undefined;
+  const effectiveGeneUpgrades: GeneSmithUpgradeId[] | undefined =
+    effectiveGeneSmith && recruitExtras?.geneSmithUpgrades
+      ? recruitExtras.geneSmithUpgrades
+          .filter((uid) => GENE_SMITH_UPGRADES[uid]?.origin === effectiveGeneSmith)
+          .slice(0, 2)
+      : undefined;
+  const effectiveThirdArm = active.houseId === 'genestealer' && Boolean(recruitExtras?.thirdArm);
+  const effectiveLegendaryName: LegendaryNameId | undefined =
+    active.houseId === 'orlock' &&
+    (effectiveRole === 'Champion' || effectiveRole === 'Leader') &&
+    recruitExtras?.legendaryName &&
+    LEGENDARY_NAMES[recruitExtras.legendaryName]
+      ? recruitExtras.legendaryName
+      : undefined;
+
+  const priceBreakdown = computeRecruitPriceBreakdown(campaign, active.id, role, {
+    abhumanLineage: effectiveLineage,
+    bruteVariantId: effectiveBruteVariant,
+    fighterVariantId,
+    geneSmith: effectiveGeneSmith,
+    geneSmithUpgrades: effectiveGeneUpgrades,
+    thirdArm: effectiveThirdArm,
+    legendaryName: effectiveLegendaryName,
+  });
+  const totalCost = priceBreakdown.finalCost;
 
   if (active.credits < totalCost) return campaign;
 
+  const starterWeapon = getStarterWeaponForRole(active.houseId, effectiveRole);
   let newFighter: Fighter;
   if (variantDef) {
     newFighter = createFighter(
@@ -1954,7 +2442,9 @@ export function recruitNewFighter(
       effectiveLineage,
       undefined,
       undefined,
-      variantDef.id
+      variantDef.id,
+      effectiveGeneSmith,
+      effectiveGeneUpgrades
     );
   } else if (active.houseId === 'spyrers' && effectiveRole !== 'Brute') {
     const rig = SPYRER_RIG_SETS[getDefaultSpyrerRigForRole(effectiveRole)];
@@ -1971,7 +2461,11 @@ export function recruitNewFighter(
       customName,
       bruteDef.defaultArmor,
       effectiveLineage,
-      effectiveBruteVariant
+      effectiveBruteVariant,
+      undefined,
+      undefined,
+      effectiveGeneSmith,
+      effectiveGeneUpgrades
     );
   } else {
     const secondaryWeapon =
@@ -1986,8 +2480,21 @@ export function recruitNewFighter(
       weaponList,
       customName,
       undefined,
-      effectiveLineage
+      effectiveLineage,
+      undefined,
+      undefined,
+      undefined,
+      effectiveGeneSmith,
+      effectiveGeneUpgrades
     );
+  }
+
+  if (effectiveThirdArm) {
+    newFighter = { ...newFighter, thirdArm: true, cost: newFighter.cost + 20 };
+  }
+  if (effectiveLegendaryName) {
+    const lnCost = LEGENDARY_NAMES[effectiveLegendaryName].cost;
+    newFighter = { ...newFighter, legendaryName: effectiveLegendaryName, cost: newFighter.cost + lnCost };
   }
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
@@ -2005,13 +2512,20 @@ export function recruitNewFighter(
     : bruteDef
     ? bruteDef.name
     : `${lineageTag}${house.roleTitles[effectiveRole]}`;
+  const extrasSummaryParts: string[] = [];
+  if (effectiveGeneSmith) {
+    extrasSummaryParts.push(formatGeneSmithLabel(effectiveGeneSmith, effectiveGeneUpgrades));
+  }
+  if (effectiveThirdArm) extrasSummaryParts.push('Third Arm');
+  if (effectiveLegendaryName) extrasSummaryParts.push(`"${LEGENDARY_NAMES[effectiveLegendaryName].name}"`);
+  const extrasNote = extrasSummaryParts.length > 0 ? ` [${extrasSummaryParts.join(', ')}]` : '';
 
   const next: CampaignState = {
     ...updated,
     history: [
       {
         cycle: campaign.cycle,
-        summary: `${active.name} recruited ${newFighter.name} (${roleLabel}) for ${totalCost} Cr.`,
+        summary: `${active.name} recruited ${newFighter.name} (${roleLabel}${extrasNote}) for ${totalCost} Cr.`,
         outcome: 'event' as const,
       },
       ...campaign.history,
@@ -2510,7 +3024,11 @@ export function buyWargearForFighter(
   );
   if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
   if (fighter.wargear?.includes(wargearId)) return campaign;
-  const price = getEffectiveItemCost(campaign, active.id, item.cost, source === 'black_market');
+  const price = computeItemPriceBreakdown(campaign, active.id, item.cost, {
+    source,
+    category: 'wargear',
+    itemId: wargearId,
+  }).finalCost;
   if (active.credits < price) return campaign;
 
   const next = updatePlayerGang(campaign, active.id, (g) => ({
@@ -2655,11 +3173,7 @@ export function applyEscherChem(
   const active = getActiveCampaignPlayer(campaign);
   if (active.houseId !== 'escher') return campaign;
   const chem = ESCHER_CHEMS.find((c) => c.id === chemId);
-  const effectiveCost = chem
-    ? active.hangersOn?.includes('chymist')
-      ? Math.max(5, Math.floor(chem.cost * 0.5))
-      : chem.cost
-    : 0;
+  const effectiveCost = computeChemPriceBreakdown(campaign, active.id, chemId).finalCost;
   if (!chem || active.credits < effectiveCost) return campaign;
 
   const next = updatePlayerGang(campaign, active.id, (g) => ({
@@ -2674,32 +3188,49 @@ export function applyEscherChem(
 export function applyGoliathGeneSmith(
   campaign: CampaignState,
   fighterId: string,
-  mode: 'natborn' | 'vatborn'
+  origin: GeneSmithOriginId,
+  upgrades?: GeneSmithUpgradeId[]
 ): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
   if (active.houseId !== 'goliath') return campaign;
   const fighter = active.roster.find((f) => f.id === fighterId);
   if (!fighter || fighter.geneSmith) return campaign;
-  const cost = mode === 'natborn' ? 25 : 20;
+  const validUpgrades: GeneSmithUpgradeId[] = (upgrades || [])
+    .filter((uid) => GENE_SMITH_UPGRADES[uid]?.origin === origin)
+    .slice(0, 2);
+  const netDelta = getGeneSmithCostDelta(origin, validUpgrades);
+  // Post-founding Gene-Smithing cannot generate free credits; flaws can offset upgrade costs down to 0 Cr
+  const cost = Math.max(0, netDelta);
   if (active.credits < cost) return campaign;
 
-  const next = updatePlayerGang(campaign, active.id, (g) => ({
+  const updated = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
     credits: g.credits - cost,
     roster: g.roster.map((f) => {
       if (f.id !== fighterId) return f;
-      const stats = { ...f.stats };
-      if (mode === 'natborn') {
-        stats.cl = Math.max(3, stats.cl - 1);
-        stats.ld = Math.max(3, stats.ld - 1);
-        stats.ws = Math.max(2, stats.ws - 1);
-      } else {
-        stats.t = Math.min(6, stats.t + 1);
-        stats.s = Math.min(6, stats.s + 1);
-      }
-      return { ...f, geneSmith: mode, stats, cost: f.cost + cost };
+      const nextStats = applyGeneSmithStats(f.stats, origin, validUpgrades);
+      return {
+        ...f,
+        geneSmith: origin,
+        ...(validUpgrades.length > 0 ? { geneSmithUpgrades: validUpgrades } : {}),
+        stats: nextStats,
+        cost: Math.max(15, f.cost + netDelta),
+      };
     }),
   }));
+
+  const label = formatGeneSmithLabel(origin, validUpgrades);
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `${fighter.name} underwent Goliath Gene-Smithing: ${label} (${cost} Cr).`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
   saveCampaign(next);
   return next;
 }
@@ -2792,7 +3323,11 @@ export function buyExoticBeastForFighter(
   if (source === 'restricted') return campaign;
   if (!fighterCanAccessMarketSource(fighter, source, 'campaign').allowed) return campaign;
   if (fighter.exoticBeast === beastId) return campaign;
-  const price = getEffectiveItemCost(campaign, active.id, beast.cost, source === 'black_market');
+  const price = computeItemPriceBreakdown(campaign, active.id, beast.cost, {
+    source,
+    category: 'beast',
+    itemId: beastId,
+  }).finalCost;
   if (active.credits < price) return campaign;
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
@@ -2845,7 +3380,11 @@ export function buyAttachmentForFighter(
     active.alignment || 'law_abiding'
   );
   if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
-  const price = getEffectiveItemCost(campaign, active.id, att.cost, source === 'black_market');
+  const price = computeItemPriceBreakdown(campaign, active.id, att.cost, {
+    source,
+    category: 'attachment',
+    itemId: attachmentId,
+  }).finalCost;
   if (active.credits < price) return campaign;
 
   const next = updatePlayerGang(campaign, active.id, (g) => ({
@@ -2886,14 +3425,11 @@ export function installBionicForFighter(
   );
   if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
   if (fighter.bionics?.includes(bionicId)) return campaign;
-  let price = getEffectiveItemCost(campaign, active.id, bionic.cost, source === 'black_market');
-  if (
-    active.guildAlliance &&
-    !active.guildAlliance.brokePact &&
-    active.guildAlliance.guildId === 'water_guild'
-  ) {
-    price = Math.max(5, price - 15);
-  }
+  const price = computeItemPriceBreakdown(campaign, active.id, bionic.cost, {
+    source,
+    category: 'bionic',
+    itemId: bionicId,
+  }).finalCost;
   if (active.credits < price) return campaign;
 
   let curedInjuryName: string | null = null;
@@ -3444,6 +3980,9 @@ export function exportActiveCampaignGangToSaved(campaign: CampaignState): SavedG
     houseId: active.houseId,
     fighters: cloneRosterForBattle(active.roster),
     budgetCredits: 0,
+    ...(active.squatAncestry ? { squatAncestry: active.squatAncestry } : {}),
+    ...(active.chaosPatron ? { chaosPatron: active.chaosPatron } : {}),
+    ...(active.venatorLegacy ? { venatorLegacy: active.venatorLegacy } : {}),
     createdAt: now,
     updatedAt: now,
   };

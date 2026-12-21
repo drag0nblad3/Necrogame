@@ -5,6 +5,7 @@ import {
   createActiveSubPlot,
   rollBadzoneRoundEvent,
 } from '../data/expansionContent';
+import { hasGeneSmithUpgrade } from '../data/geneSmithing';
 import { HOUSES, createFighter } from '../data/houses';
 import { BOARD_SIZES } from '../data/missions';
 import {
@@ -314,6 +315,7 @@ export function getShootApCost(fighter: SkirmishFighter, weapon: Weapon): number
     !hasSkill(fighter, 'bulging_biceps') &&
     !hasBionic(fighter, 'servo_harness') &&
     !fighter.thirdArm &&
+    !hasGeneSmithUpgrade(fighter, 'over_developed_musculature') &&
     fighter.abhumanLineage !== 'ogryn' &&
     fighter.bruteVariantId !== 'servitor_ogryn' &&
     fighter.bruteVariantId !== 'stig_shambler' &&
@@ -484,6 +486,7 @@ export function toSkirmishFighter(
     blessedDevotion: false,
     chemElixir: source.chemElixir,
     geneSmith: source.geneSmith,
+    geneSmithUpgrades: source.geneSmithUpgrades ? [...source.geneSmithUpgrades] : undefined,
     dramatisId: source.dramatisId,
     venatorLegacy: resolvedLegacy,
     abhumanLineage: source.abhumanLineage,
@@ -2054,6 +2057,7 @@ export function evaluateShot(
     (isGas && hasWargear(target, 'filter_plugs') ? 1 : 0) +
     (isGas && hasBionic(target, 'bionic_heart') ? 1 : 0) +
     ((isGas || isToxin) && target.exoticBeast === 'phelynx' ? 2 : 0) +
+    ((isGas || isToxin) && hasGeneSmithUpgrade(target, 'corrupted_slough') ? 2 : 0) +
     (isGas && hasSkill(target, 'wastes_born_in_the_saddle') ? 2 : 0);
   const effectiveFleshWounds = hasSkill(target, 'muscle_ironman')
     ? Math.max(0, target.fleshWounds - 2)
@@ -2128,7 +2132,8 @@ export function evaluateShot(
     targetTile?.cover !== 'full' &&
     target.dramatisId !== 'eyros_slagmyst' &&
     target.armorId !== 'ash_cloak' &&
-    !hasSkill(target, 'wastes_born_in_the_saddle')
+    !hasSkill(target, 'wastes_born_in_the_saddle') &&
+    !hasGeneSmithUpgrade(target, 'sump_survivor')
       ? 1
       : 0;
   let saveNeed =
@@ -2378,9 +2383,17 @@ export function evaluateShot(
         ? 'Mono-Sight (Ignores Half Cover)'
         : 'Companion Spotter (Ignores Cover)'
     );
-  } else if (attacker.abhumanLineage === 'ratling' && attacker.aimed && coverPenalty === -1) {
+  } else if (
+    (attacker.abhumanLineage === 'ratling' || hasGeneSmithUpgrade(attacker, 'outsiders_eye')) &&
+    attacker.aimed &&
+    coverPenalty === -1
+  ) {
     coverPenalty = 0;
-    activeBonuses.push("Ratling Sniper's Nest (Ignores Half Cover)");
+    activeBonuses.push(
+      hasGeneSmithUpgrade(attacker, 'outsiders_eye')
+        ? "Outsider's Eye Aim (Ignores Half Cover)"
+        : "Ratling Sniper's Nest (Ignores Half Cover)"
+    );
   } else if (
     coverPenalty < 0 &&
     (hasAttachment(attacker, 'infra_sight') ||
@@ -3215,7 +3228,8 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
             if (currentWounds === 0) {
               const injMod =
                 (f.houseId === 'goliath' ? -1 : 0) +
-                (hasSkill(f, 'true_grit') ? -1 : 0) +
+                (hasSkill(f, 'true_grit') || hasGeneSmithUpgrade(f, 'scarred_veteran') ? -1 : 0) +
+                (hasGeneSmithUpgrade(f, 'terminal_biology') ? 1 : 0) +
                 (f.chemElixir === 'night_night' ? -1 : 0);
               const inj = Math.max(1, d6() + injMod);
               if (inj >= 5 || condition === 'seriously_injured') {
@@ -3313,6 +3327,7 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
           Boolean(f.blessedDevotion) ||
           hasWargear(f, 'frenzon_collar') ||
           hasBionic(f, 'lobo_chip') ||
+          hasGeneSmithUpgrade(f, 'iron_willed') ||
           f.bruteVariantId === 'chaos_spawn_brute' ||
           f.bruteVariantId === 'outcast_mutated_ogryn' ||
           f.chemElixir === 'icrotic_slime';
@@ -3587,7 +3602,8 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
         hasWargear(f, 'respirator') ||
         guild === 'water_guild' ||
         (ritual && patron === 'nurgle' && f.houseId === 'chaos_helot') ||
-        f.dramatisId === 'eyros_slagmyst';
+        f.dramatisId === 'eyros_slagmyst' ||
+        hasGeneSmithUpgrade(f, 'sump_survivor');
       if (inGas && !gasImmune && d6() > Math.max(1, f.stats.t - f.fleshWounds)) {
         const fw = f.fleshWounds + 1;
         hazardHits.push(`${f.name} choked in Toxic Sump Gas (+1 Flesh Wound)`);
@@ -4354,6 +4370,7 @@ function applyNerveTests(
         Boolean(ally.blessedDevotion) ||
         hasWargear(ally, 'frenzon_collar') ||
         hasBionic(ally, 'lobo_chip') ||
+        hasGeneSmithUpgrade(ally, 'iron_willed') ||
         ally.bruteVariantId === 'chaos_spawn_brute' ||
         ally.bruteVariantId === 'outcast_mutated_ogryn' ||
         ally.chemElixir === 'icrotic_slime';
@@ -6669,7 +6686,9 @@ function resolveShootCore(
 
     const baseDmg = weapon.damage + critBonusDmg;
     const perHitDamage =
-      hasSkill(target, 'true_grit') || target.bruteVariantId === 'genestealer_aberrant'
+      hasSkill(target, 'true_grit') ||
+      target.bruteVariantId === 'genestealer_aberrant' ||
+      hasGeneSmithUpgrade(target, 'scarred_veteran')
         ? Math.max(1, baseDmg - 1)
         : baseDmg;
 
@@ -6832,7 +6851,8 @@ function resolveShootCore(
       target.bruteVariantId === 'zerker' ||
       target.bruteVariantId === 'exo_driller' ||
       target.bruteVariantId === 'orlock_lugger' ||
-      target.bruteVariantId === 'outcast_mutated_ogryn';
+      target.bruteVariantId === 'outcast_mutated_ogryn' ||
+      hasGeneSmithUpgrade(target, 'over_developed_musculature');
     const hasFallSafety =
       hasSkill(target, 'catfall') || hasWargear(target, 'drop_rig') || hasWargear(target, 'grav_chute');
     if (isKnockback && newCondition !== 'out_of_action' && !targetKnockbackImmune) {
@@ -7021,7 +7041,12 @@ function resolveShootCore(
         const injMod =
           (weapon.traits.includes('Sever') ? 1 : 0) -
           (target.houseId === 'goliath' ? 1 : 0) -
-          (hasSkill(target, 'true_grit') || target.bruteVariantId === 'genestealer_aberrant' ? 1 : 0) -
+          (hasSkill(target, 'true_grit') ||
+          target.bruteVariantId === 'genestealer_aberrant' ||
+          hasGeneSmithUpgrade(target, 'scarred_veteran')
+            ? 1
+            : 0) +
+          (hasGeneSmithUpgrade(target, 'terminal_biology') ? 1 : 0) -
           (hasBionic(target, 'bionic_heart') ? 1 : 0) -
           (nearbyMedicae ? 1 : 0) -
           (target.chemElixir === 'night_night' ? 1 : 0);
@@ -7156,7 +7181,10 @@ function resolveShootCore(
             sSvNeed = Math.min(sSvNeed, 5);
           }
           if (sSvNeed > 6 || d6() < sSvNeed) {
-            const sDmg = hasSkill(sf, 'true_grit') ? Math.max(1, weapon.damage - 1) : weapon.damage;
+            const sDmg =
+              hasSkill(sf, 'true_grit') || hasGeneSmithUpgrade(sf, 'scarred_veteran')
+                ? Math.max(1, weapon.damage - 1)
+                : weapon.damage;
             sDmgDealt = sDmg;
             if (sf.team !== attacker.team) splashTotalWounds += sDmg;
             sWounds = Math.max(0, sWounds - sDmg);
@@ -8040,7 +8068,9 @@ function resolveMeleeExchange(
     attacker.exoticBeast === 'phelynx';
   const chemVenomBonus = attacker.chemElixir === 'bane_venom' ? 1 : 0;
   const cawdorWrathBonus = attacker.blessedWrath ? 1 : 0;
-  const phelynxGasDefense = target.exoticBeast === 'phelynx' ? 2 : 0;
+  const phelynxGasDefense =
+    (target.exoticBeast === 'phelynx' ? 2 : 0) +
+    (hasGeneSmithUpgrade(target, 'corrupted_slough') ? 2 : 0);
   const woundNeed =
     (!isDisarmed && meleeWeapon.traits.includes('Toxin')) || khimerixToxin
       ? Math.max(2, Math.max(3, effectiveT + phelynxGasDefense) - escherToxinBonus - chemVenomBonus - cawdorWrathBonus)
@@ -8071,7 +8101,9 @@ function resolveMeleeExchange(
   const mirrorSaveBonus = target.unbreakableMirrorActive ? 2 : 0;
   const ablativeBonus = target.armorId === 'ablative_overlay' && !target.ablativeUsed ? 2 : 0;
   const perHitDamage =
-    hasSkill(target, 'true_grit') || target.bruteVariantId === 'genestealer_aberrant'
+    hasSkill(target, 'true_grit') ||
+    target.bruteVariantId === 'genestealer_aberrant' ||
+    hasGeneSmithUpgrade(target, 'scarred_veteran')
       ? Math.max(1, weaponDmg - 1)
       : weaponDmg;
 
@@ -8167,7 +8199,9 @@ function resolveMeleeExchange(
       (attacker.overchargeActive ? 1 : 0);
     const swRawDmg = (isDisarmed ? 1 : sw.damage) + ogrynChargeDmg + crushingDmgBonus + aberrantDmgBonus;
     const swDmg =
-      hasSkill(target, 'true_grit') || target.bruteVariantId === 'genestealer_aberrant'
+      hasSkill(target, 'true_grit') ||
+      target.bruteVariantId === 'genestealer_aberrant' ||
+      hasGeneSmithUpgrade(target, 'scarred_veteran')
         ? Math.max(1, swRawDmg - 1)
         : swRawDmg;
     const swParryBlocked = swIsEntangle || (swIsPower && !defenderHasPowerOrShield);
@@ -8352,7 +8386,12 @@ function resolveMeleeExchange(
       const injMod =
         (!isDisarmed && meleeWeapon.traits.includes('Sever') ? 1 : 0) -
         (target.houseId === 'goliath' ? 1 : 0) -
-        (hasSkill(target, 'true_grit') || target.bruteVariantId === 'genestealer_aberrant' ? 1 : 0) -
+        (hasSkill(target, 'true_grit') ||
+        target.bruteVariantId === 'genestealer_aberrant' ||
+        hasGeneSmithUpgrade(target, 'scarred_veteran')
+          ? 1
+          : 0) +
+        (hasGeneSmithUpgrade(target, 'terminal_biology') ? 1 : 0) -
         (hasBionic(target, 'bionic_heart') ? 1 : 0) -
         (nearbyMedicae ? 1 : 0) -
         (target.chemElixir === 'night_night' ? 1 : 0);

@@ -4,6 +4,8 @@ import {
   Fighter,
   FighterRole,
   FighterVariantId,
+  GeneSmithOriginId,
+  GeneSmithUpgradeId,
   HouseDefinition,
   HouseId,
   OutcastArchetypeId,
@@ -17,6 +19,7 @@ import {
   getDefaultBruteForHouse,
   pickAbhumanName,
 } from './expansionContent';
+import { applyGeneSmithStats, getGeneSmithCostDelta } from './geneSmithing';
 import { ARMOR_CATALOG, WEAPON_CATALOG } from './weapons';
 import { getDefaultSkillsForRole } from './skills';
 
@@ -642,7 +645,9 @@ export function createFighter(
   abhumanLineage?: AbhumanLineageId,
   bruteVariantId?: BruteVariantId,
   outcastArchetype?: OutcastArchetypeId,
-  fighterVariantId?: FighterVariantId
+  fighterVariantId?: FighterVariantId,
+  geneSmith?: GeneSmithOriginId,
+  geneSmithUpgrades?: GeneSmithUpgradeId[]
 ): Fighter {
   const house = HOUSES[houseId];
   const variantDef = fighterVariantId ? FIGHTER_VARIANTS[fighterVariantId] : null;
@@ -652,6 +657,12 @@ export function createFighter(
   const bruteDef = resolvedBruteVariant ? BRUTE_VARIANTS[resolvedBruteVariant] : null;
   const resolvedOutcastArchetype: OutcastArchetypeId | undefined =
     houseId === 'outcasts' && effectiveRole === 'Leader' ? outcastArchetype || 'survivor' : undefined;
+  const effectiveGeneSmith: GeneSmithOriginId | undefined =
+    houseId === 'goliath' ? geneSmith : undefined;
+  const effectiveGeneUpgrades: GeneSmithUpgradeId[] | undefined =
+    effectiveGeneSmith && geneSmithUpgrades && geneSmithUpgrades.length > 0
+      ? [...geneSmithUpgrades]
+      : undefined;
 
   const finalWeapons = weaponIds.length > 0 ? weaponIds : variantDef ? [...variantDef.defaultWeapons] : [];
   const armorId =
@@ -667,14 +678,20 @@ export function createFighter(
     : bruteDef
     ? { ...applyBruteVariantStats(house.baseStats[effectiveRole], resolvedBruteVariant), sv: Math.min(bruteDef.stats.sv, armor.save) }
     : { ...house.baseStats[effectiveRole], sv: Math.min(house.baseStats[effectiveRole].sv, armor.save) };
-  const baseStats = effectiveLineage
+  const lineageStats = effectiveLineage
     ? applyAbhumanLineageStats(rawBase, effectiveLineage, effectiveRole)
     : rawBase;
+  const baseStats = effectiveGeneSmith
+    ? applyGeneSmithStats(lineageStats, effectiveGeneSmith, effectiveGeneUpgrades)
+    : lineageStats;
   if (resolvedOutcastArchetype === 'survivor') {
     baseStats.w = Math.max(baseStats.w, 4);
   }
   const lineageCostDelta = effectiveLineage
     ? getAbhumanLineageCostDelta(effectiveLineage, effectiveRole)
+    : 0;
+  const geneSmithCostDelta = effectiveGeneSmith
+    ? getGeneSmithCostDelta(effectiveGeneSmith, effectiveGeneUpgrades)
     : 0;
   const baseRoleCost = variantDef
     ? variantDef.cost
@@ -699,7 +716,7 @@ export function createFighter(
     name,
     role: effectiveRole,
     houseId,
-    cost: Math.max(15, baseRoleCost + lineageCostDelta + weaponsCost + armor.cost),
+    cost: Math.max(15, baseRoleCost + lineageCostDelta + geneSmithCostDelta + weaponsCost + armor.cost),
     stats: baseStats,
     weapons: finalWeapons,
     armorId,
@@ -708,6 +725,8 @@ export function createFighter(
     ...(resolvedBruteVariant ? { bruteVariantId: resolvedBruteVariant } : {}),
     ...(resolvedOutcastArchetype ? { outcastArchetype: resolvedOutcastArchetype } : {}),
     ...(variantDef ? { fighterVariantId: variantDef.id } : {}),
+    ...(effectiveGeneSmith ? { geneSmith: effectiveGeneSmith } : {}),
+    ...(effectiveGeneUpgrades ? { geneSmithUpgrades: effectiveGeneUpgrades } : {}),
     xp: effectiveRole === 'Leader' ? 2 : effectiveRole === 'Champion' ? 1 : 0,
     advances: 0,
     kills: 0,

@@ -1,7 +1,9 @@
 import { BRUTE_VARIANTS, FIGHTER_VARIANTS, getAbhumanLineageCostDelta } from '../data/expansionContent';
+import { getGeneSmithCostDelta } from '../data/geneSmithing';
 import { createStarterRoster, getDefaultGangName } from '../data/houses';
 import {
   BIONICS_CATALOG,
+  ESCHER_CHEMS,
   EXOTIC_BEASTS,
   LEGENDARY_NAMES,
   WARGEAR_CATALOG,
@@ -21,6 +23,12 @@ export function computeFighterCost(fighter: Fighter, baseRoleCost: number): numb
   const beastCost = fighter.exoticBeast ? EXOTIC_BEASTS[fighter.exoticBeast]?.cost ?? 0 : 0;
   const nameCost = fighter.legendaryName ? LEGENDARY_NAMES[fighter.legendaryName]?.cost ?? 0 : 0;
   const armCost = fighter.thirdArm ? 20 : 0;
+  const chemCost = fighter.chemElixir
+    ? ESCHER_CHEMS.find((c) => c.id === fighter.chemElixir)?.cost ?? 0
+    : 0;
+  const geneSmithCost = fighter.geneSmith
+    ? getGeneSmithCostDelta(fighter.geneSmith, fighter.geneSmithUpgrades)
+    : 0;
   const effectiveBaseRoleCost =
     fighter.fighterVariantId && FIGHTER_VARIANTS[fighter.fighterVariantId]
       ? FIGHTER_VARIANTS[fighter.fighterVariantId].cost
@@ -30,7 +38,18 @@ export function computeFighterCost(fighter: Fighter, baseRoleCost: number): numb
   const lineageCost = getAbhumanLineageCostDelta(fighter.abhumanLineage, fighter.role);
   return Math.max(
     15,
-    effectiveBaseRoleCost + lineageCost + wepCost + armorCost + gearCost + attCost + bionicCost + beastCost + nameCost + armCost
+    effectiveBaseRoleCost +
+      lineageCost +
+      geneSmithCost +
+      wepCost +
+      armorCost +
+      gearCost +
+      attCost +
+      bionicCost +
+      beastCost +
+      nameCost +
+      armCost +
+      chemCost
   );
 }
 
@@ -106,6 +125,9 @@ export function createDraftGang(houseId: HouseId, includeStarter = true): SavedG
     houseId,
     fighters: includeStarter ? createStarterRoster(houseId) : [],
     budgetCredits: 1000,
+    ...(houseId === 'squats' ? { squatAncestry: 'vartijan' as const } : {}),
+    ...(houseId === 'chaos_helot' ? { chaosPatron: 'khorne' as const } : {}),
+    ...(houseId === 'venators' ? { venatorLegacy: 'orlock' as const } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -124,6 +146,10 @@ export function cloneRosterForBattle(roster: Fighter[]): Fighter[] {
     exoticBeast: f.exoticBeast,
     legendaryName: f.legendaryName,
     thirdArm: f.thirdArm,
+    geneSmith: f.geneSmith,
+    geneSmithUpgrades: f.geneSmithUpgrades ? [...f.geneSmithUpgrades] : undefined,
+    chemElixir: f.chemElixir,
+    rigUpgrades: f.rigUpgrades,
     abhumanLineage: f.abhumanLineage,
     bruteVariantId: f.bruteVariantId,
     fighterVariantId: f.fighterVariantId,

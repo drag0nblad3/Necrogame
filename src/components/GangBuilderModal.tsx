@@ -28,6 +28,8 @@ import {
   ABHUMAN_LINEAGE_LIST,
   applyAbhumanLineageStats,
   BRUTE_VARIANTS,
+  CHAOS_PATRONS,
+  CHAOS_PATRON_LIST,
   FIGHTER_VARIANTS,
   getAbhumanLineageCostDelta,
   getAvailableBrutesForHouse,
@@ -35,13 +37,24 @@ import {
   getFighterVariantsForHouse,
   OUTCAST_ARCHETYPES,
   OUTCAST_ARCHETYPE_LIST,
+  VENATOR_LEGACIES,
 } from '../data/expansionContent';
+import {
+  applyGeneSmithStats,
+  buildCreationDiscountBreakdown,
+  formatGeneSmithLabel,
+} from '../data/geneSmithing';
 import { createFighter, createStarterRoster, getDefaultGangName, HOUSE_LIST, HOUSES } from '../data/houses';
 import { canRoleEquipWeapon, ROLE_RESTRICTIONS, validateGangComposition } from '../data/rules';
 import {
   BIONICS_LIST,
+  CAWDOR_FAITH_ACTS,
+  ESCHER_CHEMS,
   EXOTIC_BEAST_LIST,
+  getWyrdPowersForFighter,
   LEGENDARY_NAME_LIST,
+  SQUAT_ANCESTRIES,
+  SQUAT_ANCESTRY_LIST,
   WARGEAR_CATALOG,
   WARGEAR_LIST,
   WEAPON_ATTACHMENT_LIST,
@@ -61,19 +74,26 @@ import {
   AbhumanLineageId,
   BionicId,
   BruteVariantId,
+  ChaosPatronId,
   EquipmentSource,
   ExoticBeastId,
   Fighter,
   FighterRole,
+  FighterStats,
   FighterVariantId,
+  GeneSmithOriginId,
+  GeneSmithUpgradeId,
   HouseId,
   LegendaryNameId,
   OutcastArchetypeId,
   SavedGang,
+  SquatAncestryId,
   WargearId,
   WeaponAttachmentId,
 } from '../types/game';
+import { DiscountedPrice } from './DiscountedPrice';
 import { FighterTurntable3D } from './FighterTurntable3D';
+import { GeneSmithEditor } from './GeneSmithEditor';
 import { HouseCrest } from './HouseCrest';
 import { LongPressRule } from './RuleReminderProvider';
 import { RulesReferenceModal } from './RulesReferenceModal';
@@ -131,6 +151,7 @@ export function GangBuilderModal({
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [showLegalityDetails, setShowLegalityDetails] = useState(false);
+  const [showWyrdPreview, setShowWyrdPreview] = useState(false);
 
   const house = HOUSES[draft.houseId];
   const isFoundingMode = draft.budgetCredits > 0;
@@ -251,9 +272,13 @@ export function GangBuilderModal({
       houseId,
       name: `${getDefaultGangName(houseId)} Custom`,
       fighters: nextRoster,
+      squatAncestry: houseId === 'squats' ? prev.squatAncestry || 'vartijan' : undefined,
+      chaosPatron: houseId === 'chaos_helot' ? prev.chaosPatron || 'khorne' : undefined,
+      venatorLegacy: houseId === 'venators' ? prev.venatorLegacy || 'orlock' : undefined,
     }));
     setSelectedFighterId(nextRoster[0]?.id || '');
     setEquipSource('house_list');
+    setShowWyrdPreview(false);
   };
 
   const handleAddFighter = (role: FighterRole) => {
@@ -522,6 +547,123 @@ export function GangBuilderModal({
           : [...current, bionicId],
       };
     });
+  };
+
+  const recomputeBaseFighterStats = (f: Fighter): FighterStats => {
+    const h = HOUSES[draft.houseId];
+    const variantDef = f.fighterVariantId ? FIGHTER_VARIANTS[f.fighterVariantId] : null;
+    const bruteDef =
+      f.role === 'Brute' && f.bruteVariantId ? BRUTE_VARIANTS[f.bruteVariantId] : null;
+    const armor = ARMOR_CATALOG[f.armorId] || ARMOR_CATALOG.flak;
+    const hasUndersuit = Boolean(f.wargear?.includes('armored_undersuit'));
+    const rawBase = variantDef
+      ? { ...variantDef.stats }
+      : bruteDef
+      ? { ...bruteDef.stats }
+      : { ...h.baseStats[f.role] };
+    rawBase.sv = Math.max(2, Math.min(rawBase.sv, armor.save) - (hasUndersuit ? 1 : 0));
+    const afterLineage =
+      draft.houseId === 'venators' && f.abhumanLineage
+        ? applyAbhumanLineageStats(rawBase, f.abhumanLineage, f.role)
+        : rawBase;
+    const afterGene =
+      draft.houseId === 'goliath' && f.geneSmith
+        ? applyGeneSmithStats(afterLineage, f.geneSmith, f.geneSmithUpgrades)
+        : afterLineage;
+    if (draft.houseId === 'outcasts' && f.role === 'Leader' && (f.outcastArchetype || 'survivor') === 'survivor') {
+      afterGene.w = Math.max(afterGene.w, 4);
+    }
+    return afterGene;
+  };
+
+  const getDisplayBattleStats = (f: Fighter): { stats: FighterStats; boosted: Set<keyof FighterStats> } => {
+    const s: FighterStats = { ...f.stats };
+    const boosted = new Set<keyof FighterStats>();
+    const bionics = f.bionics || [];
+    const wargear = f.wargear || [];
+    if (bionics.includes('motive_cyber')) {
+      s.m += 1;
+      boosted.add('m');
+    }
+    if (bionics.includes('cranial_cyber')) {
+      s.cl = Math.max(3, s.cl - 2);
+      boosted.add('cl');
+    }
+    if (bionics.includes('torsonic_cyber')) {
+      s.s += 1;
+      boosted.add('s');
+    }
+    if (bionics.includes('bionic_chest')) {
+      s.sv = Math.max(2, s.sv - 1);
+      boosted.add('sv');
+    }
+    if (bionics.includes('sub_dermal_armor')) {
+      s.sv = Math.max(2, s.sv - 1);
+      boosted.add('sv');
+    }
+    if (bionics.includes('servo_harness')) {
+      s.s += 1;
+      s.a += 1;
+      boosted.add('s');
+      boosted.add('a');
+    }
+    if (f.armorId === 'heavy_carapace') {
+      s.m = Math.max(2, s.m - 1);
+    }
+    if (wargear.includes('frenzon_collar')) {
+      s.a += 1;
+      boosted.add('a');
+    }
+    if (f.chemElixir === 'icrotic_slime') {
+      s.m += 1;
+      s.t += 1;
+      boosted.add('m');
+      boosted.add('t');
+    }
+    if (f.exoticBeast === 'sumpkroc') {
+      s.w += 1;
+      boosted.add('w');
+    }
+    if (f.exoticBeast === 'phyrr_cat') {
+      s.i = Math.max(2, s.i - 1);
+      boosted.add('i');
+    }
+    if (f.legendaryName === 'too_pretty') {
+      s.cl = Math.max(3, s.cl - 2);
+      boosted.add('cl');
+    }
+    if (f.legendaryName === 'blade_breaker') {
+      s.m = Math.max(2, s.m - 1);
+    }
+    return { stats: s, boosted };
+  };
+
+  const handleChangeGeneSmith = (
+    origin: GeneSmithOriginId | undefined,
+    upgrades: GeneSmithUpgradeId[]
+  ) => {
+    if (!selectedFighter || draft.houseId !== 'goliath') return;
+    updateFighter(selectedFighter.id, (f) => {
+      const nextFighter: Fighter = {
+        ...f,
+        geneSmith: origin,
+        geneSmithUpgrades: origin && upgrades.length > 0 ? [...upgrades] : undefined,
+      };
+      return {
+        ...nextFighter,
+        stats: recomputeBaseFighterStats(nextFighter),
+      };
+    });
+  };
+
+  const handleToggleEscherChem = (
+    chemId: 'night_night' | 'frenzon_mix' | 'bane_venom' | 'acidic_blood' | 'icrotic_slime'
+  ) => {
+    if (!selectedFighter || draft.houseId !== 'escher') return;
+    updateFighter(selectedFighter.id, (f) => ({
+      ...f,
+      chemElixir: f.chemElixir === chemId ? undefined : chemId,
+    }));
   };
 
   const handleToggleLegendaryName = (nameId: LegendaryNameId) => {
@@ -818,6 +960,155 @@ export function GangBuilderModal({
                   ))}
                 </div>
               )}
+
+              {/* Gang-Level Faction Doctrine Bar (Squat Charter, Chaos Patron, Venator Legacy, House Summaries) */}
+              {draft.houseId === 'squats' && (
+                <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[#fbbf24]">Ironhead Charter Ancestry</span>
+                    <span className="text-[10px] text-[#94a3b8] truncate">
+                      {SQUAT_ANCESTRIES[draft.squatAncestry || 'vartijan'].summary}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {SQUAT_ANCESTRY_LIST.map((anc) => {
+                      const active = (draft.squatAncestry || 'vartijan') === anc.id;
+                      return (
+                        <button
+                          key={anc.id}
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              squatAncestry: anc.id as SquatAncestryId,
+                            }))
+                          }
+                          className={`min-h-[34px] px-2 py-1 rounded-lg border text-left transition-colors ${
+                            active
+                              ? 'bg-[#2a2110] border-[#f59e0b] text-white'
+                              : 'bg-[#0e1114] border-[#232c36] text-[#94a3b8] hover:text-white'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold truncate">{anc.name}</div>
+                          <div className="text-[9px] text-[#94a3b8] truncate">{anc.summary}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {draft.houseId === 'chaos_helot' && (
+                <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[#f87171]">Chaos Cult Patron Deity</span>
+                    <span className="text-[10px] text-[#94a3b8] truncate">
+                      {CHAOS_PATRONS[draft.chaosPatron || 'khorne'].boonDesc}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {CHAOS_PATRON_LIST.map((pat) => {
+                      const active = (draft.chaosPatron || 'khorne') === pat.id;
+                      return (
+                        <button
+                          key={pat.id}
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              chaosPatron: pat.id as ChaosPatronId,
+                            }))
+                          }
+                          className={`min-h-[34px] px-2 py-1 rounded-lg border text-left transition-colors ${
+                            active
+                              ? 'bg-[#2a151b] border-[#ef4444] text-white'
+                              : 'bg-[#0e1114] border-[#232c36] text-[#94a3b8] hover:text-white'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold truncate">{pat.name}</div>
+                          <div className="text-[9px] text-[#94a3b8] truncate">{pat.boonTitle}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {draft.houseId === 'venators' && (
+                <div className="pt-2 border-t border-[#232c36] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[#fbbf24]">Venator House Legacy</span>
+                    <span className="text-[10px] text-[#94a3b8] truncate">
+                      {
+                        (
+                          VENATOR_LEGACIES.find((l) => l.houseId === (draft.venatorLegacy || 'orlock')) ||
+                          VENATOR_LEGACIES[0]
+                        ).bonusDesc
+                      }
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {VENATOR_LEGACIES.map((leg) => {
+                      const active = (draft.venatorLegacy || 'orlock') === leg.houseId;
+                      return (
+                        <button
+                          key={leg.houseId}
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              venatorLegacy: leg.houseId,
+                            }))
+                          }
+                          className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-[#2a2110] border-[#e89b2d] text-[#fde68a]'
+                              : 'bg-[#0e1114] border-[#232c36] text-[#94a3b8] hover:text-white'
+                          }`}
+                        >
+                          {HOUSES[leg.houseId].shortName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {(draft.houseId === 'cawdor' ||
+                draft.houseId === 'enforcers' ||
+                draft.houseId === 'corpsegrinder' ||
+                draft.houseId === 'nomads') && (
+                <div className="pt-2 border-t border-[#232c36] text-[10px] text-[#94a3b8] leading-snug">
+                  {draft.houseId === 'cawdor' && (
+                    <>
+                      <span className="text-[#fbbf24] font-semibold">Path of Faith: </span>
+                      Generates Faith Dice each round in battle to invoke{' '}
+                      {Object.values(CAWDOR_FAITH_ACTS)
+                        .map((a) => `${a.name} (${a.faithCost}F)`)
+                        .join(' · ')}
+                      .
+                    </>
+                  )}
+                  {draft.houseId === 'enforcers' && (
+                    <>
+                      <span className="text-[#7dd3fc] font-semibold">Precinct Discipline: </span>
+                      Enforcer Carapace & Subjugator Riot Shields hold choke points; Concussion and Photon Flash suppress rival activations.
+                    </>
+                  )}
+                  {draft.houseId === 'corpsegrinder' && (
+                    <>
+                      <span className="text-[#f87171] font-semibold">Cult Masks & Blood Feast: </span>
+                      Butchers & Cutters force Willpower checks to target in close quarters and harvest Meat in Campaigns for +1 S / +1 A Blood Feasts.
+                    </>
+                  )}
+                  {draft.houseId === 'nomads' && (
+                    <>
+                      <span className="text-[#d9b382] font-semibold">Ash Wastes Nomads: </span>
+                      Sky Mantle conceals fighters in cover beyond 12"; Stormcaller psykers summon blinding Ash Storms that Nomads see through unhindered.
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Roster & Fighter Editor Split */}
@@ -895,6 +1186,10 @@ export function GangBuilderModal({
                                 : f.abhumanLineage && f.abhumanLineage !== 'human'
                                 ? `${ABHUMAN_LINEAGES[f.abhumanLineage].shortLabel} · `
                                 : ''}
+                              {f.geneSmith ? `${formatGeneSmithLabel(f.geneSmith, f.geneSmithUpgrades)} · ` : ''}
+                              {f.chemElixir
+                                ? `${ESCHER_CHEMS.find((c) => c.id === f.chemElixir)?.name || f.chemElixir} · `
+                                : ''}
                               {house.roleTitles[f.role]} ·{' '}
                               {f.weapons
                                 .map((w) => WEAPON_CATALOG[w]?.name)
@@ -903,9 +1198,10 @@ export function GangBuilderModal({
                             </div>
                           </button>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="font-mono-tabular text-[11px] font-semibold text-[#e89b2d]">
-                              {f.cost}Cr
-                            </span>
+                            <DiscountedPrice
+                              breakdown={buildCreationDiscountBreakdown(f, f.cost)}
+                              size="xs"
+                            />
                             <button
                               onClick={() => handleRemoveFighter(f.id)}
                               aria-label={`Remove ${f.name}`}
@@ -1113,43 +1409,247 @@ export function GangBuilderModal({
                       );
                     })()}
 
-                    {/* Compact Statline + Role Restriction Summary */}
-                    <div className="text-[11px] font-mono-tabular text-[#cbd5e1] py-1.5 px-2.5 rounded-lg bg-[#0e1114] border border-[#232c36] flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                      <span className="text-white font-semibold">
-                        {selectedFighter.role === 'Brute' && selectedFighter.bruteVariantId && BRUTE_VARIANTS[selectedFighter.bruteVariantId]
-                          ? `${BRUTE_VARIANTS[selectedFighter.bruteVariantId].name}`
-                          : selectedFighter.fighterVariantId && FIGHTER_VARIANTS[selectedFighter.fighterVariantId]
-                          ? `${FIGHTER_VARIANTS[selectedFighter.fighterVariantId].name}`
-                          : (
-                            <>
-                              {selectedFighter.abhumanLineage && selectedFighter.abhumanLineage !== 'human'
-                                ? `${ABHUMAN_LINEAGES[selectedFighter.abhumanLineage].shortLabel} · `
-                                : ''}
-                              {selectedFighter.houseId === 'outcasts' && selectedFighter.role === 'Leader' && selectedFighter.outcastArchetype
-                                ? `${OUTCAST_ARCHETYPES[selectedFighter.outcastArchetype].shortLabel} · `
-                                : ''}
-                              {house.roleTitles[selectedFighter.role]}
-                            </>
+                    {/* Goliath Gene-Smithing Editor (Vatborn, Natborn, Unborn + Upgrades) */}
+                    {draft.houseId === 'goliath' && (
+                      <GeneSmithEditor
+                        mode="forge"
+                        origin={selectedFighter.geneSmith}
+                        upgrades={selectedFighter.geneSmithUpgrades || []}
+                        onChange={handleChangeGeneSmith}
+                        compact
+                      />
+                    )}
+
+                    {/* Escher Chem-Alchemy Elixir Picker */}
+                    {draft.houseId === 'escher' && (
+                      <div className="p-2.5 rounded-xl bg-[#11161d] border border-[#d946ef]/30 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#f0abfc]">
+                            Escher Chem-Alchemy Elixir
+                          </span>
+                          <span className="text-[10px] text-[#94a3b8]">
+                            {selectedFighter.chemElixir
+                              ? ESCHER_CHEMS.find((c) => c.id === selectedFighter.chemElixir)?.name
+                              : 'None brewed'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {ESCHER_CHEMS.map((chem) => {
+                            const active = selectedFighter.chemElixir === chem.id;
+                            return (
+                              <button
+                                key={chem.id}
+                                type="button"
+                                onClick={() => handleToggleEscherChem(chem.id)}
+                                className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-left transition-colors ${
+                                  active
+                                    ? 'bg-[#2c1233] border-[#d946ef] text-white'
+                                    : 'bg-[#0e1114] border-[#232c36] text-[#cbd5e1] hover:border-[#4b2b55]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-semibold truncate">
+                                    {active ? '✓ ' : ''}
+                                    {chem.name}
+                                  </span>
+                                  <span className="font-mono-tabular text-[#e89b2d] shrink-0">
+                                    +{chem.cost} Cr
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-[#94a3b8] truncate">
+                                  {chem.effect}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Orlock Legendary Names (Leader & Champion) */}
+                    {draft.houseId === 'orlock' &&
+                      (selectedFighter.role === 'Leader' || selectedFighter.role === 'Champion') && (
+                        <div className="p-2.5 rounded-xl bg-[#11161d] border border-[#f59e0b]/30 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#fde68a]">
+                              Orlock Legendary Name
+                            </span>
+                            <span className="text-[10px] text-[#94a3b8]">
+                              1 per Leader or Champion
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {LEGENDARY_NAME_LIST.map((ln) => {
+                              const owned = selectedFighter.legendaryName === ln.id;
+                              return (
+                                <LongPressRule key={ln.id} reminder={getLegendaryNameReminder(ln.id)}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleLegendaryName(ln.id)}
+                                    className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                      owned
+                                        ? 'bg-[#2b2010] border-[#f59e0b] text-[#fde68a]'
+                                        : 'bg-[#0e1114] border-[#232c36] text-[#cbd5e1] hover:border-[#475569]'
+                                    }`}
+                                  >
+                                    {owned ? '✓ ' : '+ '}
+                                    "{ln.name}" ({ln.cost} Cr)
+                                  </button>
+                                </LongPressRule>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                    {/* Genestealer Cult Extra Third Arm Mutation */}
+                    {draft.houseId === 'genestealer' && (
+                      <div className="p-2.5 rounded-xl bg-[#11161d] border border-[#a855f7]/35 flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-[#e9d5ff]">
+                            Genestealer Mutation: Extra Third Arm
+                          </div>
+                          <div className="text-[10px] text-[#94a3b8]">
+                            +1 Melee Attack & ignores Unwieldy 2-AP heavy weapon restriction.
+                          </div>
+                        </div>
+                        <LongPressRule reminder={getStatusReminder('third_arm')}>
+                          <button
+                            type="button"
+                            onClick={handleToggleThirdArm}
+                            className={`h-8 px-3 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                              selectedFighter.thirdArm
+                                ? 'bg-[#2b1538] border-[#a855f7] text-[#e9d5ff]'
+                                : 'bg-[#0e1114] border-[#232c36] text-[#cbd5e1] hover:border-[#7e22ce]'
+                            }`}
+                          >
+                            {selectedFighter.thirdArm ? '✓ Mutated (+20 Cr)' : '+ Add Third Arm (20 Cr)'}
+                          </button>
+                        </LongPressRule>
+                      </div>
+                    )}
+
+                    {/* Collapsible Wyrd / Psychoterica Powers Preview for Psyker-Capable Fighters */}
+                    {(() => {
+                      const wyrdPowers = getWyrdPowersForFighter(
+                        selectedFighter.houseId,
+                        selectedFighter.role,
+                        {
+                          fighterVariantId: selectedFighter.fighterVariantId,
+                          outcastArchetype: selectedFighter.outcastArchetype,
+                        }
+                      );
+                      if (wyrdPowers.length === 0) return null;
+                      return (
+                        <div className="rounded-xl bg-[#101420] border border-[#6366f1]/30 px-2.5 py-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#a5b4fc]">
+                              Wyrd / Psychoterica Powers ({wyrdPowers.length} available in battle)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowWyrdPreview((v) => !v)}
+                              className="h-7 px-2 rounded bg-[#182034] border border-[#4f46e5]/40 text-[10px] font-semibold text-[#c7d2fe] hover:text-white whitespace-nowrap"
+                            >
+                              {showWyrdPreview ? 'Hide Powers' : 'Inspect Powers'}
+                            </button>
+                          </div>
+                          {showWyrdPreview && (
+                            <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {wyrdPowers.map((p) => (
+                                <div
+                                  key={p.id}
+                                  className="px-2 py-1.5 rounded-lg bg-[#0c1018] border border-[#232c3d] text-[10px]"
+                                >
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-semibold text-white">{p.name}</span>
+                                    <span className="text-[9px] text-[#818cf8] uppercase">
+                                      {p.discipline}
+                                    </span>
+                                  </div>
+                                  <p className="text-[#94a3b8] leading-snug mt-0.5">{p.summary}</p>
+                                </div>
+                              ))}
+                            </div>
                           )}
-                      </span>
-                      <span className="text-[#475569]">·</span>
-                      <span>M{selectedFighter.stats.m * 2}"</span>
-                      <span>WS{selectedFighter.stats.ws}+</span>
-                      <span>BS{selectedFighter.stats.bs}+</span>
-                      <span>S{selectedFighter.stats.s}</span>
-                      <span>T{selectedFighter.stats.t}</span>
-                      <span>W{selectedFighter.stats.w}</span>
-                      <span>A{selectedFighter.stats.a}</span>
-                      <span>
-                        Sv{selectedFighter.stats.sv <= 6 ? `${selectedFighter.stats.sv}+` : '-'}
-                      </span>
-                      <span className="text-[10px] font-sans text-[#94a3b8] w-full pt-0.5">
-                        <span className="text-[#e89b2d] font-medium">
-                          {ROLE_RESTRICTIONS[selectedFighter.role].category}:
-                        </span>{' '}
-                        {ROLE_RESTRICTIONS[selectedFighter.role].summary}
-                      </span>
-                    </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Compact Statline + Live Cyberteknika/Gear Preview + Role Restriction Summary */}
+                    {(() => {
+                      const { stats: effStats, boosted } = getDisplayBattleStats(selectedFighter);
+                      const fighterDiscount = buildCreationDiscountBreakdown(
+                        selectedFighter,
+                        selectedFighter.cost
+                      );
+                      return (
+                        <div className="text-[11px] font-mono-tabular text-[#cbd5e1] py-1.5 px-2.5 rounded-lg bg-[#0e1114] border border-[#232c36] flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                          <span className="text-white font-semibold">
+                            {selectedFighter.role === 'Brute' && selectedFighter.bruteVariantId && BRUTE_VARIANTS[selectedFighter.bruteVariantId]
+                              ? `${BRUTE_VARIANTS[selectedFighter.bruteVariantId].name}`
+                              : selectedFighter.fighterVariantId && FIGHTER_VARIANTS[selectedFighter.fighterVariantId]
+                              ? `${FIGHTER_VARIANTS[selectedFighter.fighterVariantId].name}`
+                              : (
+                                <>
+                                  {selectedFighter.abhumanLineage && selectedFighter.abhumanLineage !== 'human'
+                                    ? `${ABHUMAN_LINEAGES[selectedFighter.abhumanLineage].shortLabel} · `
+                                    : ''}
+                                  {selectedFighter.houseId === 'outcasts' && selectedFighter.role === 'Leader' && selectedFighter.outcastArchetype
+                                    ? `${OUTCAST_ARCHETYPES[selectedFighter.outcastArchetype].shortLabel} · `
+                                    : ''}
+                                  {house.roleTitles[selectedFighter.role]}
+                                </>
+                              )}
+                          </span>
+                          <span className="text-[#475569]">·</span>
+                          <span className={boosted.has('m') ? 'text-[#67e8f9] font-bold' : ''}>
+                            M{effStats.m * 2}"
+                          </span>
+                          <span className={boosted.has('ws') ? 'text-[#67e8f9] font-bold' : ''}>
+                            WS{effStats.ws}+
+                          </span>
+                          <span className={boosted.has('bs') ? 'text-[#67e8f9] font-bold' : ''}>
+                            BS{effStats.bs}+
+                          </span>
+                          <span className={boosted.has('s') ? 'text-[#67e8f9] font-bold' : ''}>
+                            S{effStats.s}
+                          </span>
+                          <span className={boosted.has('t') ? 'text-[#67e8f9] font-bold' : ''}>
+                            T{effStats.t}
+                          </span>
+                          <span className={boosted.has('w') ? 'text-[#67e8f9] font-bold' : ''}>
+                            W{effStats.w}
+                          </span>
+                          <span className={boosted.has('i') ? 'text-[#67e8f9] font-bold' : ''}>
+                            I{effStats.i}+
+                          </span>
+                          <span className={boosted.has('a') ? 'text-[#67e8f9] font-bold' : ''}>
+                            A{effStats.a}
+                          </span>
+                          <span className={boosted.has('cl') ? 'text-[#67e8f9] font-bold' : ''}>
+                            Cl{effStats.cl}+
+                          </span>
+                          <span className={boosted.has('sv') ? 'text-[#67e8f9] font-bold' : ''}>
+                            Sv{effStats.sv <= 6 ? `${effStats.sv}+` : '-'}
+                          </span>
+                          {fighterDiscount.hasDiscount && (
+                            <span className="ml-auto">
+                              <DiscountedPrice breakdown={fighterDiscount} size="xs" />
+                            </span>
+                          )}
+                          <span className="text-[10px] font-sans text-[#94a3b8] w-full pt-0.5">
+                            <span className="text-[#e89b2d] font-medium">
+                              {ROLE_RESTRICTIONS[selectedFighter.role].category}:
+                            </span>{' '}
+                            {ROLE_RESTRICTIONS[selectedFighter.role].summary}
+                            {boosted.size > 0 && (
+                              <span className="text-[#67e8f9]"> · Cyan stats include active Cyberteknika/gear</span>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })()}
 
                     {/* Equipment Source Switcher (House List vs Trading Post vs Black Market) + Special Access Toggle */}
                     <div className="flex flex-wrap items-center justify-between gap-1.5 p-1.5 rounded-lg bg-[#0e1114] border border-[#232c36]">

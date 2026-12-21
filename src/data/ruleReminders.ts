@@ -3,6 +3,8 @@ import {
   BionicId,
   ExoticBeastId,
   FaithActId,
+  GeneSmithOriginId,
+  GeneSmithUpgradeId,
   HangerOnId,
   HouseId,
   LegendaryNameId,
@@ -17,6 +19,12 @@ import {
   WeaponTrait,
   WyrdPowerId,
 } from '../types/game';
+import {
+  formatGeneSmithLabel,
+  GENE_SMITH_ORIGINS,
+  GENE_SMITH_UPGRADES,
+  getGeneSmithCostDelta,
+} from './geneSmithing';
 import {
   ABHUMAN_LINEAGES,
   BRUTE_VARIANTS,
@@ -494,12 +502,17 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
   gene_natborn: {
     kind: 'Goliath Gene-Smithing',
     title: 'Natborn',
-    summary: '+1 Cool & +1 Initiative elite pure-strain Goliath gene-smithing.',
+    summary: 'Natural-born pure-strain Goliath: +1 Cool & +1 Initiative baseline, unlocking elite command and combat upgrades.',
   },
   gene_vatborn: {
     kind: 'Goliath Gene-Smithing',
     title: 'Vatborn',
-    summary: 'Vat-grown muscle bulk: discount fighter cost with rugged Toughness resilience.',
+    summary: 'Vat-grown Goliath strain: baseline profile with access to cost-reducing flaws and heavy vat-muscle bulk.',
+  },
+  gene_unborn: {
+    kind: 'Goliath Gene-Smithing',
+    title: 'Unborn',
+    summary: 'Outsider grafted into House Goliath: +1 Move & +1 Willpower baseline, unlocking Guild Savant and sump-runner traits.',
   },
   acid_rain: {
     kind: 'Badzone Hazard',
@@ -647,6 +660,54 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
 
 export function getStatusReminder(statusKey: string): RuleReminderContent | null {
   return STATUS_REMINDERS[statusKey] || null;
+}
+
+export function getGeneSmithOriginReminder(originId: GeneSmithOriginId): RuleReminderContent {
+  const origin = GENE_SMITH_ORIGINS[originId];
+  return {
+    kind: 'Goliath Gene-Smithing · Origin',
+    title: origin.name,
+    subtitle: `${origin.baseCost > 0 ? `+${origin.baseCost} Cr` : '0 Cr base'} · ${origin.tagline}`,
+    summary: origin.summary,
+    footerNote: 'Goliath fighters may take up to 2 Gene-Smithing upgrades from their chosen origin (max 1 Vatborn cost-reducing flaw).',
+  };
+}
+
+export function getGeneSmithUpgradeReminder(upgradeId: GeneSmithUpgradeId): RuleReminderContent {
+  const upg = GENE_SMITH_UPGRADES[upgradeId];
+  const origin = GENE_SMITH_ORIGINS[upg.origin];
+  const costStr = upg.costDelta > 0 ? `+${upg.costDelta} Cr` : `${upg.costDelta} Cr discount`;
+  return {
+    kind: `Gene-Smithing · ${origin.name}`,
+    title: upg.name,
+    subtitle: `${costStr} · ${upg.statTag}`,
+    summary: `${upg.summary} ${upg.battleEffect}`.trim(),
+    footerNote: upg.isFlaw
+      ? 'Vatborn genetic flaw — lowers fighter hire/founding cost (at most 1 flaw per fighter).'
+      : 'Applied permanently to this Goliath fighter.',
+  };
+}
+
+export function getGeneSmithSummaryReminder(
+  originId: GeneSmithOriginId,
+  upgrades?: GeneSmithUpgradeId[]
+): RuleReminderContent {
+  const origin = GENE_SMITH_ORIGINS[originId];
+  const delta = getGeneSmithCostDelta(originId, upgrades);
+  const subItems: RuleReminderSubItem[] = (upgrades || []).map((uid) => {
+    const u = GENE_SMITH_UPGRADES[uid];
+    return {
+      title: `${u.name} (${u.costDelta > 0 ? `+${u.costDelta}` : u.costDelta} Cr)`,
+      detail: `${u.statTag} — ${u.battleEffect}`,
+    };
+  });
+  return {
+    kind: 'Goliath Gene-Smithing',
+    title: formatGeneSmithLabel(originId, upgrades),
+    subtitle: `${delta >= 0 ? `+${delta}` : delta} Cr net · ${origin.tagline}`,
+    summary: origin.summary,
+    subItems,
+  };
 }
 
 export function getFighterInspectionReminder(
@@ -832,6 +893,20 @@ export function getFighterInspectionReminder(
     subItems.push({
       title: `Legendary Name: "${ln.name}"`,
       detail: `${ln.perk} (${ln.quirk})`,
+    });
+  }
+
+  if (fighter.geneSmith) {
+    const origin = GENE_SMITH_ORIGINS[fighter.geneSmith];
+    const upgNames = (fighter.geneSmithUpgrades || [])
+      .map((uid) => {
+        const u = GENE_SMITH_UPGRADES[uid];
+        return u ? `${u.name} (${u.statTag})` : uid;
+      })
+      .join(' · ');
+    subItems.push({
+      title: `Gene-Smithing: ${origin.name}`,
+      detail: upgNames ? `${origin.tagline} · ${upgNames}` : `${origin.tagline} — ${origin.summary}`,
     });
   }
 
