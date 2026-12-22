@@ -475,6 +475,45 @@ export const SKILL_CATALOG: Record<SkillId, SkillDefinition> = {
 
 export const SKILL_LIST: SkillDefinition[] = Object.values(SKILL_CATALOG);
 
+/**
+ * Primary skill sets by House. Everything else is Secondary and costs more XP.
+ * Leaders also treat Leadership as Primary. The House's own skills always count as Primary.
+ */
+const HOUSE_PRIMARY_SKILL_TREES: Record<HouseId, SkillTreeId[]> = {
+  escher: ['Agility', 'Combat'],
+  goliath: ['Brawn', 'Ferocity'],
+  vansaar: ['Savant', 'Shooting'],
+  orlock: ['Ferocity', 'Savant'],
+  cawdor: ['Combat', 'Ferocity'],
+  delaque: ['Agility', 'Cunning'],
+  enforcers: ['Brawn', 'Shooting'],
+  corpsegrinder: ['Combat', 'Ferocity'],
+  nomads: ['Agility', 'Cunning'],
+  squats: ['Brawn', 'Savant'],
+  spyrers: ['Agility', 'Combat'],
+  genestealer: ['Combat', 'Cunning'],
+  chaos_helot: ['Combat', 'Ferocity'],
+  venators: ['Cunning', 'Shooting'],
+  outcasts: ['Cunning', 'Savant'],
+};
+
+export function isPrimarySkillTree(houseId: HouseId, role: FighterRole, tree: SkillTreeId): boolean {
+  if (tree === 'House') return true;
+  if (tree === 'Leadership') return role === 'Leader';
+  return HOUSE_PRIMARY_SKILL_TREES[houseId].includes(tree);
+}
+
+/** XP price of a skill: Primary 9 chosen or 6 random, Secondary 12 chosen or 9 random. */
+export function getSkillXpCost(
+  houseId: HouseId,
+  role: FighterRole,
+  tree: SkillTreeId,
+  mode: 'chosen' | 'random'
+): number {
+  const chosen = isPrimarySkillTree(houseId, role, tree) ? 9 : 12;
+  return mode === 'chosen' ? chosen : chosen - 3;
+}
+
 export function getAvailableSkillsForHouse(houseId: HouseId): SkillDefinition[] {
   return SKILL_LIST.filter(
     (sk) => !sk.houseExclusive || sk.houseExclusive.includes(houseId)

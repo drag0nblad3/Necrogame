@@ -542,6 +542,7 @@ export interface WyrdPower {
   universal?: boolean;
   targetMode: 'enemy' | 'self' | 'ally';
   rangeTiles: number;
+  action?: 'simple' | 'basic' | 'double'; // see getWyrdPowerAction for the default
   summary: string;
 }
 
@@ -611,7 +612,8 @@ export type WeaponTrait =
   | 'Silent'
   | 'Combi'
   | 'Single Shot'
-  | 'Limited';
+  | 'Limited'
+  | 'Scattershot';
 
 export interface WeaponAltProfile {
   label: string;
@@ -625,6 +627,7 @@ export interface WeaponAltProfile {
   ammo: number;
   traits: WeaponTrait[];
   visualType?: Weapon['visualType'];
+  rapidFireDice?: number;
 }
 
 export interface Weapon {
@@ -646,6 +649,8 @@ export interface Weapon {
   visualType: 'las' | 'bolter' | 'plasma' | 'shotgun' | 'stub' | 'sniper' | 'flamer' | 'blade' | 'heavyaxe' | 'web';
   primaryLabel?: string;
   altProfile?: WeaponAltProfile;
+  rapidFireDice?: number; // Firepower dice rolled by Rapid Fire (X); 1 when omitted
+  meleeStrengthBonus?: number; // melee only: added to the user's Strength (0 when omitted)
 }
 
 export interface ArmorItem {
@@ -667,8 +672,13 @@ export interface FighterStats {
   a: number;   // Attacks
   ld: number;  // Leadership
   cl: number;  // Cool
+  wil?: number; // Willpower (derived from role and House when omitted)
+  int?: number; // Intelligence (derived from role and House when omitted)
   sv: number;  // Armor Save (7 = none, 6 = 6+, 5 = 5+, 4 = 4+, 3 = 3+)
 }
+
+/** Characteristics a fighter can buy with XP. */
+export type AdvanceStat = 'm' | 'ws' | 'bs' | 's' | 't' | 'w' | 'i' | 'a' | 'ld' | 'cl' | 'wil' | 'int';
 
 export interface LastingInjury {
   id: string;
@@ -683,6 +693,9 @@ export interface LastingInjury {
   recoveryCost?: number;
   xpBonus?: number;
   bitterEnmity?: boolean;
+  captured?: boolean;
+  multipleInjuries?: boolean;
+  grantsSkill?: SkillId;
 }
 
 export interface Fighter {
@@ -716,6 +729,7 @@ export interface Fighter {
   specialMarketAccess?: boolean;
   xp: number;
   advances: number;
+  statAdvances?: Partial<Record<AdvanceStat, number>>; // times each characteristic was improved: every repeat costs 2 XP more
   kills: number;
   injuries: LastingInjury[];
   inRecovery: boolean;
@@ -987,6 +1001,21 @@ export interface SkirmishFighter {
   stimmUsed?: boolean;
   broken?: boolean;
   assistedRecovery?: boolean;
+  assistedById?: string; // earns 1 XP if the assisted fighter recovers
+  fled?: boolean; // left the board alive: counts as Out of Action for the scenario, but is never injured or captured
+  shotsThisActivation?: number;
+  fightsThisActivation?: number;
+  movesThisActivation?: number;
+  freeTurn?: boolean; // moved or stood up: may face any direction before the next shot
+  hipShotReady?: boolean; // Hip Shooting: one shot left after moving twice
+  jammedForBattleIds?: string[]; // Rapid Fire weapons that failed two Ammo checks at once
+  stimmSlugActive?: boolean;
+  frozenInTime?: 'now' | 'next'; // one action only, in this activation or the next one
+  hypnotised?: 'now' | 'next'; // one Move only, in this activation or the next one
+  concentrating?: boolean;
+  powersThisActivation?: WyrdPowerId[]; // Wyrd Powers tried this activation
+  orderedWhileReady?: boolean; // acting on an Overseer's order before their own activation
+  maintainedPower?: WyrdPowerId | null;
   disarmed?: boolean;
   revealedThisRound?: boolean;
   psychicShroud?: boolean;
@@ -1056,6 +1085,8 @@ export type SkirmishActionMode =
   | 'fight'
   | 'smoke'
   | 'card_enemy'
+  | 'take_cover'
+  | 'turn'
   | 'wyrd';
 
 export interface SmokeCloud {
@@ -1090,7 +1121,7 @@ export interface DiceDieResult {
   target?: number;
   outcome: 'success' | 'fail' | 'crit' | 'jam' | 'neutral';
   rerolledFrom?: number;
-  symbol?: 'ammo' | 'flesh' | 'serious' | 'ooa' | 'auto' | 'rf2';
+  symbol?: 'ammo' | 'flesh' | 'serious' | 'ooa' | 'auto' | 'rf1' | 'rf2' | 'rf3';
   note?: string;
 }
 
@@ -1395,6 +1426,7 @@ export interface CampaignPlayerGang {
   houseFavoursUsedCycle?: number;
   dataCrystals?: number;
   postBattleActionsUsed?: Record<string, string>;
+  savvyTraderUsed?: boolean; // Savvy Trader takes 20 credits off one item between battles
 }
 
 export interface CampaignState {
@@ -1431,6 +1463,7 @@ export interface CampaignState {
   houseFavoursUsedCycle?: number;
   dataCrystals?: number;
   postBattleActionsUsed?: Record<string, string>;
+  savvyTraderUsed?: boolean; // Savvy Trader takes 20 credits off one item between battles
   underhellsThreat?: number;
   territories: Territory[];
   rivals: RivalGang[];

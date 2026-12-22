@@ -746,7 +746,7 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('escher', 'Leader', ['plasma_pistol', 'stiletto_knife', 'smoke_grenade'], pickName(0), 'mesh'),
         createFighter('escher', 'Champion', ['needle_rifle', 'stiletto_knife'], pickName(1), 'mesh'),
-        createFighter('escher', 'Champion', ['chem_thrower', 'fighting_knife'], pickName(2), 'flak'),
+        createFighter('escher', 'Ganger', ['lasgun', 'stiletto_knife'], pickName(2), 'flak'),
         createFighter('escher', 'Ganger', ['lasgun', 'fighting_knife'], pickName(3)),
         createFighter('escher', 'Ganger', ['lasgun', 'laspistol'], pickName(4)),
         createFighter('escher', 'Juve', ['laspistol', 'stiletto_knife'], pickName(5)),
@@ -755,7 +755,7 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('goliath', 'Leader', ['renderizer', 'boltgun', 'frag_grenade'], pickName(0), 'furnace'),
         createFighter('goliath', 'Champion', ['rivet_cannon', 'fighting_knife'], pickName(1), 'furnace'),
-        createFighter('goliath', 'Champion', ['combat_shotgun', 'servo_claw'], pickName(2), 'furnace'),
+        createFighter('goliath', 'Ganger', ['combat_shotgun', 'fighting_knife'], pickName(2), 'furnace'),
         createFighter('goliath', 'Ganger', ['stub_cannon', 'fighting_knife'], pickName(3), 'furnace'),
         createFighter('goliath', 'Ganger', ['stub_cannon', 'stub_gun'], pickName(4), 'furnace'),
       ];
@@ -763,7 +763,7 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('vansaar', 'Leader', ['plasma_gun', 'power_sword', 'smoke_grenade'], pickName(0), 'bodiglove'),
         createFighter('vansaar', 'Champion', ['suppression_laser', 'laspistol'], pickName(1), 'bodiglove'),
-        createFighter('vansaar', 'Champion', ['las_carbine', 'plasma_pistol'], pickName(2), 'bodiglove'),
+        createFighter('vansaar', 'Ganger', ['las_carbine', 'laspistol'], pickName(2), 'bodiglove'),
         createFighter('vansaar', 'Ganger', ['las_carbine', 'fighting_knife'], pickName(3), 'bodiglove'),
         createFighter('vansaar', 'Ganger', ['lasgun', 'laspistol'], pickName(4), 'bodiglove'),
       ];
@@ -771,7 +771,7 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('orlock', 'Leader', ['boltgun', 'servo_claw', 'frag_grenade'], pickName(0), 'mesh'),
         createFighter('orlock', 'Champion', ['heavy_stubber', 'stub_gun'], pickName(1), 'mesh'),
-        createFighter('orlock', 'Champion', ['combat_shotgun', 'fighting_knife'], pickName(2), 'mesh'),
+        createFighter('orlock', 'Ganger', ['combat_shotgun', 'fighting_knife'], pickName(2), 'mesh'),
         createFighter('orlock', 'Ganger', ['autogun', 'fighting_knife'], pickName(3), 'mesh'),
         createFighter('orlock', 'Ganger', ['combat_shotgun'], pickName(4), 'flak'),
         createFighter('orlock', 'Juve', ['sawn_off', 'fighting_knife'], pickName(5), 'flak'),
@@ -780,10 +780,10 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('cawdor', 'Leader', ['blunderpole', 'power_sword', 'frag_grenade'], pickName(0), 'mesh'),
         createFighter('cawdor', 'Champion', ['blunderpole', 'fighting_knife'], pickName(1), 'flak'),
-        createFighter('cawdor', 'Champion', ['hand_flamer', 'shock_stave'], pickName(2), 'flak'),
+        createFighter('cawdor', 'Ganger', ['autogun', 'fighting_knife'], pickName(2), 'flak'),
         createFighter('cawdor', 'Ganger', ['autogun', 'fighting_knife'], pickName(3), 'flak'),
         createFighter('cawdor', 'Ganger', ['autogun', 'stub_gun'], pickName(4), 'flak'),
-        createFighter('cawdor', 'Juve', ['stub_gun', 'fighting_knife'], pickName(5), 'none'),
+        createFighter('cawdor', 'Ganger', ['stub_gun', 'fighting_knife'], pickName(5), 'none'),
         createFighter('cawdor', 'Juve', ['sawn_off', 'fighting_knife'], pickName(6), 'none'),
       ];
     case 'delaque':
@@ -797,11 +797,11 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       ];
     case 'enforcers':
       return [
-        createFighter('enforcers', 'Leader', ['enforcer_boltgun', 'shock_stave', 'smoke_grenade'], pickName(0), 'carapace'),
+        createFighter('enforcers', 'Leader', ['enforcer_boltgun', 'shock_stave'], pickName(0), 'carapace'),
         createFighter('enforcers', 'Champion', ['concussion_carbine', 'stub_gun'], pickName(1), 'carapace'),
-        createFighter('enforcers', 'Specialist', ['combat_shotgun', 'shock_stave'], pickName(2), 'carapace'),
+        createFighter('enforcers', 'Specialist', ['combat_shotgun', 'stub_gun'], pickName(2), 'carapace'),
         createFighter('enforcers', 'Ganger', ['enforcer_boltgun', 'stub_gun'], pickName(3), 'carapace'),
-        createFighter('enforcers', 'Ganger', ['concussion_carbine', 'fighting_knife'], pickName(4), 'carapace'),
+        createFighter('enforcers', 'Ganger', ['concussion_carbine'], pickName(4), 'carapace'),
       ];
     case 'corpsegrinder':
       return [
@@ -810,13 +810,13 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
         createFighter('corpsegrinder', 'Ganger', ['boning_sword', 'fighting_knife'], pickName(2), 'furnace'),
         createFighter('corpsegrinder', 'Ganger', ['boning_sword', 'fighting_knife'], pickName(3), 'furnace'),
         createFighter('corpsegrinder', 'Juve', ['hand_flamer', 'fighting_knife'], pickName(4), 'flak'),
-        createFighter('corpsegrinder', 'Juve', ['stub_gun', 'boning_sword'], pickName(5), 'flak'),
+        createFighter('corpsegrinder', 'Ganger', ['stub_gun', 'boning_sword'], pickName(5), 'flak'),
       ];
     case 'nomads':
       return [
         createFighter('nomads', 'Leader', ['blast_carbine', 'shock_stave', 'smoke_grenade'], pickName(0), 'mesh'),
         createFighter('nomads', 'Champion', ['long_rifle', 'fighting_knife'], pickName(1), 'flak'),
-        createFighter('nomads', 'Champion', ['blast_carbine', 'fighting_knife'], pickName(2), 'flak'),
+        createFighter('nomads', 'Ganger', ['blast_carbine', 'fighting_knife'], pickName(2), 'flak'),
         createFighter('nomads', 'Ganger', ['autogun', 'fighting_knife'], pickName(3), 'flak'),
         createFighter('nomads', 'Ganger', ['long_rifle', 'stub_gun'], pickName(4), 'flak'),
         createFighter('nomads', 'Juve', ['sawn_off', 'shock_stave'], pickName(5), 'flak'),
@@ -825,7 +825,7 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('squats', 'Leader', ['ironhead_boltgun', 'power_pick', 'krak_grenade'], pickName(0), 'squat_carapace'),
         createFighter('squats', 'Champion', ['mining_laser', 'stub_gun'], pickName(1), 'squat_carapace'),
-        createFighter('squats', 'Champion', ['ironhead_boltgun', 'fighting_knife'], pickName(2), 'squat_carapace'),
+        createFighter('squats', 'Ganger', ['ironhead_autogun', 'fighting_knife'], pickName(2), 'squat_carapace'),
         createFighter('squats', 'Ganger', ['ironhead_autogun', 'fighting_knife'], pickName(3), 'squat_carapace'),
         createFighter('squats', 'Ganger', ['ironhead_autogun', 'stub_gun'], pickName(4), 'squat_carapace'),
       ];
@@ -843,7 +843,7 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('genestealer', 'Leader', ['web_pistol', 'rending_claws', 'smoke_grenade'], pickName(0), 'hazard_suit'),
         createFighter('genestealer', 'Champion', ['heavy_rock_cutter', 'stub_gun'], pickName(1), 'hazard_suit'),
-        createFighter('genestealer', 'Specialist', ['seismic_cannon', 'power_pick'], pickName(2), 'hazard_suit'),
+        createFighter('genestealer', 'Specialist', ['seismic_cannon', 'fighting_knife'], pickName(2), 'hazard_suit'),
         createFighter('genestealer', 'Ganger', ['autogun', 'rending_claws'], pickName(3), 'hazard_suit'),
         createFighter('genestealer', 'Ganger', ['combat_shotgun', 'fighting_knife'], pickName(4), 'hazard_suit'),
         createFighter('genestealer', 'Juve', ['stub_gun', 'fighting_knife'], pickName(5), 'flak'),
@@ -859,9 +859,9 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       ];
     case 'venators':
       return [
-        createFighter('venators', 'Leader', ['boltgun', 'dueling_saber', 'frag_grenade'], 'Vance Locke', 'bounty_coat', 'human'),
-        createFighter('venators', 'Champion', ['plasma_pistol', 'chainsword'], 'Gorak Horn-Taker', 'bounty_coat', 'beastman'),
-        createFighter('venators', 'Specialist', ['sniper_long_las', 'stub_gun'], 'Pip Longshot', 'bounty_coat', 'ratling'),
+        createFighter('venators', 'Leader', ['boltgun', 'chainsword'], 'Vance Locke', 'bounty_coat', 'human'),
+        createFighter('venators', 'Champion', ['plasma_pistol', 'fighting_knife'], 'Gorak Horn-Taker', 'bounty_coat', 'beastman'),
+        createFighter('venators', 'Specialist', ['sniper_long_las'], 'Pip Longshot', 'bounty_coat', 'ratling'),
         createFighter('venators', 'Ganger', ['venator_carbine', 'fighting_knife'], 'Bram Iron-Beard', 'bounty_coat', 'squat'),
         createFighter('venators', 'Ganger', ['combat_shotgun', 'fighting_knife'], 'Krag Slab-Shoulder', 'mesh', 'ogryn'),
       ];
@@ -869,7 +869,7 @@ export function createStarterRoster(houseId: HouseId): Fighter[] {
       return [
         createFighter('outcasts', 'Leader', ['plasma_pistol', 'chainsword', 'frag_grenade'], 'Rags Iron-Jaw', 'mesh', undefined, undefined, 'survivor'),
         createFighter('outcasts', 'Champion', ['combat_shotgun', 'fighting_knife'], pickName(1), 'flak'),
-        createFighter('outcasts', 'Champion', ['autogun', 'stub_gun'], pickName(2), 'flak'),
+        createFighter('outcasts', 'Ganger', ['autogun', 'stub_gun'], pickName(2), 'flak'),
         createFighter('outcasts', 'Ganger', ['autogun', 'fighting_knife'], pickName(3), 'none'),
         createFighter('outcasts', 'Ganger', ['sawn_off', 'stub_gun'], pickName(4), 'none'),
         createFighter('outcasts', 'Ganger', ['laspistol', 'fighting_knife'], pickName(5), 'none'),

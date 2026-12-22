@@ -6,7 +6,7 @@ export interface BoardSizeSpec {
   shortLabel: string;
   tiles: number;
   inches: number;
-  maxRounds: number;
+  maxRounds: number; // a safety stop, since tabletop battles run until one gang is gone
   deployCap: number;
   description: string;
 }
@@ -18,7 +18,7 @@ export const BOARD_SIZES: Record<BoardSize, BoardSizeSpec> = {
     shortLabel: "2'×2'",
     tiles: 12,
     inches: 24,
-    maxRounds: 6,
+    maxRounds: 20,
     deployCap: 6,
     description: '24"×24" close-quarters Underhive',
   },
@@ -28,7 +28,7 @@ export const BOARD_SIZES: Record<BoardSize, BoardSizeSpec> = {
     shortLabel: "3'×3'",
     tiles: 18,
     inches: 36,
-    maxRounds: 7,
+    maxRounds: 20,
     deployCap: 7,
     description: '36"×36" balanced tactical tabletop',
   },
@@ -38,7 +38,7 @@ export const BOARD_SIZES: Record<BoardSize, BoardSizeSpec> = {
     shortLabel: "4'×4'",
     tiles: 24,
     inches: 48,
-    maxRounds: 8,
+    maxRounds: 20,
     deployCap: 8,
     description: '48"×48" full-scale Necromunda board',
   },

@@ -581,6 +581,16 @@ export const WYRD_DISCIPLINE_LABELS: Record<
   cult_warp: { name: 'Cult Warp', color: '#c084fc', group: 'Cult' },
 };
 
+/** Powers the caster uses on themself are Simple and attacks are Basic, unless the power says otherwise. */
+export function getWyrdPowerAction(id: WyrdPowerId): 'simple' | 'basic' | 'double' {
+  const power = WYRD_POWERS[id];
+  return power.action ?? (power.targetMode === 'self' ? 'simple' : 'basic');
+}
+
+export function getWyrdPowerCost(id: WyrdPowerId): number {
+  return getWyrdPowerAction(id) === 'double' ? 2 : 1;
+}
+
 export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
   // ======================== BIOMANCY (6) ========================
   iron_arm: {
@@ -591,7 +601,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'self',
     rangeTiles: 0,
-    summary: '1 AP Willpower: Biomantic flesh-hardening grants +2 Strength and +1 Toughness until next round.',
+    summary: '1 AP Willpower: Biomantic flesh-hardening grants +2 Strength and +1 Toughness. Continuous.',
   },
   quickening: {
     id: 'quickening',
@@ -601,7 +611,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'self',
     rangeTiles: 0,
-    summary: '1 AP Willpower: Warp-accelerated reflexes grant +2 Move tiles and +1 Melee Attack this round.',
+    summary: '1 AP Willpower: +3" Movement and +1 to Weapon Skill, Ballistic Skill and Initiative. Continuous: test Willpower each round to keep it.',
   },
   arachnosis: {
     id: 'arachnosis',
@@ -611,7 +621,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'self',
     rangeTiles: 0,
-    summary: '1 AP Willpower: Climb any elevation directly (like Grapple) & melee strikes gain Toxin until next round.',
+    summary: '1 AP Willpower: Climb any elevation directly (like Grapple) & melee strikes gain Toxin. Continuous.',
   },
   flesh_mend: {
     id: 'flesh_mend',
@@ -651,9 +661,10 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     discipline: 'chronomancy',
     houses: ['outcasts', 'delaque', 'genestealer', 'chaos_helot'],
     universal: true,
-    targetMode: 'enemy',
-    rangeTiles: 6,
-    summary: '1 AP Willpower: Locks a visible enemy within 12" in stasis — Pinned, Concussed (-1 AP), and strips Overwatch.',
+    targetMode: 'self',
+    rangeTiles: 0,
+    action: 'double',
+    summary: '2 AP Willpower: Every enemy within 6" can make only one action in their next activation.',
   },
   chrono_crystal: {
     id: 'chrono_crystal',
@@ -777,7 +788,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'enemy',
     rangeTiles: 6,
-    summary: '1 AP Willpower: Telekinetic slam deals an S4 AP-1 hit with Knockback (hurling foes off ledges!).',
+    summary: '1 AP Willpower: Pins an enemy within 12" and throws them D3" back. No damage.',
   },
   dark_shield: {
     id: 'dark_shield',
@@ -787,7 +798,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'self',
     rangeTiles: 0,
-    summary: '1 AP Willpower: Raises a shimmering kinetic/warp ward granting +2 Armor Save (ranged & melee) until next round.',
+    summary: '1 AP Willpower: +1 to the saves of the caster and every friend within 3". Continuous.',
   },
   crush: {
     id: 'crush',
@@ -805,9 +816,10 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     discipline: 'telekinesis',
     houses: ['outcasts', 'genestealer', 'delaque', 'chaos_helot'],
     universal: true,
-    targetMode: 'enemy',
-    rangeTiles: 6,
-    summary: '1 AP Willpower: Telekinetic 3" Blast (S4 AP-1) hurling and pinning the target and all adjacent enemies.',
+    targetMode: 'self',
+    rangeTiles: 0,
+    action: 'basic',
+    summary: '1 AP Willpower: Pushes every enemy within 3" directly away by D3+1". No damage.',
   },
   levitation: {
     id: 'levitation',
@@ -817,7 +829,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'self',
     rangeTiles: 0,
-    summary: '1 AP Willpower: Floats effortlessly — +2 Move tiles and ascends/descends any gantry without ladders.',
+    summary: '1 AP Willpower: +3" Movement, moves over terrain and up or down any level, and cannot fall. Continuous.',
   },
   shockwave: {
     id: 'shockwave',
@@ -839,7 +851,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'enemy',
     rangeTiles: 6,
-    summary: '1 AP Willpower: Forces a visible enemy within 12" to become Pinned & Concussed (-1 AP).',
+    summary: '1 AP Willpower: One enemy within 12" tests Willpower. If they fail, they can only make one Move action in their next activation.',
   },
   mind_control: {
     id: 'mind_control',
@@ -859,7 +871,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'self',
     rangeTiles: 0,
-    summary: '1 AP Willpower: Bends underhive shadows so enemies suffer -2 to Hit this fighter until next round.',
+    summary: '1 AP Willpower: Bends underhive shadows so enemies suffer -2 to Hit this fighter. Continuous.',
   },
   hallucinations: {
     id: 'hallucinations',
@@ -869,7 +881,7 @@ export const WYRD_POWERS: Record<WyrdPowerId, WyrdPower> = {
     universal: true,
     targetMode: 'enemy',
     rangeTiles: 6,
-    summary: '1 AP Willpower: Shatters enemy sanity, inflicting Broken, Pinned & Concussed (-1 AP).',
+    summary: '1 AP Willpower: Shatters enemy sanity, inflicting Broken, Pinned & Concussed (Initiative worsened by 2).',
   },
   maddening_visions: {
     id: 'maddening_visions',
@@ -1166,7 +1178,7 @@ export const HANGERS_ON_CATALOG: Record<HangerOnId, HangerOnDef> = {
     name: 'Rogue Doc',
     kind: 'Hanger-On',
     cost: 50,
-    summary: 'Permanent medic: treats Recovery injuries FREE (0 Cr) with zero risk of Doc Malpractice.',
+    summary: 'Permanent medic: treats Recovery and Critical Injuries FREE (0 Cr), so nobody dies at the Doc.',
   },
   slopper: {
     id: 'slopper',
@@ -1201,7 +1213,7 @@ export const HANGERS_ON_CATALOG: Record<HangerOnId, HangerOnDef> = {
     name: 'Whisper Merchant',
     kind: 'Hanger-On',
     cost: 45,
-    summary: 'Permanent intel broker: +2 Rare Trade Roll & +1 Priority Roll every round.',
+    summary: 'Permanent intel broker: +1 Rare Trade Roll & +1 Priority Roll every round.',
   },
   scabber: {
     id: 'scabber',
