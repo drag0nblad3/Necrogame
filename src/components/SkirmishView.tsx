@@ -334,6 +334,19 @@ function playAttackSound(ev: SkirmishVfxEvent, burst: { rounds: number; interval
 
 const CINEMATIC_CAM_KEY = 'necromunda_cinematic_cam_v1';
 const COVER_GUIDES_KEY = 'necromunda_cover_guides_v1';
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const update = () => setMatches(list.matches);
+    update();
+    list.addEventListener('change', update);
+    return () => list.removeEventListener('change', update);
+  }, [query]);
+  return matches;
+}
+
 const AMBIENT_AUDIO_KEY = 'necromunda_ambient_v1';
 const VOX_BARKS_KEY = 'necromunda_vox_v1';
 const SPOKEN_VOX_KEY = 'necromunda_spoken_vox_v1';
@@ -675,6 +688,10 @@ export function SkirmishView({
     selectedFighter?.team === state.activeTeam &&
     !selectedFighter.activated &&
     selectedFighter.condition !== 'out_of_action';
+
+  // On a phone the full control dock hides the floor being chosen, so it shrinks while moving
+  const isSmallScreen = useMediaQuery('(max-width: 640px), (max-height: 500px)');
+  const compactMoveDock = isSmallScreen && isPlayerControl && state.actionMode === 'move';
 
   const deployTiles = useMemo(() => {
     if (!isDeployPhase || !selectedFighter) return [];
@@ -2406,6 +2423,9 @@ export function SkirmishView({
       setPendingTargetId(bestTarget.id);
     } else {
       setPendingTargetId(null);
+    }
+    if (nextMode === 'move' && isSmallScreen && selectedFighter) {
+      engineRef.current?.focusOnWorldTile(selectedFighter.x, selectedFighter.z, selectedFighter.elevation);
     }
     setState((s) => ({ ...s, actionMode: nextMode }));
   };
@@ -4919,7 +4939,7 @@ export function SkirmishView({
             </div>
 
             {/* Compact Mobile-First Quick Fighter Squad Strip */}
-            {!isDeployPhase && (
+            {!isDeployPhase && !compactMoveDock && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-0.5 px-0.5">
                 <span className="text-[10px] font-mono-tabular font-semibold text-[#94a3b8] whitespace-nowrap shrink-0 pr-1">
                   Ready{' '}
@@ -5194,7 +5214,7 @@ export function SkirmishView({
                   const availableCards = isHumanTurn
                     ? getAvailableTacticsCards(state, state.activeTeam)
                     : [];
-                  if (availableCards.length === 0) return null;
+                  if (availableCards.length === 0 || compactMoveDock) return null;
                   const isUnderdog = state.underdogTeam === state.activeTeam && state.underdogCards.length > 0;
                   return (
                     <div className="px-2.5 py-1.5 rounded-lg bg-[#1d1810] border border-[#78350f] flex items-center gap-2 overflow-x-auto">
@@ -5236,7 +5256,7 @@ export function SkirmishView({
                 })()}
 
                 {/* Row 2: Weapon Selector, Compact Firing/Melee Mode Toggles & Contextual Quick Targets */}
-                {isPlayerControl && selectedFighter && (
+                {isPlayerControl && selectedFighter && !compactMoveDock && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
                     {selectedFighter.weapons.map((w, wIdx) => {
                       // A matched pair (e.g. dual autopistols) shares one button
@@ -5432,6 +5452,7 @@ export function SkirmishView({
 
                 {/* Contextual Tactical Actions Row (Retreat, Faith, Ash Storm, Barrels, Assist, Stimm, Wyrd, Overwatch, Group Act, Coup, Doors, Traps, Loot, Core, Smoke) */}
                 {isPlayerControl &&
+                  !compactMoveDock &&
                   selectedFighter &&
                   !selectedFighter.broken &&
                   (canRetreatNow ||
@@ -5754,7 +5775,9 @@ export function SkirmishView({
                   } else if (effectiveSelectedWeapon?.category === 'Melee') {
                     hint = `${effectiveSelectedWeapon.name} is Melee — switch to a gun to Shoot, or use Fight (1 AP) / Charge (2 AP).`;
                   } else if (state.actionMode === 'move') {
-                    hint = 'White bar = Full Cover from that side · Half shield = Half Cover · Cyan = Ground, Green = Lv1, Gold = Lv2 · Dashed = second Move · Can leap 1-tile gantry gaps (I check).';
+                    hint = isSmallScreen
+                      ? 'White bar = Full Cover from that side · Half shield = Half Cover · Dashed = second Move'
+                      : 'White bar = Full Cover from that side · Half shield = Half Cover · Cyan = Ground, Green = Lv1, Gold = Lv2 · Dashed = second Move · Can leap 1-tile gantry gaps (I check).';
                   } else if (state.actionMode === 'shoot' && validShootTargets.length === 0 && breachableDoors.length === 0) {
                     hint = `No clear targets in ${state.pitchBlack ? 'Pitch Black 6" / ' : ''}${effectiveSelectedWeapon ? effectiveSelectedWeapon.longRange * 2 : 0}" LOS — tap an enemy to inspect blocker.`;
                   }
