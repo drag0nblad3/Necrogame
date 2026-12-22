@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-colour version of tools/icon/foreground.svg for Android 13+ themed icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="432"
+    android:viewportHeight="432">
+    <group
+        android:pivotX="216"
+        android:pivotY="216"
+        android:scaleX="0.86"
+        android:scaleY="0.86"
+        android:translateY="2">
+        <!-- crown of hive spires -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M124,178v-36l16,-20l16,20v10h6v-36l18,-24l18,24v26h4V104l14,-24l14,24v38h4v-26l18,-24l18,24v36h6v-10l16,-20l16,20v36z" />
+        <!-- mask with the lenses and grille cut out -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M122,190h188l10,34l-7,32a38,38 0 0,0 -47,46l-18,46h-64l-18,-46a38,38 0 0,0 -47,-46l-7,-32zM136,216l68,16v14l-12,10h-34l-20,-16zM296,216l-68,16v14l12,10h34l20,-16zM188,286h56v11h-56zM193,306h46v11h-46zM198,326h36v11h-36z" />
+        <!-- side canisters -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M98,294a30,30 0 1,0 60,0a30,30 0 1,0 -60,0zM115,294a13,13 0 1,0 26,0a13,13 0 1,0 -26,0z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M274,294a30,30 0 1,0 60,0a30,30 0 1,0 -60,0zM291,294a13,13 0 1,0 26,0a13,13 0 1,0 -26,0z" />
+    </group>
+</vector>

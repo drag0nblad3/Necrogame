@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 432 432">
+  <defs>
+    <linearGradient id="lit" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5d7084"/><stop offset="1" stop-color="#2f3b48"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#36434f"/><stop offset="1" stop-color="#1a222b"/>
+    </linearGradient>
+    <radialGradient id="lens" cx=".42" cy=".36" r=".7">
+      <stop offset="0" stop-color="#fffbe0"/><stop offset=".4" stop-color="#ffd45c"/><stop offset="1" stop-color="#f07d14"/>
+    </radialGradient>
+  </defs>
+  <!-- scaled so everything sits inside the adaptive icon safe zone (radius 132) -->
+  <g transform="translate(216 218) scale(.86) translate(-216 -216)">
+  <!-- one dark outline holds the whole shape together at small sizes -->
+  <g fill="#0e1114" stroke="#0e1114" stroke-width="16" stroke-linejoin="round">
+    <path d="M130 190v-46l10-14 10 14v14h14v-42l12-18 12 18v32h14V108l14-24 14 24v40h14v-32l12-18 12 18v42h14v-14l10-14 10 14v46z"/>
+    <path d="M126 180h180l12 44-10 58-38 26-22 32h-64l-22-32-38-26-10-58z"/>
+    <circle cx="128" cy="294" r="28"/><circle cx="304" cy="294" r="28"/>
+  </g>
+  <!-- crown of hive spires -->
+  <path fill="#e8dcc0" d="M130 190v-46l10-14 10 14v14h14v-42l12-18 12 18v32h14V108l14-24v106z"/>
+  <path fill="#b9a67f" d="M302 190v-46l-10-14-10 14v14h-14v-42l-12-18-12 18v32h-14V108l-14-24v106z"/>
+  <g fill="#c2510f"><path d="M171 122h10v14h-10zM211 114h10v16h-10zM251 122h10v14h-10zM211 140h10v12h-10z"/></g>
+  <!-- mask -->
+  <path fill="url(#lit)" d="M126 180h90v160h-32l-22-32-38-26-10-58z"/>
+  <path fill="url(#shade)" d="M306 180h-90v160h32l22-32 38-26 10-58z"/>
+  <!-- brow band -->
+  <path fill="#e89b2d" d="M122 176h94v22h-98z"/><path fill="#b8691a" d="M310 176h-94v22h98z"/>
+  <!-- lenses -->
+  <g stroke="#0e1114" stroke-width="10" fill="url(#lens)">
+    <path stroke-linejoin="round" d="M134 218l66 14v18l-14 20h-32l-18-18z"/>
+    <path stroke-linejoin="round" d="M298 218l-66 14v18l14 20h32l18-18z"/>
+  </g>
+  <!-- side canisters -->
+  <circle cx="128" cy="294" r="26" fill="#7f8f9f"/><circle cx="128" cy="294" r="14" fill="#0e1114"/>
+  <circle cx="304" cy="294" r="26" fill="#4d5b69"/><circle cx="304" cy="294" r="14" fill="#0e1114"/>
+  <!-- breather grille -->
+  <path fill="#0e1114" d="M186 276h60l8 14-14 46h-48l-14-46z"/>
+  <g fill="#e89b2d"><path d="M192 288h48v8h-48zM195 304h42v8h-42zM199 320h34v8h-34z"/></g>
+  </g>
+</svg>
