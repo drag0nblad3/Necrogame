@@ -925,6 +925,6 @@ export const EQUIPMENT_SOURCE_LABELS: Record<
     label: 'Black Market',
     shortTag: 'BM',
     badgeClass: 'bg-[#2a151b] border-[#f43f5e]/50 text-[#fda4af]',
-    desc: 'Illicit Underhive Black Market — requires Special Access & Trade 10+; Outlaws get -15% cost & +2 Trade Roll.',
+    desc: 'Illicit Underhive Black Market — requires Special Access & Trade 10+; Outlaws get -15% cost.',
   },
 };

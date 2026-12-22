@@ -277,7 +277,7 @@ export function PostBattleModal({
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold text-[#94a3b8]">Battle Honours</h3>
                 <span className="text-[11px] font-mono-tabular text-[#7c8c9e]">
-                  Battle MVP earns +1 Bonus XP
+                  Honours only: awards give no XP
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

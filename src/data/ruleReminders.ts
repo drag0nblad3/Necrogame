@@ -37,6 +37,7 @@ import {
   SPYRER_RIG_SETS,
   SpyrerRigId,
 } from './equipmentLists';
+import { getIntelligence, getWillpower } from '../game/characteristics';
 import { HOUSES } from './houses';
 import { WEAPON_TRAIT_RULES } from './rules';
 import { HOUSE_ACTIVE_RULES, SKILL_CATALOG, UNDERDOG_TACTICS_CARDS } from './skills';
@@ -45,6 +46,7 @@ import {
   CAWDOR_FAITH_ACTS,
   ESCHER_CHEMS,
   EXOTIC_BEASTS,
+  getWyrdPowerCost,
   HANGERS_ON_CATALOG,
   LEGENDARY_NAMES,
   SQUAT_ANCESTRIES,
@@ -53,7 +55,7 @@ import {
   WYRD_DISCIPLINE_LABELS,
   WYRD_POWERS,
 } from './wargear';
-import { ARMOR_CATALOG, WEAPON_CATALOG } from './weapons';
+import { ARMOR_CATALOG, formatWeaponStrength, WEAPON_CATALOG } from './weapons';
 
 export interface RuleReminderStat {
   label: string;
@@ -106,7 +108,7 @@ export function getWeaponReminder(
         ? formatMod(weapon.accShort)
         : `${formatMod(weapon.accShort)} / ${formatMod(weapon.accLong)}`,
     },
-    { label: 'Str', value: `${weapon.strength}` },
+    { label: 'Str', value: isMelee ? formatWeaponStrength(weapon) : `${weapon.strength}` },
     { label: 'AP', value: weapon.ap === 0 ? '—' : `${weapon.ap}` },
     { label: 'Dmg', value: `${weapon.damage}` },
     { label: 'Ammo', value: isMelee ? '—' : `${weapon.ammo}+` },
@@ -149,13 +151,13 @@ export function getWeaponReminder(
   }
 
   const summary = rig
-    ? `Integrated ${rig.name} weapon module (${rig.roleTag}). ${isMelee ? 'Used in Charge or Fight actions.' : 'Fires during Shoot actions; natural 1 triggers an Ammo Check unless Plentiful.'}`
+    ? `Integrated ${rig.name} weapon module (${rig.roleTag}). ${isMelee ? 'Used in Charge or Fight actions.' : 'Fires during Shoot actions; the Ammo symbol on the Firepower die forces an Ammo check.'}`
     : isMelee
     ? 'Close-quarters melee weapon used during Charge (2 AP Double) or Fight (1 AP Basic) actions.'
     : weapon.category === 'Heavy'
     ? 'Heavy support weapon. Requires a Double (2 AP) Shoot action if Unwieldy unless paired with Weapon Suspensors.'
     : weapon.category === 'Grenade'
-    ? 'Thrown ordnance weapon. Check Ammo after every throw.'
+    ? 'Thrown weapon. A failed Ammo check means the fighter has run out, and grenades cannot be reloaded.'
     : weapon.category === 'Pistol'
     ? 'Close-range sidearm usable both for Shoot actions and in Melee combat.'
     : 'Ranged firearm used during Shoot (1 AP Basic) actions. Any hit automatically Pins a standing target.';
@@ -169,7 +171,7 @@ export function getWeaponReminder(
     subItems: subItems.length > 0 ? subItems : undefined,
     footerNote: rig
       ? `Intended for ${rig.name} (${rig.bundledSummary}).`
-      : '1 grid tile = 2". Natural 1 on ranged attacks triggers an Ammo Check.',
+      : '1 grid tile = 2". Every shot rolls a Firepower die: its Ammo symbol forces an Ammo check.',
   };
 }
 
@@ -320,7 +322,7 @@ export function getWyrdPowerReminder(id: WyrdPowerId | string): RuleReminderCont
   return {
     kind: `${disc?.name || item.discipline} Wyrd Power`,
     title: item.name,
-    subtitle: `${disc?.name || item.discipline} · ${item.rangeTiles > 0 ? `${item.rangeTiles * 2}" Range` : 'Self'} · 1 AP Willpower`,
+    subtitle: `${disc?.name || item.discipline} · ${item.rangeTiles > 0 ? `${item.rangeTiles * 2}" Range` : 'Self'} · ${getWyrdPowerCost(id as WyrdPowerId)} AP · 2D6 against Willpower`,
     summary: item.summary,
     stats: [
       { label: 'Discipline', value: disc?.name || item.discipline },
@@ -420,46 +422,49 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
     kind: 'Fighter Status',
     title: 'Pinned',
     summary:
-      'Knocked prone by incoming fire. Must spend 1 AP to Stand Up before Moving, Shooting, or Fighting (Spring Up tests Initiative for a free Stand Up).',
+      'Lying face down. Spend one action to Stand Up before doing anything else, except Crawl half their Movement or use Blind Fire (both actions, -2 to hit). A Pinned fighter does not hit back in close combat.',
   },
   seriously_injured: {
     kind: 'Fighter Status',
     title: 'Seriously Injured',
     summary:
-      'Reduced to 0 Wounds and bleeding out. May only Crawl (half Move) and rolls Recovery in the End Phase (Flesh Wound or Out of Action). Vulnerable to Coup de Grâce.',
+      'Down and badly hurt. They can only Crawl half their Movement. At the end of the round they roll an Injury die: 1–2 they recover with a Flesh Wound, 3–5 they stay down and take a Flesh Wound, 6 Out of Action. A friend in contact can Assist to add a die. An enemy in contact can finish them with a Coup de Grâce.',
   },
   blaze: {
     kind: 'Status Condition',
     title: 'On Fire (Blaze)',
     summary:
-      'Suffers an automatic S3 AP-1 flame hit at the start of activation until extinguished via Douse Fire (1 AP, leaves fighter Pinned).',
+      'When a burning fighter activates, they roll a D6 and need 6+ to put the fire out (+1 for each friend in contact, +4 if they use both actions to drop and roll). On a failure they take a Strength 3, AP -1 hit, run 2D6" in a random direction and their activation ends.',
   },
   concussed: {
     kind: 'Status Condition',
     title: 'Concussed',
-    summary: 'Reeling from a shockwave: loses 1 Action Point on their next activation.',
+    summary:
+      'Initiative is 2 worse until the end of the round.',
   },
   broken: {
     kind: 'Morale Condition',
     title: 'Broken',
     summary:
-      'Failed a Cool check after a Bottle Test. Flees toward the nearest board edge until rallying in the End Phase.',
+      'Lost their nerve after seeing a friend go down. They can only run for cover, and hit back in close combat at -2. At the end of the round a Cool test lets them Rally.',
   },
   overwatch: {
     kind: 'Tactical Stance',
     title: 'Overwatch',
     summary:
-      'Holding fire over a lane: automatically interrupts and shoots the first enemy who moves into Line of Sight.',
+      'This fighter is waiting for a target. While they are still Ready, they shoot the first enemy they see start an action. If that Pins or injures the enemy, the action is lost. Shooting uses up this fighter’s activation.',
   },
   aimed: {
     kind: 'Tactical Bonus',
     title: 'Aimed',
-    summary: 'Gains +1 to Hit (+2 for Van Saar or Telescopic Sight at Long Range) on the next Shoot action this activation.',
+    summary:
+      '+1 to hit with the next shot this activation. Van Saar and Ballistics Expert get more.',
   },
   stimmed: {
     kind: 'Chem Buff',
     title: 'Stimmed',
-    summary: 'Surging on combat stimms: +1 Move, boosted Strength & Toughness, and immune to Pinning for the round.',
+    summary:
+      'Boosted by stimms until the end of the round: more Movement and Strength, and the fighter cannot be Pinned.',
   },
   psychic_shroud: {
     kind: 'Wyrd Buff',
@@ -474,7 +479,8 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
   out_of_ammo: {
     kind: 'Weapon Condition',
     title: 'Out of Ammo',
-    summary: 'Weapon jammed or dry. Spend 1 AP to attempt a Reload (Ammo Check). Scarce weapons cannot be reloaded.',
+    summary:
+      'Spend one action to Reload with an Ammo check. Plentiful weapons reload without a roll. Scarce weapons, grenades and weapons jammed by Rapid Fire stay empty for the battle.',
   },
   loot: {
     kind: 'Mission Objective',
@@ -522,7 +528,8 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
   dark_shield: {
     kind: 'Telekinesis / Warp Ward',
     title: 'Force Dome / Dark Shield',
-    summary: 'Kinetic/warp barrier shields this fighter, granting a +2 Armor Save bonus until the end of the round.',
+    summary:
+      '+1 to the saves of this fighter and every friend within 3".',
   },
   iron_arm: {
     kind: 'Biomancy Wyrd Buff',
@@ -532,7 +539,8 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
   quickening: {
     kind: 'Biomancy Wyrd Buff',
     title: 'Quickening',
-    summary: 'Warp-accelerated reflexes grant +2 Move tiles and +1 Melee Attack until the end of the round.',
+    summary:
+      '+3" Movement and +1 to Weapon Skill, Ballistic Skill and Initiative.',
   },
   arachnosis: {
     kind: 'Biomancy Wyrd Buff',
@@ -552,7 +560,8 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
   levitation: {
     kind: 'Telekinesis Wyrd Buff',
     title: 'Levitation',
-    summary: 'Hovering above the deck grants +2 Move and vertical flight over obstacles until next round.',
+    summary:
+      '+3" Movement, moves over terrain and up or down any level, and cannot fall.',
   },
   overcharge: {
     kind: 'Technomancy Wyrd Buff',
@@ -611,7 +620,7 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
     kind: 'Status Condition',
     title: 'Webbed',
     summary:
-      'Trapped in high-tensile silk cocoon. Cannot Move, Shoot, or Fight normally — spend 1 AP to Struggle Free (or test escape/suffocation in the End Phase; Web Solvent grants +2). Vulnerable to Coup de Grâce.',
+      'Trapped, and cannot act. At the end of each round they roll an Injury die: 1–2 frees them, 3–5 they stay stuck, 6 takes them Out of Action. A friend who Assists, or Web Solvent, adds a die.',
   },
   blind: {
     kind: 'Status Condition',
@@ -647,19 +656,19 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
     kind: 'Psychic Backlash',
     title: 'Perils of the Warp',
     summary:
-      'Rolling doubles (1+1 or 6+6) when manifesting a Wyrd Power rips open the warp: double 1s fail and strike the caster; double 6s Supercharge the power with backlash.',
+      'A double 1 or double 6 when using a Wyrd Power causes Perils of the Warp. Double 1 always fails and double 6 always works. Either way roll a D6: 1 hits everyone within 3" at Strength 3, 2–3 hits the psyker at Strength 4, 4 drives them Insane, 5 Pins them, 6 does nothing.',
   },
   psychic_deny: {
     kind: 'Psychic Counter',
     title: 'Psychic Deny',
     summary:
-      'Any standing rival Psyker within 18" (9 tiles) automatically contests manifested Wyrd Powers with a 2D6 Willpower roll-off to negate the cast.',
+      'A standing enemy psyker within 18" rolls 2D6 against the caster’s 2D6. If they roll higher, the power is blocked. A double 6 cannot be blocked.',
   },
   stray_shot: {
     kind: 'Line-of-Fire Hazard',
     title: 'Stray Shot Risk',
     summary:
-      'A fighter stands directly along the firing line. If this shot misses its intended target, a 4+ Stray Shot check deflects the round into the intervening fighter.',
+      'Someone is in the line of fire, or fighting the target. If the shot misses, a D6 roll of 1–3 hits them instead, friend or foe.',
   },
 };
 
@@ -783,6 +792,7 @@ export function getFighterInspectionReminder(
     { label: 'Save', value: fighter.stats.sv <= 6 ? `${fighter.stats.sv}+` : 'None' },
     { label: 'I / A', value: `${fighter.stats.i}+ / ${fighter.stats.a}` },
     { label: 'Ld / Cl', value: `${fighter.stats.ld}+ / ${fighter.stats.cl}+` },
+    { label: 'Wil / Int', value: `${getWillpower(fighter)}+ / ${getIntelligence(fighter)}+` },
     { label: 'Elevation', value: `Lv ${fighter.elevation}` },
   ];
 
@@ -799,7 +809,7 @@ export function getFighterInspectionReminder(
     const traitStr = w.traits.length > 0 ? ` · ${w.traits.join(', ')}` : '';
     subItems.push({
       title: `${w.name}${w.id === fighter.selectedWeaponId ? ' (Active)' : ''}${ooaFlag}`,
-      detail: `${rangeStr} · S${w.strength} · AP${w.ap === 0 ? '—' : w.ap} · D${w.damage}${isMelee ? '' : ` · Am ${w.ammo}+`}${traitStr}`,
+      detail: `${rangeStr} · ${isMelee ? `Str ${formatWeaponStrength(w)}` : `S${w.strength}`} · AP${w.ap === 0 ? '—' : w.ap} · D${w.damage}${isMelee ? '' : ` · Am ${w.ammo}+`}${traitStr}`,
     });
   }
 
@@ -1146,7 +1156,7 @@ export function getBattlefieldTileReminder(
     subItems.push({
       title: 'High Ground & Falling Rules',
       detail:
-        'Fighters Pinned or Knocked Back at a ledge must pass an Initiative check or fall to the deck below, taking impact damage based on height.',
+        'Height gives no bonus to hit by itself. Fighters Pinned or Knocked Back at a ledge must pass an Initiative check or fall to the deck below, taking impact damage based on height.',
     });
   }
 

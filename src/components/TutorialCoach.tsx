@@ -27,7 +27,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
   {
     id: 'move',
     title: 'Move Into Cover',
-    tip: 'Select a ready fighter, choose Move, and position beside crates or barricades for Cover (-1 to -2 Hit).',
+    tip: 'Select a ready fighter, choose Move, and position beside crates or barricades for Cover (-1 to -2 Hit). Fighters shoot at what is in front of them, so watch which way they face.',
     highlight: 'move',
   },
   {
@@ -45,7 +45,7 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
   {
     id: 'tactics',
     title: 'Overwatch or Close Combat',
-    tip: 'Charge into base contact to Fight in melee, or set Overwatch to ambush enemies crossing your firing lane.',
+    tip: 'Charge into contact to Fight. Fighters with the Overwatch skill can wait and shoot the first enemy who acts in sight.',
     highlight: 'overwatch',
   },
   {

@@ -65,13 +65,15 @@ import {
 } from '../data/expansionContent';
 import { HOUSE_LIST, HOUSES } from '../data/houses';
 import { BOARD_SIZE_LIST, BOOK_MISSIONS } from '../data/missions';
-import { canRoleEquipWeapon, ROLE_RESTRICTIONS } from '../data/rules';
+import { canRoleEquipWeapon, getRecruitLimitReason, ROLE_RESTRICTIONS } from '../data/rules';
 import {
   getAvailableSkillsForHouse,
+  getSkillXpCost,
   SKILL_CATALOG,
   SKILL_TREE_ORDER,
   UNDERDOG_TACTICS_CARDS,
 } from '../data/skills';
+import { getIntelligence, getWillpower } from '../game/characteristics';
 import {
   applyGeneSmithStats,
   formatGeneSmithLabel,
@@ -95,7 +97,15 @@ import {
   WEAPON_ATTACHMENTS,
   WEAPON_ATTACHMENT_LIST,
 } from '../data/wargear';
-import { ARMOR_CATALOG, TRADING_POST_WEAPONS, WEAPON_CATALOG } from '../data/weapons';
+import {
+  ARMOR_CATALOG,
+  formatWeaponStrength,
+  getWeaponSlots,
+  hasWeaponSpace,
+  MAX_WEAPON_SLOTS,
+  TRADING_POST_WEAPONS,
+  WEAPON_CATALOG,
+} from '../data/weapons';
 import {
   applyEscherChem,
   applyGoliathGeneSmith,
@@ -128,6 +138,15 @@ import {
   grantGenestealerThirdArm,
   healAllInjuredFighters,
   healFighterAtDoc,
+  ADVANCE_ORDER,
+  buyRandomSkillWithXp,
+  canAffordAdvance,
+  findRareTrader,
+  getAdvanceXpCost,
+  getRareTradeModifiers,
+  hasFreeTreatment,
+  isAdvanceMaxed,
+  NO_RARE_TRADE_SCORE,
   hireDramatisPersonae,
   hireHangerOnOrMerc,
   installBionicForFighter,
@@ -169,6 +188,7 @@ import {
   BoardStyle,
   BruteVariantId,
   CampaignState,
+  AdvanceStat,
   CapturedFighterRecord,
   EquipmentSource,
   FighterRole,
@@ -203,6 +223,21 @@ import {
   getWargearReminder,
   getWeaponReminder,
 } from '../data/ruleReminders';
+
+const ADVANCE_LABELS: Record<AdvanceStat, string> = {
+  ws: '+1 WS',
+  bs: '+1 BS',
+  s: '+1 S',
+  t: '+1 T',
+  w: '+1 W',
+  a: '+1 A',
+  i: '+1 I',
+  m: '+2" M',
+  ld: '+1 Ld',
+  cl: '+1 Cl',
+  wil: '+1 Wil',
+  int: '+1 Int',
+};
 
 interface CampaignHubProps {
   campaign: CampaignState;
@@ -298,6 +333,11 @@ export function CampaignHub({
     selectedOfficerId && officerSlots.readyOfficers.some((f) => f.id === selectedOfficerId)
       ? selectedOfficerId
       : officerSlots.readyOfficers[0]?.id;
+  const rareTrader = findRareTrader(activePlayer, effectiveOfficerId);
+  const rareTradeBonus = getRareTradeModifiers(campaign, activePlayer, rareTrader?.trader ?? null).reduce(
+    (sum, m) => sum + m.bonus,
+    0
+  );
   const activePlayerIdx = campaign.activePlayerIndex ?? 0;
   const otherHumanPlayers = useMemo(
     () => getHumanOpponentsInTurnOrder(campaign),
@@ -344,15 +384,14 @@ export function CampaignHub({
     () => getTradingPostDiscount(campaign, activePlayer.id),
     [campaign, activePlayer.id]
   );
-  const medicalBreakdown = useMemo(
-    () => computeMedicalPriceBreakdown(campaign, activePlayer.id),
+  const hasOwnDoc = useMemo(
+    () => hasFreeTreatment(campaign, activePlayer.id),
     [campaign, activePlayer.id]
   );
-  const rogueDocCost = medicalBreakdown.finalCost;
   const capturedList = activePlayer.capturedFighters || [];
   const enemyCaptives = activePlayer.enemyCaptives || [];
   const stashWeapons = activePlayer.stashWeapons || [];
-  const rareTradeScore = activePlayer.rareTradeRoll ?? 9;
+  const rareTradeScore = activePlayer.rareTradeRoll ?? NO_RARE_TRADE_SCORE;
   const campHangersOn = activePlayer.hangersOn || [];
 
   const ROLE_SORT_RANK: Record<FighterRole, number> = {
@@ -385,7 +424,7 @@ export function CampaignHub({
   }, [activePlayer.roster, rosterSort]);
 
   const xpReadyFighters = useMemo(
-    () => activePlayer.roster.filter((f) => f.xp >= 6),
+    () => activePlayer.roster.filter(canAffordAdvance),
     [activePlayer.roster]
   );
   const injuredFighters = useMemo(
@@ -646,8 +685,8 @@ export function CampaignHub({
                   disabled={(activePlayer.alignment || 'law_abiding') === 'outlaw' && activePlayer.credits < 40}
                   title={
                     (activePlayer.alignment || 'law_abiding') === 'outlaw'
-                      ? 'Outlaw (-15% Rare/Black Market & +2 Trade Roll). Click to pay 40 Cr for Guild Pardon.'
-                      : 'Law-Abiding (+20 Cr victory bounty). Click to go Outlaw for free (-15% Rare & +2 Trade Roll).'
+                      ? 'Outlaw (-15% Black Market). Click to pay 40 Cr for Guild Pardon.'
+                      : 'Law-Abiding (+20 Cr victory bounty). Click to go Outlaw for free (-15% Black Market).'
                   }
                   className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-40 ${
                     (activePlayer.alignment || 'law_abiding') === 'outlaw'
@@ -812,13 +851,13 @@ export function CampaignHub({
                   Work Turf (+D6×10 Cr)
                 </button>
                 <button
-                  disabled={officerSlots.remaining === 0 || activePlayer.credits < 10}
+                  disabled={!rareTrader}
                   onClick={() =>
                     onUpdateCampaign(rollRareTradeAction(campaign, effectiveOfficerId))
                   }
                   className="min-h-[32px] px-2.5 rounded-lg bg-[#1c2530] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 border border-[#2a3440] text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
                 >
-                  Seek Rare Trade (10 Cr)
+                  Seek Rare Trade (2D6)
                 </button>
               </div>
             </div>
@@ -881,7 +920,7 @@ export function CampaignHub({
                   {savedBattle.state.playerGangName} vs {savedBattle.state.enemyGangName} ·{' '}
                   {savedBattle.state.phase === 'deploy'
                     ? 'Deployment'
-                    : `Round ${savedBattle.state.round}/${savedBattle.state.maxRounds}`}
+                    : `Round ${savedBattle.state.round}`}
                 </div>
               </div>
             </div>
@@ -935,7 +974,7 @@ export function CampaignHub({
                   }}
                   className="h-8 px-2.5 rounded-lg bg-[#241618] hover:bg-[#3a1f22] border border-[#7f1d1d] text-[#fca5a5] text-[11px] font-semibold transition-colors whitespace-nowrap"
                 >
-                  Recovery ({injuredFighters.length}) · {rogueDocCost}Cr/ea
+                  Recovery ({injuredFighters.length})
                 </button>
               )}
               {favoursAvailable && (
@@ -1548,7 +1587,7 @@ export function CampaignHub({
                         <button
                           key={sz.id}
                           onClick={() => setBoardSizeOverride(sz.id)}
-                          title={`${sz.description} (${sz.maxRounds} rounds)${sz.id === mission.defaultSize ? ' · Mission Default' : ''}`}
+                          title={`${sz.description}${sz.id === mission.defaultSize ? ' · Mission Default' : ''}`}
                           className={`min-h-[32px] px-1.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
                             activeSize === sz.id
                               ? 'bg-[#222c38] text-white border border-[#e89b2d]'
@@ -1683,16 +1722,15 @@ export function CampaignHub({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {injuredFighters.length > 0 && (
+                {hasOwnDoc && injuredFighters.length > 0 && (
                   <button
                     type="button"
-                    disabled={activePlayer.credits < rogueDocCost}
                     onClick={() => onUpdateCampaign(healAllInjuredFighters(campaign))}
                     className="min-h-[34px] px-3 rounded-lg bg-[#241618] hover:bg-[#3a1f22] disabled:opacity-40 border border-[#7f1d1d] text-xs font-semibold text-[#fca5a5] flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <HeartPulse className="w-3.5 h-3.5 text-[#ef4444]" />
                     <span>
-                      Heal All ({injuredFighters.length} · {injuredFighters.length * rogueDocCost} Cr)
+                      Treat All ({injuredFighters.length} · Free)
                     </span>
                   </button>
                 )}
@@ -1741,7 +1779,7 @@ export function CampaignHub({
                 <div className="divide-y divide-[#232c36] max-h-[480px] overflow-y-auto">
                   {sortedRoster.map((f) => {
                     const active = f.id === selectedFighter?.id;
-                    const readyXp = f.xp >= 6;
+                    const readyXp = canAffordAdvance(f);
                     return (
                       <button
                         key={f.id}
@@ -1755,9 +1793,9 @@ export function CampaignHub({
                             <span className="font-display font-bold text-xs sm:text-sm text-white truncate">
                               {f.name}
                             </span>
-                            {f.inRecovery && (
+                            {(f.criticalInjury || f.inRecovery) && (
                               <span className="text-[10px] font-medium text-[#f87171] whitespace-nowrap">
-                                Recovery
+                                {f.criticalInjury ? 'Critical' : 'Recovery'}
                               </span>
                             )}
                             {readyXp && (
@@ -1912,8 +1950,8 @@ export function CampaignHub({
                     <table className="w-full text-center font-mono-tabular text-xs border-collapse">
                       <thead>
                         <tr className="text-[#7c8c9e] border-b border-[#232c36]">
-                          {['M', 'WS', 'BS', 'S', 'T', 'W', 'I', 'A', 'Ld', 'Cl', 'Sv'].map((col) => (
-                            <th key={col} className="py-1 px-1 font-medium text-[11px]">
+                          {['M', 'WS', 'BS', 'S', 'T', 'W', 'I', 'A', 'Ld', 'Cl', 'Wil', 'Int', 'Sv'].map((col) => (
+                            <th key={col} className="py-1 px-0.5 font-medium text-[11px]">
                               {col}
                             </th>
                           ))}
@@ -1931,6 +1969,8 @@ export function CampaignHub({
                           <td className="py-1.5">{selectedFighter.stats.a}</td>
                           <td className="py-1.5">{selectedFighter.stats.ld}+</td>
                           <td className="py-1.5">{selectedFighter.stats.cl}+</td>
+                          <td className="py-1.5">{getWillpower(selectedFighter)}+</td>
+                          <td className="py-1.5">{getIntelligence(selectedFighter)}+</td>
                           <td className="py-1.5">
                             {selectedFighter.stats.sv <= 6 ? `${selectedFighter.stats.sv}+` : '-'}
                           </td>
@@ -1970,7 +2010,7 @@ export function CampaignHub({
                   <div className="space-y-1.5 pt-2 border-t border-[#232c36]">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-semibold text-[#94a3b8]">
-                        Equipped Armory ({selectedFighter.weapons.length}/3) · <span className="font-normal text-[#64748b]">Hold any item for rules</span>
+                        Equipped Armory ({getWeaponSlots(selectedFighter.weapons)}/{MAX_WEAPON_SLOTS} slots, Unwieldy takes 2) · <span className="font-normal text-[#64748b]">Hold any item for rules</span>
                       </span>
                       {selectedFighter.skills.length > 0 && (
                         <span className="text-[#38bdf8] font-medium truncate ml-2">
@@ -2008,7 +2048,7 @@ export function CampaignHub({
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="font-mono-tabular text-[11px] text-[#cbd5e1] whitespace-nowrap">
-                                {w.longRange * 2}" · S{w.strength} · AP{w.ap} · D{w.damage}
+                                {w.longRange * 2}" · {formatWeaponStrength(w)} · AP{w.ap} · D{w.damage}
                               </span>
                               {selectedFighter.weapons.length > 1 && (
                                 <button
@@ -2694,7 +2734,7 @@ export function CampaignHub({
                           const canEquip =
                             roleAccess.allowed &&
                             srcAccess.allowed &&
-                            selectedFighter.weapons.length < 3 &&
+                            hasWeaponSpace(selectedFighter.weapons, wid) &&
                             !selectedFighter.weapons.includes(wid);
                           const sellVal = Math.max(5, Math.floor(w.cost * 0.5));
                           return (
@@ -2739,9 +2779,9 @@ export function CampaignHub({
                     </div>
                   )}
 
-                  {/* Critical Injury — Urgent Medical Escort (D66 64–65) */}
+                  {/* Critical Injury — Urgent Medical Escort (D66 61–65) */}
                   {selectedFighter.criticalInjury && (() => {
-                    const baseEscort = selectedFighter.criticalMedicalCost ?? 30;
+                    const baseEscort = selectedFighter.criticalMedicalCost ?? 70;
                     const escortBreakdown = computeMedicalPriceBreakdown(
                       campaign,
                       activePlayer.id,
@@ -2752,10 +2792,10 @@ export function CampaignHub({
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div>
                             <span className="font-semibold text-[#fca5a5]">
-                              Critical Injury (D66 64–65):{' '}
+                              Critical Injury (D66 61–65):{' '}
                             </span>
                             <span className="text-[#fde68a]">
-                              Fighter cannot deploy and requires a Medical Escort to stabilize, or will succumb (weapons salvaged to Stash).
+                              Dies after the next battle unless an officer takes them to the Doc first. The Doc rolls a D6: on a 1 they die, on 2–5 they live with another Lasting Injury, on a 6 they recover fully.
                             </span>
                           </div>
                           <DiscountedPrice breakdown={escortBreakdown} size="sm" showZeroAsFree />
@@ -2807,61 +2847,61 @@ export function CampaignHub({
                       <div className="text-xs min-w-0 flex-1">
                         <span className="font-semibold text-[#fca5a5]">In Recovery: </span>
                         <span className="text-[#cbd5e1]">
-                          Misses next battle unless treated.
-                          {rogueDocCost > 0
-                            ? ' (Street Doc has 1-in-6 Malpractice risk — hire Camp Rogue Doc for safe free heals.)'
-                            : ' (Camp Clinic provides safe free healing.)'}
+                          {hasOwnDoc
+                            ? 'Misses the next battle unless your own Doc treats them.'
+                            : 'Misses the next battle and takes no Post-Battle Action. Only a Camp Rogue Doc, a clinic or a medical patron can speed this up.'}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <DiscountedPrice breakdown={medicalBreakdown} size="sm" showZeroAsFree />
+                      {hasOwnDoc && (
                         <button
                           onClick={() => onUpdateCampaign(healFighterAtDoc(campaign, selectedFighter.id))}
-                          disabled={activePlayer.credits < rogueDocCost}
-                          className="min-h-[38px] px-3 rounded-lg bg-[#e89b2d] disabled:opacity-40 text-[#0e1114] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                          className="min-h-[38px] px-3 rounded-lg bg-[#e89b2d] text-[#0e1114] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                         >
                           <HeartPulse className="w-3.5 h-3.5" />
-                          <span>
-                            {rogueDocCost === 0 ? 'Free Clinic Heal' : `Heal (${rogueDocCost} Cr)`}
-                          </span>
+                          <span>Free Treatment</span>
                         </button>
-                      </div>
+                      )}
                     </div>
                   )}
 
-                  {/* Spend 6 XP on Stat Advancements or Necromunda Skills */}
+                  {/* Spend XP on characteristics or skills */}
                   <div className="space-y-2 pt-2 border-t border-[#232c36]">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-white flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-[#e89b2d]" />
-                        <span>Spend 6 XP on Stat Advance or Skill</span>
+                        <span>Spend XP on Advances</span>
                       </span>
                       <span className="font-mono-tabular text-[11px] text-[#8c9baa]">
                         Available: {selectedFighter.xp} XP
                       </span>
                     </div>
-                    <div className="grid grid-cols-5 gap-1.5">
-                      {(
-                        [
-                          { key: 'bs', label: '+1 BS', disabled: selectedFighter.stats.bs <= 2 },
-                          { key: 'ws', label: '+1 WS', disabled: selectedFighter.stats.ws <= 2 },
-                          { key: 'w', label: '+1 W', disabled: selectedFighter.stats.w >= 4 },
-                          { key: 't', label: '+1 T', disabled: selectedFighter.stats.t >= 5 },
-                          { key: 'm', label: '+2" M', disabled: selectedFighter.stats.m >= 5 },
-                        ] as const
-                      ).map((adv) => (
-                        <button
-                          key={adv.key}
-                          disabled={selectedFighter.xp < 6 || adv.disabled}
-                          onClick={() =>
-                            onUpdateCampaign(spendXpAdvancement(campaign, selectedFighter.id, adv.key))
-                          }
-                          className="min-h-[36px] px-1.5 rounded-lg bg-[#1a222c] hover:bg-[#24303e] disabled:opacity-35 border border-[#2a3440] text-xs font-semibold text-white transition-colors"
-                        >
-                          {adv.label}
-                        </button>
-                      ))}
+                    <p className="text-[11px] text-[#8c9baa] leading-snug">
+                      Every repeat of the same characteristic costs 2 XP more.
+                    </p>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {ADVANCE_ORDER.map((stat) => {
+                        const xpCost = getAdvanceXpCost(selectedFighter, stat);
+                        const maxed = isAdvanceMaxed(selectedFighter, stat);
+                        return (
+                          <button
+                            key={stat}
+                            disabled={maxed || selectedFighter.xp < xpCost}
+                            onClick={() =>
+                              onUpdateCampaign(spendXpAdvancement(campaign, selectedFighter.id, stat))
+                            }
+                            className="min-h-[40px] px-1 rounded-lg bg-[#1a222c] hover:bg-[#24303e] disabled:opacity-35 border border-[#2a3440] text-xs font-semibold text-white transition-colors flex flex-col items-center justify-center leading-tight"
+                          >
+                            <span>{ADVANCE_LABELS[stat]}</span>
+                            <span className="text-[10px] font-mono-tabular text-[#e89b2d]">
+                              {maxed ? 'Max' : `${xpCost} XP`}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
+                    <p className="text-[11px] text-[#8c9baa] leading-snug">
+                      Primary skills cost 9 XP, Secondary skills 12 XP. A random skill from a set costs 3 XP less.
+                    </p>
                     <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
                       {(['All', ...SKILL_TREE_ORDER] as const).map((tree) => {
                         const count =
@@ -2885,15 +2925,44 @@ export function CampaignHub({
                         );
                       })}
                     </div>
+                    {skillTreeTab !== 'All' && (() => {
+                      const randomCost = getSkillXpCost(
+                        activePlayer.houseId,
+                        selectedFighter.role,
+                        skillTreeTab,
+                        'random'
+                      );
+                      const anyLeft = houseAvailableSkills.some(
+                        (s) => s.tree === skillTreeTab && !selectedFighter.skills.includes(s.id)
+                      );
+                      return (
+                        <button
+                          type="button"
+                          disabled={!anyLeft || selectedFighter.xp < randomCost}
+                          onClick={() =>
+                            onUpdateCampaign(buyRandomSkillWithXp(campaign, selectedFighter.id, skillTreeTab))
+                          }
+                          className="min-h-[36px] px-3 rounded-lg bg-[#1a222c] hover:bg-[#24303e] disabled:opacity-35 border border-[#2a3440] text-xs font-semibold text-white"
+                        >
+                          Random {skillTreeTab} skill ({randomCost} XP)
+                        </button>
+                      );
+                    })()}
                     <div className="flex flex-wrap gap-1.5 max-h-[170px] overflow-y-auto pr-0.5">
                       {houseAvailableSkills
                         .filter((sk) => skillTreeTab === 'All' || sk.tree === skillTreeTab)
                         .map((sk) => {
                           const owned = selectedFighter.skills.includes(sk.id);
+                          const skillCost = getSkillXpCost(
+                            activePlayer.houseId,
+                            selectedFighter.role,
+                            sk.tree,
+                            'chosen'
+                          );
                           return (
                             <LongPressRule key={sk.id} reminder={getSkillReminder(sk.id)}>
                               <button
-                                disabled={owned || selectedFighter.xp < 6}
+                                disabled={owned || selectedFighter.xp < skillCost}
                                 onClick={() =>
                                   onUpdateCampaign(buySkillWithXp(campaign, selectedFighter.id, sk.id))
                                 }
@@ -2905,7 +2974,7 @@ export function CampaignHub({
                                     : 'bg-[#0f141a] hover:bg-[#1c2633] disabled:opacity-35 border-[#252f3b] text-[#cbd5e1]'
                                 }`}
                               >
-                                {owned ? `✓ ${sk.name}` : `+ ${sk.name}`}
+                                {owned ? `✓ ${sk.name}` : `+ ${sk.name} (${skillCost})`}
                               </button>
                             </LongPressRule>
                           );
@@ -3113,15 +3182,15 @@ export function CampaignHub({
                         </div>
                       )}
                       <button
-                        disabled={activePlayer.credits < 10 || officerSlots.remaining === 0}
+                        disabled={!rareTrader}
                         onClick={() =>
                           onUpdateCampaign(rollRareTradeAction(campaign, effectiveOfficerId))
                         }
                         className="min-h-[32px] px-3 rounded-lg bg-[#1c2530] hover:bg-[#e89b2d] hover:text-[#0e1114] disabled:opacity-40 border border-[#2a3440] text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
                       >
-                        {officerSlots.remaining === 0
-                          ? 'No Ready Officer (Trade)'
-                          : 'Scout Market (2D6 + Rep · 10 Cr)'}
+                        {rareTrader
+                          ? `Scout Market (2D6${rareTradeBonus > 0 ? ` + ${rareTradeBonus}` : ''}, needs 10+)`
+                          : 'No Ready Officer (Trade)'}
                       </button>
                     </div>
                   </>
@@ -3333,7 +3402,7 @@ export function CampaignHub({
                           </div>
                           <div className="text-[10px] font-mono-tabular text-[#94a3b8] mt-0.5 flex items-center justify-between gap-1">
                             <span>
-                              Rng {w.longRange * 2}" · S{w.strength} · AP{w.ap} · D{w.damage} · Am{w.ammo}+
+                              Rng {w.longRange * 2}" · {formatWeaponStrength(w)} · AP{w.ap} · D{w.damage} · Am{w.ammo}+
                             </span>
                             {wepRig && (
                               <span
@@ -4198,7 +4267,14 @@ export function CampaignHub({
                       const maxBrutes = Math.max(1, Math.floor((activePlayer.reputation + 4) / 5));
                       const bruteCapped = isBrute && bruteCount >= maxBrutes;
                       const rosterFull = activePlayer.roster.length >= 10;
-                      const canRecruit = activePlayer.credits >= cost && !rosterFull && !bruteCapped;
+                      const limitReason = getRecruitLimitReason(
+                        activePlayer.houseId,
+                        activePlayer.roster,
+                        role,
+                        activePlayer.reputation
+                      );
+                      const canRecruit =
+                        activePlayer.credits >= cost && !rosterFull && !bruteCapped && !limitReason;
                       const roleInfo = ROLE_RESTRICTIONS[role];
                       const linPrefix =
                         effectiveLin && effectiveLin !== 'human'
@@ -4292,6 +4368,8 @@ export function CampaignHub({
                                 ? 'Roster Full (10/10)'
                                 : bruteCapped
                                 ? `Brute Cap (${bruteCount}/${maxBrutes})`
+                                : limitReason
+                                ? limitReason
                                 : activePlayer.credits < cost
                                 ? 'Insufficient Credits'
                                 : bruteDef
@@ -4342,7 +4420,14 @@ export function CampaignHub({
                             ? applyGeneSmithStats(variant.stats, recruitGeneOrigin, recruitGeneUpgrades)
                             : variant.stats;
                         const rosterFull = activePlayer.roster.length >= 10;
-                        const canRecruit = activePlayer.credits >= variantPrice.finalCost && !rosterFull;
+                        const limitReason = getRecruitLimitReason(
+                          activePlayer.houseId,
+                          activePlayer.roster,
+                          variant.role,
+                          activePlayer.reputation
+                        );
+                        const canRecruit =
+                          activePlayer.credits >= variantPrice.finalCost && !rosterFull && !limitReason;
                         return (
                           <div
                             key={variant.id}
@@ -4402,6 +4487,8 @@ export function CampaignHub({
                               <span>
                                 {rosterFull
                                   ? 'Roster Full (10/10)'
+                                  : limitReason
+                                  ? limitReason
                                   : activePlayer.credits < variantPrice.finalCost
                                   ? 'Insufficient Credits'
                                   : `Recruit ${variant.shortName}`}

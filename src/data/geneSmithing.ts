@@ -165,8 +165,8 @@ export const GENE_SMITH_UPGRADES: Record<GeneSmithUpgradeId, GeneSmithUpgradeDef
     name: 'Scarred Veteran',
     costDelta: 15,
     statTag: 'Grit · Injury Resist',
-    summary: 'Hardened by furnace brawls — grants +1 Injury survival and reduces multi-damage hits by 1 (min 1).',
-    battleEffect: 'Built-in True Grit damage reduction and +1 Injury survival in skirmishes.',
+    summary: 'Hardened by furnace brawls — rolls one Injury die fewer when a hit causes more than one (minimum one).',
+    battleEffect: 'Works like the True Grit skill.',
   },
 
   // === UNBORN (4) ===

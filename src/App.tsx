@@ -509,7 +509,7 @@ export default function App() {
                           {savedSkirmish.state.playerGangName} vs {savedSkirmish.state.enemyGangName} ·{' '}
                           {savedSkirmish.state.phase === 'deploy'
                             ? 'Deploy'
-                            : `R${savedSkirmish.state.round}/${savedSkirmish.state.maxRounds}`}
+                            : `R${savedSkirmish.state.round}`}
                         </div>
                       </div>
                     </div>

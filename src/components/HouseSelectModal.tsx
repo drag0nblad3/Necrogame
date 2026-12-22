@@ -664,7 +664,7 @@ export function HouseSelectModal({
                               setBoardSize(sz.id);
                               setMapSeed(Math.floor(Math.random() * 899999 + 100000));
                             }}
-                            title={`${sz.description} (${sz.tiles}×${sz.tiles} tiles · ${sz.maxRounds} rounds)`}
+                            title={`${sz.description} (${sz.tiles}×${sz.tiles} tiles)`}
                             className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
                               boardSize === sz.id
                                 ? 'bg-[#e89b2d] text-[#0e1114]'
@@ -890,7 +890,7 @@ export function HouseSelectModal({
                         </div>
                         <div className="text-[#94a3b8] text-[10px] truncate">{activeMission.summary}</div>
                         <div className="font-mono-tabular text-[10px] text-[#7c8c9e] truncate">
-                          {activeSizeSpec.inches}"×{activeSizeSpec.inches}" ({previewArena.width}×{previewArena.depth}) · {activeSizeSpec.maxRounds} Rds · LOS{' '}
+                          {activeSizeSpec.inches}"×{activeSizeSpec.inches}" ({previewArena.width}×{previewArena.depth}) · LOS{' '}
                           {pitchBlack ? '6"' : `${previewArena.maxSightlineInches}"`} · {previewArena.wallCount}W ·{' '}
                           {boardStyle === 'zone_mortalis'
                             ? 'Bulkheads'

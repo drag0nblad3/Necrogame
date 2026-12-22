@@ -6,7 +6,7 @@ import {
   isOnHouseList,
 } from './equipmentLists';
 import { HOUSES } from './houses';
-import { ARMOR_CATALOG, WEAPON_CATALOG } from './weapons';
+import { ARMOR_CATALOG, getWeaponSlots, MAX_WEAPON_SLOTS, WEAPON_CATALOG } from './weapons';
 import { BIONICS_CATALOG, EXOTIC_BEASTS, WARGEAR_CATALOG, WEAPON_ATTACHMENTS } from './wargear';
 
 export interface TraitRuleInfo {
@@ -19,27 +19,27 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
   'Rapid Fire': {
     trait: 'Rapid Fire',
     shortLabel: 'Rapid Fire',
-    description: 'Fires a burst: on a hit, rolls an extra Firepower die (4+ scores a 2nd hit).',
+    description: 'Fires a burst: on a hit, the Firepower dice show how many hits you score (1, 2 or 3 each). Rolls the number of dice in brackets, usually one.',
   },
   Toxin: {
     trait: 'Toxin',
     shortLabel: 'Toxin',
-    description: 'Bypasses Strength vs Toughness — wounds directly against Toughness and triggers lethal Injury checks.',
+    description: 'Roll a D6 equal to or over the target’s Toughness to wound (6 always works). If the save fails, skip Damage and roll an Injury die straight away.',
   },
   Blaze: {
     trait: 'Blaze',
     shortLabel: 'Blaze',
-    description: 'On a hit, 4+ ignites the target. Burning fighters suffer S3 flame hits at the start of their turn until extinguished.',
+    description: 'On a hit, 4+ ignites the target. When a burning fighter activates they roll to put it out (6+). If they fail, they take a Strength 3, AP -1 hit, run in a random direction and can do nothing else.',
   },
   Knockback: {
     trait: 'Knockback',
     shortLabel: 'Knockback',
-    description: 'Pushes target 1 tile away. Slamming into a wall or off a ledge deals an extra impact hit.',
+    description: 'If the Hit roll equals or beats the target’s Strength, they are pushed 1" away. If something blocks the way, the attack does +1 Damage.',
   },
   Blast: {
     trait: 'Blast',
     shortLabel: 'Blast (3")',
-    description: 'Explosive area effect: hits the primary target AND splashes onto all fighters within 1 tile.',
+    description: 'Explosive area effect: hits the target and everyone within 1 tile of them, friend or foe. A miss scatters.',
   },
   Template: {
     trait: 'Template',
@@ -49,7 +49,7 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
   Melee: {
     trait: 'Melee',
     shortLabel: 'Melee',
-    description: 'Close-quarters weapon used during Charge (2 AP Double) or Fight (1 AP) engagements.',
+    description: 'Close-quarters weapon used in a Charge (2 AP) or Fight (1 AP). Its Strength adds to the user’s own, so S+1 on a Strength 4 fighter is 5.',
   },
   Versatile: {
     trait: 'Versatile',
@@ -69,17 +69,17 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
   Plentiful: {
     trait: 'Plentiful',
     shortLabel: 'Plentiful',
-    description: 'Reliable supply: never jams on a natural 1 and reloads automatically.',
+    description: 'Reliable supply: it can run out of ammo like any weapon, but a Reload action always works without a roll.',
   },
   Sever: {
     trait: 'Sever',
     shortLabel: 'Sever',
-    description: 'Dismembering blow: +1 bonus to the Injury roll when reducing a target to 0 Wounds (higher Out of Action chance).',
+    description: 'Dismembering blow: +1 to the Injury roll when reducing a target to 0 Wounds, so Out of Action is more likely.',
   },
   Concussion: {
     trait: 'Concussion',
     shortLabel: 'Concussion',
-    description: 'Disorienting shockwave: hit targets are Concussed and lose 1 Action Point on their next activation.',
+    description: 'Disorienting shockwave: hit targets have their Initiative worsened by 2 until the end of the round.',
   },
   Smoke: {
     trait: 'Smoke',
@@ -114,27 +114,27 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
   Unwieldy: {
     trait: 'Unwieldy',
     shortLabel: 'Unwieldy (2 AP)',
-    description: 'Massive two-handed weapon requiring a Double (2 AP) Shoot action unless stabilized with Suspensors.',
+    description: 'Massive two-handed weapon that takes both actions to Shoot, unless stabilized with Suspensors. It fills two weapon slots.',
   },
   Unstable: {
     trait: 'Unstable',
     shortLabel: 'Unstable',
-    description: 'Volatile power core: rolling a natural 1 to Hit risks a plasma overheat (1–3 on D6 inflicts an S5 AP-2 self-hit).',
+    description: 'Volatile power core: if the Firepower die shows the Ammo symbol, also roll a D6. On 1–3 the shooter goes Out of Action.',
   },
   Melta: {
     trait: 'Melta',
     shortLabel: 'Melta',
-    description: 'Superheated thermal beam: an unsaved wound at Short Range instantly takes the target Out of Action.',
+    description: 'Superheated thermal beam: at Short range, a target reduced to 0 Wounds goes Out of Action with no Injury roll.',
   },
   Gas: {
     trait: 'Gas',
     shortLabel: 'Gas',
-    description: 'Toxic cloud bypasses Armor and Field saves entirely; targets with a Respirator gain +2 Toughness against it.',
+    description: 'Roll a D6 equal to or over the target’s Toughness. If it works there is no save: roll an Injury die straight away. Gas does not Pin, and a Respirator gives +2 Toughness against it.',
   },
   Reckless: {
     trait: 'Reckless',
     shortLabel: 'Reckless',
-    description: 'Wild scatter fire: automatically selects a random visible enemy within weapon range.',
+    description: 'Wild scatter fire: picks its target at random from every fighter in sight and in range, including friends.',
   },
   'Rad-Phage': {
     trait: 'Rad-Phage',
@@ -145,7 +145,7 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
     trait: 'Web',
     shortLabel: 'Web',
     description:
-      'Entangles hit fighters in a silk cocoon instead of wounding. Webbed fighters cannot move/act, may Struggle Free (1 AP), are vulnerable to Coup de Grâce, and roll End-Phase escape/suffocation (+2 with Web Solvent).',
+      'Roll to wound, with no save. Instead of losing Wounds, the target is Webbed: they count as Seriously Injured, can be finished with a Coup de Grâce, and roll an Injury die at the end of each round. A Flesh Wound result frees them, and Out of Action takes them out.',
   },
   Flash: {
     trait: 'Flash',
@@ -163,7 +163,7 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
     trait: 'Seismic',
     shortLabel: 'Seismic',
     description:
-      'Ground-shattering shockwave: automatically Pins standing targets on hit (ignoring Nerves of Steel and Brute Resilience) and concusses melee foes.',
+      'Ground-shattering shockwave: automatically Pins standing targets on a hit, even those who can normally resist. A natural 6 to wound cannot be saved.',
   },
   Drag: {
     trait: 'Drag',
@@ -175,7 +175,7 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
     trait: 'Pulverise',
     shortLabel: 'Pulverise',
     description:
-      'Bone-crushing impact: after inflicting a Flesh Wound, rolls a D6 — on 4+ upgrades the result directly to a Serious Injury.',
+      'Bone-crushing impact: after a Flesh Wound result, roll a D6. If it equals or beats the target’s Toughness, or is a 6, it becomes a Serious Injury instead.',
   },
   Impale: {
     trait: 'Impale',
@@ -187,7 +187,7 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
     trait: 'Power',
     shortLabel: 'Power',
     description:
-      'Disruption field blade: unmodified Wound rolls of 6 inflict +1 bonus Damage, and hits cannot be Parried except by another Power weapon or Energy Shield.',
+      'Disruption field blade: a natural 6 to hit cannot be saved and does +1 Damage. Only another Power weapon can Parry it.',
   },
   Paired: {
     trait: 'Paired',
@@ -225,6 +225,11 @@ export const WEAPON_TRAIT_RULES: Record<WeaponTrait, TraitRuleInfo> = {
     description:
       'One-use charge or underslung barrel: once fired, this profile is permanently expended for the remainder of the skirmish and cannot be reloaded.',
   },
+  Scattershot: {
+    trait: 'Scattershot',
+    shortLabel: 'Scattershot',
+    description: 'Spray of pellets: each hit makes D6 Wound rolls instead of one.',
+  },
   Limited: {
     trait: 'Limited',
     shortLabel: 'Limited',
@@ -246,14 +251,14 @@ export const ROLE_RESTRICTIONS: Record<FighterRole, RoleRestrictionInfo> = {
     category: 'Hierarchy',
     allowedCategories: ['Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'],
     summary:
-      'Exactly 1 per gang. Full House List, Heavy & Special access + Trading Post / Black Market access in campaigns. Group Activates +2.',
+      'Exactly 1 per gang. Full House List, Heavy & Special access + Trading Post / Black Market access in campaigns. Can activate up to 2 friends within 3" with them.',
   },
   Champion: {
     role: 'Champion',
     category: 'Hierarchy',
     allowedCategories: ['Ranged', 'Heavy', 'Pistol', 'Melee', 'Grenade'],
     summary:
-      'Max 2 at founding. Full House List, Heavy & Special access + Trading Post / Black Market access in campaigns. Group Activates +1.',
+      'Max 2 at founding. Full House List, Heavy & Special access + Trading Post / Black Market access in campaigns. Can activate 1 friend within 3" with them.',
   },
   Specialist: {
     role: 'Specialist',
@@ -348,9 +353,40 @@ export interface GangLegalityCheck {
 export interface GangLegalityReport {
   isBookLegal: boolean;
   checks: GangLegalityCheck[];
-  hierarchyCount: number;
-  coreCount: number;
+  otherCount: number;
+  gangerCount: number;
   bruteCount: number;
+}
+
+/** Two Champions, plus one more for every 10 Reputation. */
+export function getMaxChampions(houseId: HouseId, reputation: number): number {
+  return (houseId === 'spyrers' ? 3 : 2) + Math.floor(Math.max(0, reputation) / 10);
+}
+
+/** Specialists are Gangers with better gear access. Brutes are hired help and count on neither side. */
+export function countGangHierarchy(fighters: Pick<Fighter, 'role'>[]): { gangers: number; others: number } {
+  const gangers = fighters.filter((f) => f.role === 'Ganger' || f.role === 'Specialist').length;
+  const brutes = fighters.filter((f) => f.role === 'Brute').length;
+  return { gangers, others: fighters.length - gangers - brutes };
+}
+
+/** Why a gang may not hire another fighter of this role, or null when it may. */
+export function getRecruitLimitReason(
+  houseId: HouseId,
+  roster: Pick<Fighter, 'role'>[],
+  role: FighterRole,
+  reputation: number
+): string | null {
+  if (role === 'Champion') {
+    const cap = getMaxChampions(houseId, reputation);
+    const champions = roster.filter((f) => f.role === 'Champion').length;
+    if (champions >= cap) return `Champion Cap (${champions}/${cap})`;
+  }
+  if (houseId !== 'spyrers' && role !== 'Ganger' && role !== 'Specialist' && role !== 'Brute' && role !== 'Leader') {
+    const { gangers, others } = countGangHierarchy(roster);
+    if (others + 1 > gangers) return `Hire Gangers First (${gangers} vs ${others})`;
+  }
+  return null;
 }
 
 export function validateGangComposition(
@@ -358,18 +394,13 @@ export function validateGangComposition(
   fighters: Fighter[],
   budgetCredits: number,
   totalCost: number,
-  reputation = 3
+  reputation = 1
 ): GangLegalityReport {
   const leaders = fighters.filter((f) => f.role === 'Leader').length;
   const champions = fighters.filter((f) => f.role === 'Champion').length;
-  const specialists = fighters.filter((f) => f.role === 'Specialist').length;
-  const gangers = fighters.filter((f) => f.role === 'Ganger').length;
-  const prospects = fighters.filter((f) => f.role === 'Prospect').length;
-  const juves = fighters.filter((f) => f.role === 'Juve').length;
+  const { gangers, others } = countGangHierarchy(fighters);
   const brutes = fighters.filter((f) => f.role === 'Brute').length;
 
-  const hierarchyCount = leaders + champions + specialists;
-  const coreCount = gangers + prospects + juves;
   const isSpyrer = houseId === 'spyrers';
   const maxBrutes = Math.max(1, Math.floor(reputation / 5) + 1);
 
@@ -390,7 +421,7 @@ export function validateGangComposition(
   });
 
   // 2. Champion cap
-  const maxChamps = isSpyrer ? 3 : 2;
+  const maxChamps = getMaxChampions(houseId, reputation);
   checks.push({
     id: 'champions',
     label: `Max ${maxChamps} Champions`,
@@ -398,11 +429,11 @@ export function validateGangComposition(
     severity: 'warning',
     detail:
       champions <= maxChamps
-        ? `${champions}/${maxChamps} Champions at gang founding.`
-        : `${champions} Champions exceeds the standard founding cap of ${maxChamps}.`,
+        ? `${champions}/${maxChamps} Champions. One more is allowed for every 10 Reputation.`
+        : `${champions} Champions exceeds the cap of ${maxChamps}. One more is allowed for every 10 Reputation.`,
   });
 
-  // 3. Gang Hierarchy (Core >= Hierarchy)
+  // 3. Gang Hierarchy (Gangers >= everyone else)
   if (isSpyrer) {
     checks.push({
       id: 'hierarchy',
@@ -414,13 +445,13 @@ export function validateGangComposition(
   } else {
     checks.push({
       id: 'hierarchy',
-      label: 'Gang Hierarchy (Core ≥ Officers)',
-      passed: coreCount >= hierarchyCount,
+      label: 'Gang Hierarchy (Gangers ≥ Others)',
+      passed: gangers >= others,
       severity: 'warning',
       detail:
-        coreCount >= hierarchyCount
-          ? `${coreCount} Core (Gangers/Prospects/Juves) vs ${hierarchyCount} Officers.`
-          : `Need at least ${hierarchyCount - coreCount} more Ganger, Prospect, or Juve (${coreCount} Core vs ${hierarchyCount} Officers).`,
+        gangers >= others
+          ? `${gangers} Gangers and Specialists vs ${others} others.`
+          : `Need at least ${others - gangers} more: ${gangers} Gangers and Specialists vs ${others} Leaders, Champions, Prospects and Juves.`,
     });
   }
 
@@ -447,6 +478,9 @@ export function validateGangComposition(
         illegalLoadouts.push(`${f.name}: ${w.name}`);
       }
     }
+    if (houseId !== 'spyrers' && getWeaponSlots(f.weapons) > MAX_WEAPON_SLOTS) {
+      illegalLoadouts.push(`${f.name}: too many weapons (Unwieldy counts as two)`);
+    }
   }
   checks.push({
     id: 'weapons',
@@ -455,7 +489,7 @@ export function validateGangComposition(
     severity: 'warning',
     detail:
       illegalLoadouts.length === 0
-        ? 'All equipped weapons match fighter role limits (max 3 slots each).'
+        ? 'All equipped weapons match fighter role limits (max 3 weapons each, Unwieldy counts as two).'
         : `Restricted gear: ${illegalLoadouts.slice(0, 2).join(', ')}${illegalLoadouts.length > 2 ? '…' : ''}.`,
   });
 
@@ -549,56 +583,76 @@ export function validateGangComposition(
   return {
     isBookLegal: checks.every((c) => c.passed),
     checks,
-    hierarchyCount,
-    coreCount,
+    otherCount: others,
+    gangerCount: gangers,
     bruteCount: brutes,
   };
 }
 
 export const ACTION_RULES_REFERENCE = [
   {
+    name: 'Activations',
+    desc: 'Each fighter gets two actions (2 AP) per activation. A Simple action can be done twice. A Basic action, such as Shoot or Fight, can be done once. A Double action uses both.',
+  },
+  {
     name: 'Move (1 AP · Simple)',
-    desc: 'Move up to M tiles (1 tile = 2"). Stairs cost 1 step; ladders cost 2 steps; dropping 1 level is free.',
+    desc: 'Move up to M tiles (1 tile = 2"). Stairs cost 1 step, ladders cost 2, and dropping 1 level is free. After moving you may turn to face any direction.',
+  },
+  {
+    name: 'Take Cover (1 AP · Basic)',
+    desc: 'Move up to half your Movement and end Pinned.',
+  },
+  {
+    name: 'Turn (1 AP · Simple)',
+    desc: 'Face another direction. A fighter can shoot at anything in the 180° in front of them. The tabletop game uses 90°. This game uses the wider arc for now.',
   },
   {
     name: 'Shoot (1 AP · Basic)',
-    desc: 'Fire selected ranged weapon. Any hit automatically Pins a Standing target. Natural 1 triggers an Ammo Check.',
+    desc: 'Fire the selected weapon, once per activation. Any hit Pins a standing target. Every shot also rolls a Firepower die: one of its six faces has the Ammo symbol, which forces an Ammo check. Fail it and the weapon is Out of Ammo.',
+  },
+  {
+    name: 'Blind Fire (2 AP · Double)',
+    desc: 'Shoot while Pinned, in any direction, at -2 to hit.',
   },
   {
     name: 'Aim (1 AP · Basic)',
-    desc: 'Gain +1 to Hit on your next Shoot action during this activation.',
+    desc: 'Gain +1 to hit if you Shoot next in the same activation.',
   },
   {
     name: 'Charge (2 AP · Double)',
-    desc: 'Sprint M + 2 tiles (D3") into melee contact and immediately make a Fight attack with +1 bonus Attack.',
+    desc: 'Move your Movement plus D3" into contact and Fight with +1 Attack. If the roll is too short you stop on the way and your activation ends. The game shows the odds first.',
   },
   {
     name: 'Fight (1 AP · Basic)',
-    desc: 'Strike an adjacent enemy (or up to 2 tiles away with Versatile). Standing defenders get a Reaction counter-strike unless struck by Versatile.',
+    desc: 'Attack an enemy in contact, or up to 2 tiles away with Versatile, once per activation. If they are still standing they hit back with all their Attacks. If you leave them Seriously Injured you finish them off for free.',
   },
   {
     name: 'Stand Up (1 AP · Basic)',
-    desc: 'Recover from Pinned status so you can Move, Shoot, or Fight with your remaining AP.',
+    desc: 'Get up from being Pinned. You may turn to face any direction.',
   },
   {
-    name: 'Reload (1 AP · Basic)',
-    desc: 'Attempt an Ammo Check to clear an Out of Ammo weapon. Scarce weapons cannot be reloaded.',
+    name: 'Reload (1 AP · Simple)',
+    desc: 'Make an Ammo check to reload a weapon that is Out of Ammo. Plentiful weapons reload without a roll. Scarce weapons and grenades cannot be reloaded.',
   },
   {
-    name: 'Douse Fire (1 AP · Basic)',
-    desc: 'Drop and extinguish Blaze flames (auto-clears fire and leaves you Pinned).',
+    name: 'On Fire',
+    desc: 'A burning fighter rolls a D6 when they activate and needs 6+ to put the fire out. Friends in contact add +1 each. Using both actions to drop and roll adds +4. On a failure they take a Strength 3, AP -1 hit, run 2D6" in a random direction and their activation ends.',
   },
   {
-    name: 'Overwatch (2 AP · Skill)',
-    desc: 'Fighters with Overwatch hold fire and automatically interrupt & shoot the first enemy who moves into sight.',
+    name: 'Overwatch (Skill)',
+    desc: 'Turn Overwatch on for free. While the fighter is still Ready, they shoot the first enemy in sight that starts an action. This uses up their activation for the round.',
   },
   {
-    name: 'Group Activation (Leader +2 / Champ +1)',
-    desc: 'Chain Ready allies within 2 tiles (4 tiles for Genestealer Broodmind) to activate back-to-back before the rival acts.',
+    name: 'Group Activation (Leader 2 / Champion 1)',
+    desc: 'When a Leader or Champion activates, Ready friends within 3" (4 tiles for Genestealer Broodmind) can activate straight after them, before the rival acts.',
   },
   {
     name: 'Coup de Grâce (1 AP · Simple)',
-    desc: 'Instantly finish off an adjacent Seriously Injured enemy, taking them Out of Action (+2 XP).',
+    desc: 'Take a Seriously Injured enemy in contact Out of Action.',
+  },
+  {
+    name: 'Injury Dice',
+    desc: 'Damage first removes Wounds. The point that takes the last Wound, and every point after it, rolls one Injury die: 1–2 Flesh Wound (-1 Toughness), 3–5 Seriously Injured, 6 Out of Action.',
   },
   {
     name: 'Operate Door / Loot / Sabotage (1 AP)',
@@ -613,24 +667,24 @@ export const ACTION_RULES_REFERENCE = [
     desc: 'Awarded strictly to the lower-rated gang when Rating difference is 50+ Cr (1–3 cards). Equal gangs receive none.',
   },
   {
-    name: 'Engagement Lock & Retreat (1 AP)',
-    desc: 'Fighters adjacent to a standing enemy are Engaged (cannot normal Move/Shoot). Retreat tests Initiative to disengage; failing triggers a free enemy reaction strike.',
+    name: 'Engagement & Retreat (1 AP · Basic)',
+    desc: 'Fighters in contact with a standing enemy are Engaged and cannot Move or Shoot normally. To Retreat, test Initiative. If you pass, you move D6" away, but each enemy who then passes their own Initiative test gets attacks at you first. If you fail, you stay put.',
   },
   {
-    name: 'Crawl & Assist Recovery (1 AP)',
-    desc: 'Seriously Injured fighters may Crawl half Move; adjacent allies can Assist Recovery (+1 Recovery roll). Flesh Wounds reducing T to 0 cause instant OOA.',
+    name: 'Crawl & Assist',
+    desc: 'Seriously Injured fighters can only Crawl half their Movement. At the end of the round they roll an Injury die: 1–2 they recover with a Flesh Wound, 3–5 they stay down and take a Flesh Wound, 6 Out of Action. A friend in contact who Assists adds a die, and the best counts. Toughness 0 means Out of Action.',
   },
   {
-    name: 'Wyrd Powers & Stimm-Slug (0–1 AP)',
-    desc: 'Delaque & Genestealer Officers test Leadership to cast Hypnosis, Telepathic Spike, or Psychic Shroud. Stimm-Slug Stash grants 0 AP +2 S/+2 T once per battle.',
+    name: 'Wyrd Powers & Stimm-Slug',
+    desc: 'Psykers roll 2D6 against Willpower to use a power. A Stimm-Slug Stash is free, once per battle: +1 Movement, +2 Strength and +2 Toughness until the end of the round.',
   },
   {
-    name: 'Broken Morale & Voluntary Bottle',
-    desc: 'Failing a Bottle Test (or Voluntarily Bottling from Round 2+) forces Cool checks — failed fighters turn Broken and flee toward their board edge.',
+    name: 'Bottle Tests, Broken & Rally',
+    desc: 'At the end of a round, a gang with anyone down rolls a D6 plus the number of fighters down. If the total beats the size of the gang, it Bottles Out. From then on, every fighter tests Cool each round and flees the battle if they fail. Broken fighters can only run for cover until they Rally with a Cool test. From round 2 you may also Bottle Out on purpose.',
   },
   {
     name: 'Pitch Black, Leaps & Falling',
-    desc: 'Pitch Black limits LOS to 3 tiles unless firing/burning or using Photo-Goggles. Knockback or Pinning on a ledge risks falling; 1-tile gantry gaps can be Leapt on Initiative.',
+    desc: 'In Pitch Black, fighters can only see 6" unless the target has fired or is burning, or the shooter has Photo-Goggles. A fighter Pinned or knocked back at an edge may fall. Gaps of one tile can be jumped with an Initiative test.',
   },
   {
     name: '3D Board Hazards (Fuel Barrels, Sump & Fragile Catwalks)',
@@ -642,11 +696,11 @@ export const ACTION_RULES_REFERENCE = [
   },
   {
     name: 'Exotic Beasts, Attachments, Bionics & Alignment',
-    desc: 'Handlers deploy 3D companion pets (Phyrr Cat, Sumpkroc, Cyber-Mastiff, Sheen Bird, Psychic Familiar, Cyber-Arachnid), Sights/Special Ammo, and Bionics/Cyberteknika that cure Lasting Injuries. Gangs operate as Law-Abiding (+20 Cr bounties) or Outlaw (-15% Black Market & +2 Rare Trade).',
+    desc: 'Handlers deploy 3D companion pets (Phyrr Cat, Sumpkroc, Cyber-Mastiff, Sheen Bird, Psychic Familiar, Cyber-Arachnid), Sights/Special Ammo, and Bionics/Cyberteknika that cure Lasting Injuries. Gangs operate as Law-Abiding (+20 Cr bounties) or Outlaw (-15% Black Market).',
   },
   {
     name: 'Nerve Tests & Blast Scatter',
-    desc: 'Standing allies within 3" (1.5 tiles) of a comrade going Seriously Injured or Out of Action must pass a Cool test or turn Broken. Missed Blast ordnance scatters 1–2 tiles in a random compass direction before detonating.',
+    desc: 'When a fighter is Seriously Injured or taken Out of Action, friends within 3" must pass a Cool test or become Broken. A Blast that misses lands in a random direction instead of on the target.',
   },
   {
     name: 'Stealth Sentries & Sector Alarm',
@@ -654,19 +708,23 @@ export const ACTION_RULES_REFERENCE = [
   },
   {
     name: 'Webbed, Blind & Insane Conditions',
-    desc: 'Webbed fighters cannot move or fight, may spend 1 AP to Struggle Free (or risk suffocation in the End Phase), and suffer Coup de Grâce. Blind fighters lose their Ready marker until End Phase. Insane fighters roll D6 madness at activation start until passing an End-Phase Cool check.',
+    desc: 'Webbed fighters cannot act. At the end of each round they roll an Injury die: 1–2 frees them, 3–5 they stay stuck, 6 takes them Out of Action. Blind fighters lose their activation until the end of the round. Insane fighters roll a D6 when they activate to see what they do, until they pass a Cool test at the end of a round.',
   },
   {
     name: 'D66 Lasting Injuries, Medical Escort & Captives',
-    desc: 'Out of Action fighters roll on the full D66 Lasting Injury table (11–66): 64–65 inflicts a Critical Injury requiring Medical Escort payment (or Camp Clinic/Rogue Doc) to stabilize; 66 is Memorable Death (weapons salvaged to Stash, automatic Leader succession). Victors can also capture downed rival fighters and sell them to the Guilders.',
+    desc: 'Fighters taken Out of Action roll a D66 after the battle. Most results mean time in Recovery or a weaker stat. A few give XP. 55–56 means Captured, 61–65 is a Critical Injury and 66 is death. A Critical Injury needs a doctor before the next battle is over, or the fighter dies. The doctor costs 2D6 x 10 credits, and then a D6 decides: 1 dies, 2–5 lives with another injury, 6 fully recovers.',
   },
   {
     name: 'Perils of the Warp & Psychic Deny',
-    desc: 'Manifesting a Wyrd Power rolls 2D6: double 1s cause a Warp Backlash hit & Insanity risk; double 6s Supercharge the power (+1 Dmg/AP) while also triggering Warp Backlash. Standing enemy Psykers within 18" (9 tiles) automatically contest with a 2D6 Willpower Deny roll.',
+    desc: 'Roll 2D6 against Willpower to use a Wyrd Power. Double 1 always fails and double 6 always works, but both cause Perils of the Warp: roll a D6. 1 hits everyone within 3" at Strength 3, 2–3 hits the psyker at Strength 4, 4 drives them Insane, 5 Pins them and 6 does nothing. Enemy psykers within 18" can block the power by rolling higher on their own 2D6.',
   },
   {
     name: 'Line-of-Fire Stray Shots & Graviton Wells',
-    desc: 'Missed ranged shots check intervening fighters standing directly along the firing line (4+ deflects the shot into them, friend or foe). Graviton Pulse impacts leave a 1-round 3D Gravity Well that doubles tile movement cost.',
+    desc: 'When a shot misses, anyone in the line of fire, or fighting the target, is hit on a D6 roll of 1–3, friend or foe. Graviton Pulse leaves a gravity well for one round that doubles the cost of moving through it.',
+  },
+  {
+    name: 'Experience & Advances',
+    desc: 'Fighters earn 1 XP for taking part, 1 for Seriously Injuring an enemy, 2 for taking one Out of Action, 1 more if that enemy is a Leader or Champion, and 1 for Rallying. XP buys better stats and skills. Each time the same stat goes up it costs 2 more, and skills outside your own skill sets cost more.',
   },
   {
     name: 'Leader & Champion Post-Battle Actions',

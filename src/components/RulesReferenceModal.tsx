@@ -103,7 +103,7 @@ export function RulesReferenceModal({
               <div className="px-3 py-2 rounded-lg bg-[#161c24] border border-[#252f3b] text-xs text-[#94a3b8] leading-snug">
                 <span className="font-semibold text-white">Core Turn:</span> Reposition or swap reserves during{' '}
                 <span className="text-[#4ade80] font-semibold">Deployment</span>, then each Standing fighter gets{' '}
-                <span className="text-white font-semibold">2 AP</span> (1 AP if Seriously Injured or Concussed). Shots roll BS modified by Range, Cover (Partial -1 / Full -2), High Ground (+1), Aim (+1), and Target Priority (Cool check to shoot past closer threats). Engaged fighters are locked in melee until they <span className="text-[#facc15]">Retreat</span>.
+                <span className="text-white font-semibold">2 AP</span> (a Pinned or Seriously Injured fighter can do much less). Shots roll BS, changed by range, cover (partial -1, full -2) and Aim (+1). Shooting past a closer enemy needs a Cool test. Fighters can only shoot at enemies in the 180° in front of them. Engaged fighters are locked in melee until they <span className="text-[#facc15]">Retreat</span>.
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -384,7 +384,7 @@ export function RulesReferenceModal({
                 <div className="p-2.5 rounded-lg bg-[#241318] border border-[#f43f5e]/35">
                   <div className="font-display text-xs font-bold text-[#fda4af]">Black Market</div>
                   <p className="text-[#cbd5e1] mt-0.5 leading-snug">
-                    Illicit & contraband weapons/gear. Requires Special Access & Trade Roll 10+ (Outlaws get -15% cost, +2 Trade Roll & instant Common contraband).
+                    Illicit & contraband weapons/gear. Requires Special Access & Trade Roll 10+ (Outlaws get -15% cost & instant Common contraband).
                   </p>
                 </div>
               </div>
