@@ -644,12 +644,19 @@ class UnderhiveAudio {
     });
   }
 
-  public playWeapon(type: string) {
+  /** `burst` is how many shots to sound and the seconds between them, to match what is seen. */
+  public playWeapon(type: string, burst?: { rounds: number; interval: number } | null) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const out = this.getOutputNode(ctx);
     const noiseBuf = this.getNoiseBuffer(ctx);
+
+    if (type === 'las' && burst && burst.rounds > 1) {
+      // One snap for every beam
+      for (let r = 0; r < burst.rounds; r++) window.setTimeout(() => this.playWeapon('las'), r * burst.interval * 1000);
+      return;
+    }
 
     if (type === 'plasma') {
       // Superheated plasma charge-up + heavy ionized blast
@@ -771,9 +778,12 @@ class UnderhiveAudio {
 
     // Layered Ballistic Volley (bolter / shotgun / stub / autogun)
     const isHeavy = type === 'shotgun' || type === 'bolter';
-    const rounds = type === 'shotgun' ? 1 : type === 'bolter' ? 2 : 2;
+    const rounds = burst?.rounds ?? (type === 'shotgun' ? 1 : 2);
+    const spacing = burst?.interval ?? (type === 'bolter' ? 0.085 : 0.068);
+    // Long bursts overlap, so each shot is a little quieter
+    const level = Math.min(1, Math.sqrt(3 / rounds));
     for (let r = 0; r < rounds; r++) {
-      const t = now + r * (type === 'bolter' ? 0.085 : 0.068);
+      const t = now + r * spacing;
       const noise = ctx.createBufferSource();
       noise.buffer = noiseBuf;
 
@@ -783,7 +793,7 @@ class UnderhiveAudio {
       filter.frequency.exponentialRampToValueAtTime(320, t + 0.15);
 
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(isHeavy ? 0.21 : 0.15, t);
+      nGain.gain.setValueAtTime((isHeavy ? 0.21 : 0.15) * level, t);
       nGain.gain.exponentialRampToValueAtTime(0.001, t + (isHeavy ? 0.17 : 0.11));
       noise.connect(filter).connect(nGain).connect(out);
       noise.start(t, (r * 0.23) % 0.6, 0.18);
@@ -794,7 +804,7 @@ class UnderhiveAudio {
       thump.type = 'sine';
       thump.frequency.setValueAtTime(isHeavy ? 165 : 210, t);
       thump.frequency.exponentialRampToValueAtTime(42, t + 0.11);
-      tGain.gain.setValueAtTime(isHeavy ? 0.18 : 0.1, t);
+      tGain.gain.setValueAtTime((isHeavy ? 0.18 : 0.1) * level, t);
       tGain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
       thump.connect(tGain).connect(out);
       thump.start(t);

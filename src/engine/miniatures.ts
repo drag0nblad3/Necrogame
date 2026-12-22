@@ -354,6 +354,13 @@ export interface MiniatureCombatAction {
   localHitX: number;
   localHitZ: number;
   dualWield: boolean;
+  /** Seconds spent bringing a gun up before the first shot. */
+  lead: number;
+  /** Upward tilt towards the target, in radians. */
+  pitch: number;
+  /** Recoil still in each arm. Kicked by the engine on every shot, so it always matches the flash. */
+  recoilRight: number;
+  recoilLeft: number;
 }
 
 export interface MiniatureMotionInput {
@@ -516,7 +523,6 @@ export interface MiniatureHandle {
   targetPos: THREE.Vector3;
   targetFacing: number;
   bobPhase: number;
-  recoilTimer: number;
   lungeDir: THREE.Vector3;
   lungeTimer: number;
   flinchDir: THREE.Vector3;
@@ -549,9 +555,9 @@ const DEFAULT_ACTION_DURATIONS: Record<CombatActionKind, number> = {
   shoot_pistol: 0.36,
   shoot_flamer: 0.68,
   throw_grenade: 0.54,
-  melee_slash: 0.48,
-  melee_heavy: 0.58,
-  melee_thrust: 0.48,
+  melee_slash: 0.56,
+  melee_heavy: 0.68,
+  melee_thrust: 0.54,
   jam_clear: 0.62,
   flinch: 0.36,
   brace_save: 0.34,
@@ -572,6 +578,8 @@ export function triggerMiniatureCombatAction(
     intensity?: number;
     localHitX?: number;
     localHitZ?: number;
+    lead?: number;
+    pitch?: number;
   }
 ): void {
   const act = handle.combatAction;
@@ -587,6 +595,72 @@ export function triggerMiniatureCombatAction(
   act.localHitX = opts?.localHitX ?? 0;
   act.localHitZ = opts?.localHitZ ?? -1;
   act.dualWield = Boolean(handle.poseRig?.baseJoints?.holdingOffhand && !handle.poseRig?.baseJoints?.hasShield);
+  act.lead = opts?.lead ?? act.duration * 0.1;
+  act.pitch = opts?.pitch ?? 0;
+}
+
+/** Kicks the firing arm back. Call it at the moment a shot leaves the barrel. */
+export function kickMiniatureRecoil(handle: MiniatureHandle, strength: number, leftHand = false): void {
+  const act = handle.combatAction;
+  if (leftHand) act.recoilLeft = Math.min(1.5, act.recoilLeft + strength);
+  else act.recoilRight = Math.min(1.5, act.recoilRight + strength);
+}
+
+const _emitterBox = new THREE.Box3();
+
+/**
+ * Finds the business end of a held weapon in world space: the mouth of a gun's barrel or the tip of a blade,
+ * plus the grip end. Returns false when the fighter holds nothing on that side.
+ */
+export function getWeaponEmitter(handle: MiniatureHandle, leftHand: boolean, tip: THREE.Vector3, grip?: THREE.Vector3): boolean {
+  let mount: THREE.Object3D = leftHand ? handle.weaponMountLeft : handle.weaponMountRight;
+  // Machines carry their gun on the hull instead of in a hand
+  if (!leftHand && handle.poseRig?.machine && handle.poseRig.backSlingMount.children.length) mount = handle.poseRig.backSlingMount;
+  const held = mount.children[0];
+  if (!held) return false;
+  let end = held.userData.emitterTip as THREE.Vector3 | undefined;
+  if (!end) {
+    end = measureEmitter(held);
+    held.userData.emitterTip = end;
+  }
+  held.updateWorldMatrix(true, false);
+  tip.copy(end).applyMatrix4(held.matrixWorld);
+  grip?.copy(end).multiplyScalar(0.22).applyMatrix4(held.matrixWorld);
+  return true;
+}
+
+/** Averages the vertices at the far end of the weapon's longest reach, in the weapon's own space. */
+function measureEmitter(held: THREE.Object3D): THREE.Vector3 {
+  held.updateWorldMatrix(true, true);
+  const toLocal = held.matrixWorld.clone().invert();
+  const m = new THREE.Matrix4();
+  const v = new THREE.Vector3();
+  const points: number[] = [];
+  held.traverse((o) => {
+    const pos = o instanceof THREE.Mesh ? (o.geometry as THREE.BufferGeometry).getAttribute('position') : null;
+    if (!pos) return;
+    m.multiplyMatrices(toLocal, o.matrixWorld);
+    const stride = Math.max(1, Math.floor(pos.count / 6000));
+    for (let i = 0; i < pos.count; i += stride) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m);
+      points.push(v.x, v.y, v.z);
+    }
+  });
+  if (!points.length) return new THREE.Vector3(0, 0.1, 0.4);
+  _emitterBox.setFromArray(points);
+  // Barrels run along +Z, hafts and blades along +Y
+  const axis = _emitterBox.max.z >= _emitterBox.max.y ? 2 : 1;
+  const far = _emitterBox.max.getComponent(axis);
+  const out = new THREE.Vector3();
+  let n = 0;
+  for (let i = 0; i < points.length; i += 3) {
+    if (points[i + axis] < far - 0.02) continue;
+    out.x += points[i];
+    out.y += points[i + 1];
+    out.z += points[i + 2];
+    n++;
+  }
+  return out.divideScalar(Math.max(1, n));
 }
 
 /**
@@ -3335,15 +3409,16 @@ export function animateMiniatureRig(
 
   // Compute unified straight-forward Aim/Shoot blend (locks rifles/heavy/pistols dead straight down +Z during Aim AND Shoot!)
   let shootAimEnv = 0;
-  if (actKind === 'shoot_rifle') {
-    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.09) * (1 - THREE.MathUtils.smoothstep(actU, 0.80, 1.0));
-  } else if (actKind === 'shoot_heavy') {
-    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.11) * (1 - THREE.MathUtils.smoothstep(actU, 0.78, 1.0));
-  } else if (actKind === 'shoot_pistol') {
-    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.09) * (1 - THREE.MathUtils.smoothstep(actU, 0.80, 1.0));
-  } else if (actKind === 'shoot_flamer') {
-    shootAimEnv = THREE.MathUtils.smoothstep(actU, 0, 0.11) * (1 - THREE.MathUtils.smoothstep(actU, 0.82, 1.0));
+  const isShooting = actKind === 'shoot_rifle' || actKind === 'shoot_heavy' || actKind === 'shoot_pistol' || actKind === 'shoot_flamer';
+  if (isShooting) {
+    // Weapon up during the lead-in, held through the burst, lowered over the last quarter second
+    shootAimEnv =
+      THREE.MathUtils.smoothstep(act.elapsed, 0, Math.max(0.05, act.lead * 0.7)) *
+      (1 - THREE.MathUtils.smoothstep(act.elapsed, Math.max(act.lead, act.duration - 0.24), act.duration));
   }
+  const settle = Math.exp(-(actKind === 'shoot_heavy' ? 8.5 : 12) * delta);
+  act.recoilRight *= settle;
+  act.recoilLeft *= settle;
   const aimData = base.aimJoints;
   const aimBlend = aimData ? Math.min(1, Math.max(aimW, shootAimEnv)) : 0;
 
@@ -3361,62 +3436,46 @@ export function animateMiniatureRig(
   }
 
   // 2. Exaggerated Dramatic 4-Phase Combat Choreography (Straight-Forward Aim Lock + Punchy Recoil & Follow-Through!)
+  if (isShooting) spinePitchOff += -THREE.MathUtils.clamp(act.pitch, -0.55, 0.55) * shootAimEnv;
   if (actKind === 'shoot_rifle') {
-    const inten = act.intensity;
-    const bursts = Math.max(1, act.burstCount);
-    const env = shootAimEnv;
-    let muzzleClimb = 0;
-    if (actU < 0.78) {
-      const bPhase = ((actU / 0.78) * bursts) % 1;
-      const sharpKick = Math.pow(Math.sin(Math.min(1, bPhase / 0.28) * Math.PI * 0.5), 0.65) * Math.exp(-Math.max(0, bPhase - 0.14) * 4.5);
-      muzzleClimb = sharpKick * inten;
-    }
-    // Straight-back shoulder recoil & crisp vertical muzzle climb layered cleanly atop exact +Z aimJoints!
-    hipsYOff += -0.024 * env - 0.018 * muzzleClimb;
-    spinePitchOff += -0.18 * muzzleClimb;
-    spineYawOff += -0.06 * muzzleClimb;
-    rShX += -0.18 * muzzleClimb;
-    lShX += -0.18 * muzzleClimb;
-    wRX += -0.24 * muzzleClimb;
-    headPitchOff += 0.06 * muzzleClimb;
-    clothShock = Math.max(clothShock, 1.08 * muzzleClimb + 0.28 * env);
+    const kick = act.recoilRight;
+    // Lean into the stock, then let each round push the shoulder back and the barrel up
+    hipsYOff += -0.03 * shootAimEnv - 0.014 * kick;
+    spinePitchOff += 0.06 * shootAimEnv - 0.13 * kick;
+    spineYawOff += -0.07 * kick;
+    rShX += -0.13 * kick;
+    lShX += -0.13 * kick;
+    wRX += -0.17 * kick;
+    headPitchOff += 0.05 * kick;
+    clothShock = Math.max(clothShock, 0.9 * kick + 0.24 * shootAimEnv);
   } else if (actKind === 'shoot_heavy') {
-    const inten = act.intensity;
-    const brace = shootAimEnv;
-    const shudder = actU < 0.84 ? Math.pow(Math.sin(actU * Math.PI * 8.0) * 0.5 + 0.5, 0.82) : 0;
-    hipsYOff += -0.056 * brace - 0.016 * shudder * inten;
-    spinePitchOff += -0.14 * brace - 0.14 * shudder * inten;
-    spineRollOff += Math.sin(actU * Math.PI * 11.0) * 0.062 * brace;
-    rShX += -0.16 * shudder * inten;
-    lShX += -0.16 * shudder * inten;
-    wRX += -0.22 * shudder * inten;
-    clothShock = Math.max(clothShock, 1.75 * brace * inten);
+    const kick = act.recoilRight;
+    const rattle = Math.sin(act.elapsed * 71) * Math.min(1, kick);
+    hipsYOff += -0.06 * shootAimEnv - 0.018 * kick;
+    spinePitchOff += 0.05 * shootAimEnv - 0.12 * kick;
+    spineRollOff += 0.035 * rattle;
+    spineYawOff += -0.05 * kick;
+    rShX += -0.11 * kick;
+    lShX += -0.11 * kick;
+    wRX += -0.13 * kick;
+    headPitchOff += 0.05 * kick;
+    clothShock = Math.max(clothShock, 1.2 * kick + 0.3 * shootAimEnv);
   } else if (actKind === 'shoot_pistol') {
-    const inten = act.intensity;
-    const aimSnap = shootAimEnv;
-    const pPhase = actU < 0.68 ? actU / 0.68 : 1;
-    const kick = actU < 0.68 ? Math.sin(Math.min(1, pPhase / 0.26) * Math.PI * 0.5) * Math.exp(-Math.max(0, pPhase - 0.16) * 4.2) : 0;
-    const dual = act.dualWield;
-    const altU = (actU - 0.22) / 0.62;
-    const altKick =
-      dual && altU > 0 && altU < 1
-        ? Math.sin(Math.min(1, altU / 0.26) * Math.PI * 0.5) * Math.exp(-Math.max(0, altU - 0.16) * 4.2)
-        : 0;
-    hipsYOff += -0.022 * aimSnap;
-    spinePitchOff += -0.14 * (kick + altKick * 0.8) * inten;
-    spineYawOff += (-0.16 * kick + 0.16 * altKick) * inten;
-    rShX += -0.44 * kick * inten;
-    rElbX += -0.22 * kick * inten;
-    wRX += -0.34 * kick * inten;
-    if (dual) {
-      lShX += -0.40 * altKick * inten;
-      lElbX += -0.20 * altKick * inten;
-      wLX += -0.32 * altKick * inten;
-    }
-    clothShock = Math.max(clothShock, 0.82 * (kick + altKick * 0.65));
+    const kick = act.recoilRight;
+    const altKick = act.recoilLeft;
+    hipsYOff += -0.022 * shootAimEnv;
+    spinePitchOff += -0.09 * (kick + altKick * 0.8);
+    spineYawOff += -0.13 * kick + 0.13 * altKick;
+    rShX += -0.36 * kick;
+    rElbX += -0.24 * kick;
+    wRX += -0.32 * kick;
+    lShX += -0.34 * altKick;
+    lElbX += -0.22 * altKick;
+    wLX += -0.3 * altKick;
+    clothShock = Math.max(clothShock, 0.8 * (kick + altKick * 0.65));
   } else if (actKind === 'shoot_flamer') {
     const env = shootAimEnv;
-    const sweep = Math.sin((actU - 0.12) * Math.PI * 1.45) * 0.42 * env;
+    const sweep = Math.sin((act.elapsed - act.lead) * 7) * 0.13 * env;
     hipsYOff += -0.036 * env;
     spinePitchOff += -0.05 * Math.abs(sweep);
     spineYawOff += sweep;
@@ -3700,7 +3759,7 @@ export function animateMiniatureRig(
     const combatImpulse =
       clothShock +
       (handle.lungeTimer > 0 ? 0.55 : 0) +
-      (handle.recoilTimer > 0 ? 0.4 : 0) +
+      Math.min(0.4, Math.max(handle.combatAction.recoilRight, handle.combatAction.recoilLeft) * 0.6) +
       (handle.flinchTimer > 0 ? 0.5 : 0);
 
     const clothBlend = 1 - Math.exp(-8.5 * delta);
@@ -3829,7 +3888,7 @@ export function animateMiniatureRig(
 
   if (motion?.skipLimbs && actKind === 'none' && aimW < 0.02) return;
 
-  const actionBlend = actKind !== 'none' ? 1 - Math.exp(-22 * delta) : blend;
+  const actionBlend = actKind !== 'none' ? 1 - Math.exp(-(isShooting ? 34 : 24) * delta) : blend;
 
   if (!isStanding && actKind !== 'ooa_collapse') {
     if (rig.tacticalStepGroup) rig.tacticalStepGroup.visible = false;
@@ -7305,25 +7364,6 @@ varying float vMiniWorldY;`
     group.add(aimRing);
 
     const fireGroup = new THREE.Group();
-    const flameOuterMat = new THREE.MeshBasicMaterial({
-      color: 0xf97316,
-      transparent: true,
-      opacity: 0.85,
-    });
-    const flameCoreMat = new THREE.MeshBasicMaterial({
-      color: 0xfef08a,
-      transparent: true,
-      opacity: 0.92,
-    });
-    for (let i = 0; i < 4; i++) {
-      const angle = (i / 4) * Math.PI * 2;
-      const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(0.14 + (i % 2) * 0.04, 0.58 + (i % 2) * 0.18, 14),
-        i === 0 ? flameCoreMat : flameOuterMat
-      );
-      cone.position.set(Math.cos(angle) * 0.16, 0.85 + (i % 2) * 0.14, Math.sin(angle) * 0.16);
-      fireGroup.add(cone);
-    }
     fireGroup.visible = false;
     group.add(fireGroup);
 
@@ -7384,7 +7424,6 @@ varying float vMiniWorldY;`
       targetPos: new THREE.Vector3(),
       targetFacing: fighter.facing,
       bobPhase: rng() * Math.PI * 2,
-      recoilTimer: 0,
       lungeDir: new THREE.Vector3(),
       lungeTimer: 0,
       flinchDir: new THREE.Vector3(),
@@ -7410,6 +7449,10 @@ varying float vMiniWorldY;`
         localHitX: 0,
         localHitZ: -1,
         dualWield: false,
+        lead: 0,
+        pitch: 0,
+        recoilRight: 0,
+        recoilLeft: 0,
       },
       aimWeight: 0,
       ooaCollapseTimer: 0,
@@ -7601,25 +7644,6 @@ varying float vMiniWorldY;`
     group.add(skAimRing);
 
     const skFireGroup = new THREE.Group();
-    const skFlameOuter = new THREE.MeshBasicMaterial({
-      color: 0xf97316,
-      transparent: true,
-      opacity: 0.85,
-    });
-    const skFlameCore = new THREE.MeshBasicMaterial({
-      color: 0xfef08a,
-      transparent: true,
-      opacity: 0.92,
-    });
-    for (let i = 0; i < 4; i++) {
-      const angle = (i / 4) * Math.PI * 2;
-      const cone = new THREE.Mesh(
-        new THREE.ConeGeometry(0.13 + (i % 2) * 0.04, 0.55 + (i % 2) * 0.18, 14),
-        i === 0 ? skFlameCore : skFlameOuter
-      );
-      cone.position.set(Math.cos(angle) * 0.14, 0.95 + (i % 2) * 0.14, Math.sin(angle) * 0.14);
-      skFireGroup.add(cone);
-    }
     skFireGroup.visible = false;
     group.add(skFireGroup);
 
@@ -7686,7 +7710,6 @@ varying float vMiniWorldY;`
       targetPos: new THREE.Vector3(),
       targetFacing: fighter.facing,
       bobPhase: rng() * Math.PI * 2,
-      recoilTimer: 0,
       lungeDir: new THREE.Vector3(),
       lungeTimer: 0,
       flinchDir: new THREE.Vector3(),
@@ -7712,6 +7735,10 @@ varying float vMiniWorldY;`
         localHitX: 0,
         localHitZ: -1,
         dualWield: false,
+        lead: 0,
+        pitch: 0,
+        recoilRight: 0,
+        recoilLeft: 0,
       },
       aimWeight: 0,
       ooaCollapseTimer: 0,
@@ -12872,25 +12899,6 @@ varying float vMiniWorldY;`
 
   // --- PERSISTENT BLAZE FLAME CLUSTER ---
   const fireGroup = new THREE.Group();
-  const flameOuterMat = new THREE.MeshBasicMaterial({
-    color: 0xf97316,
-    transparent: true,
-    opacity: 0.85,
-  });
-  const flameCoreMat = new THREE.MeshBasicMaterial({
-    color: 0xfef08a,
-    transparent: true,
-    opacity: 0.92,
-  });
-  for (let i = 0; i < 4; i++) {
-    const angle = (i / 4) * Math.PI * 2;
-    const cone = new THREE.Mesh(
-      new THREE.ConeGeometry(0.13 + (i % 2) * 0.04, 0.55 + (i % 2) * 0.18, 14),
-      i === 0 ? flameCoreMat : flameOuterMat
-    );
-    cone.position.set(Math.cos(angle) * 0.14, 0.95 + (i % 2) * 0.14, Math.sin(angle) * 0.14);
-    fireGroup.add(cone);
-  }
   fireGroup.visible = false;
   group.add(fireGroup);
 
@@ -12959,7 +12967,6 @@ varying float vMiniWorldY;`
     targetPos: new THREE.Vector3(),
     targetFacing: fighter.facing,
     bobPhase: rng() * Math.PI * 2,
-    recoilTimer: 0,
     lungeDir: new THREE.Vector3(),
     lungeTimer: 0,
     flinchDir: new THREE.Vector3(),
@@ -12985,6 +12992,10 @@ varying float vMiniWorldY;`
       localHitX: 0,
       localHitZ: -1,
       dualWield: false,
+      lead: 0,
+      pitch: 0,
+      recoilRight: 0,
+      recoilLeft: 0,
     },
     aimWeight: 0,
     ooaCollapseTimer: 0,
