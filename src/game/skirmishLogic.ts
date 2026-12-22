@@ -10501,6 +10501,7 @@ export function executeShootBarrel(
       lastVfx: {
         id: `vfx_bmiss_${Date.now()}`,
         type: 'miss',
+        attackerId: fighter.id,
         from: { x: fighter.x, y: fighter.elevation, z: fighter.z },
         to: { x: bx, y: barrelTile.elevation, z: bz },
         color: 0xf97316,

@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getBiomeProfile } from '../data/biomes';
-import { ArenaBlueprint, SkirmishFighter, SkirmishState, SkirmishVfxEvent } from '../types/game';
+import { CombatVfx, shotLook, type ShotLook } from './combatVfx';
+import { TILE, createSpriteTexture } from './vfxParticles';
+import { ArenaBlueprint, SkirmishFighter, SkirmishState, SkirmishVfxEvent, Weapon } from '../types/game';
 import {
   animateConditionVisuals,
   animateMiniatureRig,
@@ -12,6 +14,8 @@ import {
   MiniatureHandle,
   MiniatureMotionInput,
   refreshMiniatureEquipment,
+  getWeaponEmitter,
+  kickMiniatureRecoil,
   triggerMiniatureCombatAction,
   updateMiniatureStatusPlate,
 } from './miniatures';
@@ -90,18 +94,19 @@ interface ActiveVfxItem {
   expandRate?: number;
   spinSpeed?: number;
   spinAxis?: 'x' | 'y' | 'z';
-  spinRate?: number;
-  targetOpacity?: number;
-  maxOpacity?: number;
-  fadeInFrac?: number;
   isSprite?: boolean;
   isCallout?: boolean;
-  isVolumetric?: boolean;
-  sharedTex?: boolean;
-  baseScale?: number;
   baseWidth?: number;
   baseHeight?: number;
-  startScale?: number;
+}
+
+export interface CombatVfxOptions {
+  replay?: boolean;
+  skipCamera?: boolean;
+  /** Called when the trigger is pulled or the swing starts. Null when the attack has no burst to describe. */
+  onFire?: (burst: { rounds: number; interval: number } | null) => void;
+  /** Called when the attack lands. */
+  onImpact?: () => void;
 }
 
 interface ActiveMovePath {
@@ -119,8 +124,10 @@ const _vec3B = new THREE.Vector3();
 const _vec3C = new THREE.Vector3();
 const _vec3Dir = new THREE.Vector3();
 const _vec3Mid = new THREE.Vector3();
+/** Peak glow of a struck miniature. Low enough that its paint stays readable. */
+const RIM_FLASH = 0.035;
 const _pointerNdc = new THREE.Vector2();
-const _upVec = new THREE.Vector3(0, 1, 0);
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const _quat = new THREE.Quaternion();
 
 function createFloatingCalloutTexture(
@@ -394,81 +401,6 @@ function createChemPoolTexture(maxAnisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
-function createVolumetricCloudTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, size, size);
-    // Layered off-center soft radial lobes for organic turbulent volumetric cloud wisps
-    const lobes = [
-      [64, 64, 52, 0.34],
-      [48, 56, 38, 0.28],
-      [80, 58, 36, 0.26],
-      [62, 46, 34, 0.25],
-      [52, 76, 36, 0.25],
-      [78, 74, 34, 0.24],
-      [40, 66, 28, 0.2],
-      [88, 66, 26, 0.19],
-      [64, 84, 30, 0.2],
-      [66, 62, 24, 0.28],
-    ];
-    for (const [x, y, r, alpha] of lobes) {
-      const grad = ctx.createRadialGradient(x, y, r * 0.08, x, y, r);
-      grad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
-      grad.addColorStop(0.45, `rgba(240, 244, 248, ${alpha * 0.62})`);
-      grad.addColorStop(0.78, `rgba(215, 224, 234, ${alpha * 0.22})`);
-      grad.addColorStop(1, 'rgba(200, 212, 224, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createVolumetricFireTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, size, size);
-    // Turbulent outer flame corona lobes
-    const lobes = [
-      [64, 64, 56, 0.42],
-      [52, 54, 36, 0.32],
-      [78, 56, 34, 0.3],
-      [62, 44, 32, 0.34],
-      [56, 76, 32, 0.26],
-      [74, 74, 30, 0.25],
-      [64, 60, 26, 0.55],
-    ];
-    for (const [x, y, r, alpha] of lobes) {
-      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
-      grad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
-      grad.addColorStop(0.32, `rgba(255, 246, 220, ${alpha * 0.78})`);
-      grad.addColorStop(0.68, `rgba(255, 210, 160, ${alpha * 0.32})`);
-      grad.addColorStop(1, 'rgba(255, 160, 100, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 function createVolumetricEmberTexture(): THREE.CanvasTexture {
   const size = 64;
   const canvas = document.createElement('canvas');
@@ -551,10 +483,10 @@ export class NecromundaEngine {
   private scarsList: THREE.Object3D[] = [];
   private showPlates = true;
   private activeVfx: ActiveVfxItem[] = [];
-  private vfxFlashLight: THREE.PointLight;
-  private vfxFlashLife = 0;
-  private vfxFlashMax = 0.28;
-  private vfxFlashIntensity = 0;
+  private readonly vfx: CombatVfx;
+  /** Fighters whose new wounds and posture stay hidden until the shot that caused them has landed. */
+  private readonly impactHolds = new Set<string>();
+  private readonly changedInSync = new Map<string, SkirmishFighter>();
   private shakeIntensity = 0;
   private hitStopTimer = 0;
   private slowMoTimer = 0;
@@ -602,8 +534,7 @@ export class NecromundaEngine {
   private cameraTrackFighterId: string | null = null;
   private lookTarget: { fighterId: string; worldPos: THREE.Vector3 } | null = null;
   private overwatchPulseMats: THREE.MeshBasicMaterial[] = [];
-  private volSmokeTex!: THREE.CanvasTexture;
-  private volFireTex!: THREE.CanvasTexture;
+  private volSmokeTex!: THREE.Texture;
   private volEmberTex!: THREE.CanvasTexture;
   private scorchDecalTex!: THREE.CanvasTexture;
   private plasmaScarTex!: THREE.CanvasTexture;
@@ -778,9 +709,11 @@ export class NecromundaEngine {
     this.buildVolumetricLighting(arena);
 
     // Pooled dynamic combat flash light (zero shader recompile during combat)
-    this.vfxFlashLight = new THREE.PointLight(0xffaa33, 0, 14, 1.5);
-    this.vfxFlashLight.position.set(0, 2, 0);
-    this.scene.add(this.vfxFlashLight);
+    const flashLight = new THREE.PointLight(0xffaa33, 0, 14, 1.5);
+    flashLight.position.set(0, 2, 0);
+    this.scene.add(flashLight);
+    const touchDevice = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+    this.vfx = new CombatVfx(flashLight, this.isSoftwareGl ? 0.5 : touchDevice ? 0.75 : 1);
 
     // 6. Procedural Textures, Volumetric VFX Maps & Terrain
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -789,8 +722,7 @@ export class NecromundaEngine {
       bottom: biome.signBottom,
       borderHex: biome.swatchHex,
     });
-    this.volSmokeTex = createVolumetricCloudTexture();
-    this.volFireTex = createVolumetricFireTexture();
+    this.volSmokeTex = createSpriteTexture(TILE.smokeA);
     this.volEmberTex = createVolumetricEmberTexture();
     this.scorchDecalTex = createScorchCraterTexture(maxAniso);
     this.plasmaScarTex = createPlasmaBurnTexture(maxAniso);
@@ -829,6 +761,7 @@ export class NecromundaEngine {
     this.scene.add(this.hazardsGroup);
     this.scene.add(this.volumetricBeamsGroup);
     this.scene.add(this.vfxGroup);
+    this.scene.add(this.vfx.group);
 
     // Pooled corrosive Acid Rain streak particle system (hidden unless acidRainActive)
     const rainCount = this.isSoftwareGl ? 180 : 420;
@@ -1018,7 +951,7 @@ export class NecromundaEngine {
       beam.position.copy(mid);
       // Cylinder +Y points from p1 (bottom) toward p0 (top) so UV.y = 1 is at light source
       const axisUp = p0.clone().sub(p1).normalize();
-      beam.quaternion.setFromUnitVectors(_upVec, axisUp);
+      beam.quaternion.setFromUnitVectors(UP_AXIS, axisUp);
       beam.renderOrder = 3;
       this.volumetricBeamsGroup.add(beam);
       this.volumetricBeamUniforms.push({ uTime, uOpacity, baseOpacity: spec.opacity });
@@ -1076,8 +1009,11 @@ export class NecromundaEngine {
     return this.moveQueues.size > 0;
   }
 
-  public hasActiveCombatVfx(): boolean {
-    return this.activeVfx.length > 0;
+  private attacksPlaying = 0;
+
+  /** True from the start of an attack until its hit or miss has been shown. */
+  public isAttackPlaying(): boolean {
+    return this.attacksPlaying > 0;
   }
 
   public setCameraTrackFighter(fighterId: string | null) {
@@ -1470,7 +1406,7 @@ export class NecromundaEngine {
           map: this.volSmokeTex,
           color: smokeTints[idx % smokeTints.length],
           transparent: true,
-          opacity: op,
+          opacity: 0,
           depthWrite: false,
           rotation: (idx * 1.37) % (Math.PI * 2),
         });
@@ -1479,6 +1415,7 @@ export class NecromundaEngine {
         puff.scale.set(scale, scale, 1);
         puff.userData = {
           baseY: py,
+          baseOpacity: op,
           spinRate: (idx % 2 === 0 ? 1 : -1) * (0.14 + (idx % 4) * 0.055),
           bobPhase: idx * 0.85,
         };
@@ -1495,6 +1432,10 @@ export class NecromundaEngine {
       grp.add(smokeProxy);
       this.smokeInspectProxies.set(cloud.id, smokeProxy);
 
+      // The bank stays hidden until its canister lands, then billows out
+      grp.userData.wait = 2;
+      grp.userData.grown = 0;
+      grp.scale.setScalar(0.3);
       this.smokeGroup.add(grp);
       this.smokeMeshes.set(cloud.id, grp);
     });
@@ -2060,17 +2001,10 @@ export class NecromundaEngine {
     next.currentPivotZ = old.currentPivotZ;
     next.currentRoll = old.currentRoll;
     next.bobPhase = old.bobPhase;
-    next.recoilTimer = old.recoilTimer;
     next.lungeTimer = old.lungeTimer;
     next.flinchTimer = old.flinchTimer;
     next.stepDustAccum = old.stepDustAccum;
-    next.combatAction.kind = old.combatAction.kind;
-    next.combatAction.elapsed = old.combatAction.elapsed;
-    next.combatAction.duration = old.combatAction.duration;
-    next.combatAction.intensity = old.combatAction.intensity;
-    next.combatAction.localHitX = old.combatAction.localHitX;
-    next.combatAction.localHitZ = old.combatAction.localHitZ;
-    next.combatAction.burstCount = old.combatAction.burstCount;
+    Object.assign(next.combatAction, old.combatAction);
     next.aimWeight = old.aimWeight;
     next.ooaCollapseTimer = old.ooaCollapseTimer;
     next.lastCondition = old.lastCondition;
@@ -2116,6 +2050,8 @@ export class NecromundaEngine {
   }
 
   public syncFighters(fighters: SkirmishFighter[], selectedFighterId: string | null) {
+    const before = new Map(this.lastSyncedFighterMap);
+    this.changedInSync.clear();
     this.selectedFighterId = selectedFighterId;
     this.lastSyncedFighters = fighters;
     this.lastSyncedFighterMap.clear();
@@ -2142,60 +2078,10 @@ export class NecromundaEngine {
         this.fightersGroup.add(handle.group);
         this.miniatures.set(f.id, handle);
       }
-
-      const prevCond = handle.lastCondition;
-      const isOoa = f.condition === 'out_of_action';
-      if (isOoa) {
-        if (prevCond && prevCond !== 'out_of_action') {
-          // Dramatic 0.65s tabletop collapse before removing miniature from the board
-          handle.ooaCollapseTimer = Math.max(handle.ooaCollapseTimer, 0.65);
-          if (handle.combatAction.kind !== 'ooa_collapse') {
-            triggerMiniatureCombatAction(handle, 'ooa_collapse', { intensity: 1.15 });
-          }
-          handle.targetTilt = handle.customRig?.isNonHumanoid ? 0 : -Math.PI * 0.48;
-          handle.targetPivotY = handle.customRig?.isNonHumanoid ? 0.11 : 0.22;
-          handle.targetPivotZ = handle.customRig?.isNonHumanoid ? 0 : 0.48;
-          handle.targetRoll = handle.customRig?.isNonHumanoid ? 0 : 0.25;
-          handle.selectRing.visible = false;
-          handle.aimRing.visible = false;
-          handle.statusRing.visible = false;
-          handle.statusPlate.visible = false;
-          handle.conditionVisuals.pinnedGroup.visible = false;
-          handle.conditionVisuals.injuredGroup.visible = false;
-          handle.conditionVisuals.stunGroup.visible = false;
-          handle.conditionVisuals.webbedGroup.visible = false;
-          handle.conditionVisuals.blindGroup.visible = false;
-          handle.conditionVisuals.insaneGroup.visible = false;
-          handle.conditionVisuals.sentryCone.visible = false;
-          handle.woundPips.forEach((pip) => {
-            pip.visible = false;
-          });
-        }
-        handle.lastCondition = 'out_of_action';
-        handle.group.visible = handle.ooaCollapseTimer > 0;
-        return;
-      }
-
-      if (prevCond && prevCond !== f.condition) {
-        if (
-          prevCond === 'standing' &&
-          (f.condition === 'pinned' || f.condition === 'seriously_injured')
-        ) {
-          triggerMiniatureCombatAction(handle, 'knockdown', {
-            intensity: f.condition === 'seriously_injured' ? 1.25 : 0.95,
-          });
-        } else if (
-          (prevCond === 'pinned' || prevCond === 'seriously_injured') &&
-          f.condition === 'standing'
-        ) {
-          triggerMiniatureCombatAction(handle, 'stand_up', { intensity: 1.0 });
-        }
-      }
-
-      handle.ooaCollapseTimer = 0;
-      handle.lastCondition = f.condition;
-      handle.group.visible = true;
-      this.applyFighterSyncVisuals(handle, f, selectedFighterId);
+      const old = before.get(f.id);
+      if (old && old !== f) this.changedInSync.set(f.id, old);
+      if (this.impactHolds.has(f.id)) return;
+      this.syncFighterState(handle, f);
     });
 
     // Remove stale fighters if arena reset
@@ -2206,6 +2092,83 @@ export class NecromundaEngine {
         this.miniatures.delete(id);
       }
     });
+  }
+
+  /** Applies a fighter's rules state (condition, wounds, position) to its miniature. */
+  private syncFighterState(handle: MiniatureHandle, f: SkirmishFighter) {
+    const prevCond = handle.lastCondition;
+    const isOoa = f.condition === 'out_of_action';
+    if (isOoa) {
+      if (prevCond && prevCond !== 'out_of_action') {
+        // Dramatic 0.65s tabletop collapse before removing miniature from the board
+        handle.ooaCollapseTimer = Math.max(handle.ooaCollapseTimer, 0.65);
+        if (handle.combatAction.kind !== 'ooa_collapse') {
+          triggerMiniatureCombatAction(handle, 'ooa_collapse', { intensity: 1.15 });
+        }
+        handle.targetTilt = handle.customRig?.isNonHumanoid ? 0 : -Math.PI * 0.48;
+        handle.targetPivotY = handle.customRig?.isNonHumanoid ? 0.11 : 0.22;
+        handle.targetPivotZ = handle.customRig?.isNonHumanoid ? 0 : 0.48;
+        handle.targetRoll = handle.customRig?.isNonHumanoid ? 0 : 0.25;
+        handle.selectRing.visible = false;
+        handle.aimRing.visible = false;
+        handle.statusRing.visible = false;
+        handle.statusPlate.visible = false;
+        handle.conditionVisuals.pinnedGroup.visible = false;
+        handle.conditionVisuals.injuredGroup.visible = false;
+        handle.conditionVisuals.stunGroup.visible = false;
+        handle.conditionVisuals.webbedGroup.visible = false;
+        handle.conditionVisuals.blindGroup.visible = false;
+        handle.conditionVisuals.insaneGroup.visible = false;
+        handle.conditionVisuals.sentryCone.visible = false;
+        handle.woundPips.forEach((pip) => {
+          pip.visible = false;
+        });
+      }
+      handle.lastCondition = 'out_of_action';
+      handle.group.visible = handle.ooaCollapseTimer > 0;
+      return;
+    }
+
+    if (prevCond && prevCond !== f.condition) {
+      if (
+        prevCond === 'standing' &&
+        (f.condition === 'pinned' || f.condition === 'seriously_injured')
+      ) {
+        triggerMiniatureCombatAction(handle, 'knockdown', {
+          intensity: f.condition === 'seriously_injured' ? 1.25 : 0.95,
+        });
+      } else if (
+        (prevCond === 'pinned' || prevCond === 'seriously_injured') &&
+        f.condition === 'standing'
+      ) {
+        triggerMiniatureCombatAction(handle, 'stand_up', { intensity: 1.0 });
+      }
+    }
+
+    handle.ooaCollapseTimer = 0;
+    handle.lastCondition = f.condition;
+    handle.group.visible = true;
+    this.applyFighterSyncVisuals(handle, f, this.selectedFighterId);
+  }
+
+  /** Puts a fighter back to how it stood before the current attack until `releaseImpact` is called. */
+  private holdImpact(id: string, old: SkirmishFighter) {
+    const handle = this.miniatures.get(id);
+    if (!handle || old.condition === 'out_of_action') return;
+    this.impactHolds.add(id);
+    handle.lastCondition = old.condition;
+    handle.ooaCollapseTimer = 0;
+    handle.combatAction.kind = 'none';
+    handle.group.visible = true;
+    handle.statusRing.visible = true;
+    this.applyFighterSyncVisuals(handle, old, this.selectedFighterId);
+  }
+
+  private releaseImpact(id: string) {
+    if (!this.impactHolds.delete(id)) return;
+    const handle = this.miniatures.get(id);
+    const f = this.lastSyncedFighterMap.get(id);
+    if (handle && f) this.syncFighterState(handle, f);
   }
 
   public setModelDetail(pref: ModelDetailPref) {
@@ -2454,7 +2417,7 @@ export class NecromundaEngine {
             })
           );
           seg.position.lerpVectors(_vec3A, _vec3B, frac);
-          _quat.setFromUnitVectors(_upVec, _vec3Dir);
+          _quat.setFromUnitVectors(UP_AXIS, _vec3Dir);
           seg.quaternion.copy(_quat);
           this.previewGroup.add(seg);
         }
@@ -2471,7 +2434,7 @@ export class NecromundaEngine {
         );
         _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
         beam.position.copy(_vec3Mid);
-        _quat.setFromUnitVectors(_upVec, _vec3Dir);
+        _quat.setFromUnitVectors(UP_AXIS, _vec3Dir);
         beam.quaternion.copy(_quat);
         this.previewGroup.add(beam);
       }
@@ -3002,117 +2965,9 @@ export class NecromundaEngine {
     this.activeVfx.push({ obj: mesh, ...opts });
   }
 
-  private spawnVolumetricPuff(opts: {
-    pos: THREE.Vector3;
-    kind: 'fire' | 'smoke' | 'ember';
-    color: number;
-    baseScale: number;
-    expandRate: number;
-    life: number;
-    delay?: number;
-    velocity?: THREE.Vector3;
-    gravity?: number;
-    drag?: number;
-    maxOpacity?: number;
-    fadeInFrac?: number;
-    spinRate?: number;
-    additive?: boolean;
-  }) {
-    const tex =
-      opts.kind === 'fire'
-        ? this.volFireTex
-        : opts.kind === 'ember'
-        ? this.volEmberTex
-        : this.volSmokeTex;
-    const mat = new THREE.SpriteMaterial({
-      map: tex,
-      color: opts.color,
-      transparent: true,
-      opacity: 0,
-      blending: opts.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-      depthWrite: false,
-      rotation: Math.random() * Math.PI * 2,
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.position.copy(opts.pos);
-    sprite.scale.set(opts.baseScale, opts.baseScale, 1);
-    this.addVfxMesh(sprite, {
-      life: opts.life,
-      maxLife: opts.life,
-      delay: opts.delay,
-      velocity: opts.velocity,
-      gravity: opts.gravity,
-      drag: opts.drag,
-      expandRate: opts.expandRate,
-      spinRate: opts.spinRate ?? (Math.random() - 0.5) * 2.4,
-      maxOpacity: opts.maxOpacity ?? (opts.additive ? 0.92 : 0.62),
-      fadeInFrac: opts.fadeInFrac ?? 0.14,
-      isVolumetric: true,
-      sharedTex: true,
-      baseScale: opts.baseScale,
-    });
-  }
-
-  private spawnSparkShower(
-    origin: THREE.Vector3,
-    count: number,
-    color: number,
-    speed: number,
-    upwardBias = 2.4,
-    size = 0.08
-  ) {
-    for (let i = 0; i < count; i++) {
-      const geo = new THREE.BoxGeometry(size, size * 0.55, size * 2.2);
-      const mat = new THREE.MeshBasicMaterial({
-        color: i % 3 === 0 ? 0xffffff : color,
-        transparent: true,
-        opacity: 1,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const spark = new THREE.Mesh(geo, mat);
-      spark.position.copy(origin);
-      const theta = Math.random() * Math.PI * 2;
-      const spread = (0.4 + Math.random() * 0.9) * speed;
-      const vel = new THREE.Vector3(
-        Math.cos(theta) * spread,
-        upwardBias * (0.5 + Math.random() * 0.9),
-        Math.sin(theta) * spread
-      );
-      spark.lookAt(origin.clone().add(vel));
-      this.addVfxMesh(spark, {
-        life: 0.42 + Math.random() * 0.28,
-        maxLife: 0.65,
-        velocity: vel,
-        gravity: 9.5,
-      });
-    }
-  }
-
-  private spawnShockwaveRing(
-    center: THREE.Vector3,
-    color: number,
-    baseRadius: number,
-    expandRate: number,
-    duration = 0.55,
-    tiltX = Math.PI / 2
-  ) {
-    const ringGeo = new THREE.TorusGeometry(baseRadius, baseRadius * 0.14, 8, 24);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.copy(center);
-    ring.rotation.x = tiltX;
-    this.addVfxMesh(ring, {
-      life: duration,
-      maxLife: duration,
-      expandRate,
-    });
+  /** Expanding ring lying on the ground plane at `center`. */
+  private spawnShockwaveRing(center: THREE.Vector3, color: number, baseRadius: number, expandRate: number, duration = 0.55) {
+    this.vfx.groundRing(center, color, baseRadius, baseRadius * (1 + expandRate), duration);
   }
 
   private spawnFloatingCallout(
@@ -3194,7 +3049,8 @@ export class NecromundaEngine {
       if (!m) return;
       const mats = Array.isArray(m) ? m : [m];
       for (const mat of mats) {
-        if (mat instanceof THREE.MeshStandardMaterial && !seen.has(mat)) {
+        // Weapon paint is shared between fighters, and lamps already glow, so neither lights up
+        if (mat instanceof THREE.MeshStandardMaterial && !mat.userData.shared && mat.emissive.getHex() === 0 && !seen.has(mat)) {
           seen.add(mat);
           saved.push({
             mat,
@@ -3202,7 +3058,7 @@ export class NecromundaEngine {
             intensity: mat.emissiveIntensity,
           });
           mat.emissive.setHex(colorHex);
-          mat.emissiveIntensity = 1.65;
+          mat.emissiveIntensity = RIM_FLASH;
         }
       }
     });
@@ -3211,19 +3067,234 @@ export class NecromundaEngine {
     }
   }
 
-  public spawnVfx(
+  /**
+   * Plays a combat event. The attacker brings the weapon up, each shot leaves the real muzzle, and the result
+   * (wounds, reactions, callouts, camera kick) appears when the shot lands. `onFire` and `onImpact` let the
+   * caller line sounds up with both moments.
+   */
+  public spawnVfx(ev: SkirmishVfxEvent, opts?: CombatVfxOptions) {
+    const src = tileToWorld(ev.from.x, ev.from.z, ev.from.y, this.arena).setY(ev.from.y * ELEVATION_STEP + 1.08);
+    const ground = this.fighterWorldPos(ev.to.x, ev.to.z, ev.to.y);
+    const hitAt = ground.clone().setY(ground.y + 0.86);
+    const atk = ev.attackerId ? this.miniatures.get(ev.attackerId) : undefined;
+    const isBlast = Boolean(ev.isBlast || (ev.type === 'explosion' && ev.attackerId));
+    const travels = Math.hypot(ev.to.x - ev.from.x, ev.to.z - ev.from.z) > 0.3;
+    const frameCamera = () => {
+      if (!opts?.skipCamera) this.playCinematicAction(ev, { force: Boolean(opts?.replay), returnAfter: !opts?.replay });
+    };
+
+    // Rules results that nobody shot or swung for: traps, falls, powers on oneself, status changes
+    if (!atk || !ev.attackerId || !travels) {
+      this.playUnattackedEffect(ev, src, hitAt, ground);
+      opts?.onFire?.(null);
+      this.resolveVfx(ev, opts, src, hitAt, ground);
+      frameCamera();
+      return;
+    }
+
+    // Everyone this event changed keeps standing as they were until the hit arrives
+    const held: string[] = [];
+    if (!opts?.replay) {
+      this.changedInSync.forEach((old, id) => {
+        const now = this.lastSyncedFighterMap.get(id);
+        if (id === ev.attackerId || !now || this.impactHolds.has(id)) return;
+        const struck = id === ev.targetId || now.condition !== old.condition || now.currentWounds !== old.currentWounds || now.onFire !== old.onFire;
+        if (!struck) return;
+        this.holdImpact(id, old);
+        if (this.impactHolds.has(id)) held.push(id);
+      });
+      this.changedInSync.clear();
+    }
+    this.attacksPlaying++;
+    let resolved = false;
+    const resolve = () => {
+      if (resolved) return;
+      resolved = true;
+      this.attacksPlaying--;
+      held.forEach((id) => this.releaseImpact(id));
+      this.resolveVfx(ev, opts, src, hitAt, ground);
+    };
+
+    const begin = () => {
+      frameCamera();
+      this.playAttack(ev, opts, atk, isBlast, src, hitAt, ground, resolve);
+    };
+    // A charging fighter finishes the run before swinging
+    const arrived = () => !this.moveQueues.has(ev.attackerId!) && atk.group.position.distanceToSquared(atk.targetPos) < 0.09;
+    if (opts?.replay || arrived()) begin();
+    else this.vfx.after(0, begin, arrived);
+  }
+
+  /** The weapon that caused an event, in the form its visuals need. */
+  private eventWeapon(ev: SkirmishVfxEvent): Weapon | undefined {
+    const f = this.lastSyncedFighterMap.get(ev.attackerId ?? '');
+    if (!f || ev.isWyrd) return undefined;
+    const held = f.weapons.find((w) => w.id === f.selectedWeaponId) ?? f.weapons[0];
+    const named = f.weapons.find((w) => w.name === ev.weaponName);
+    const match = named ?? (ev.weaponVisual && held?.visualType !== ev.weaponVisual ? f.weapons.find((w) => w.visualType === ev.weaponVisual) : undefined) ?? held;
+    // A combi-weapon firing its second barrel looks like that barrel, not like the main one
+    if (match && ev.weaponVisual && match.visualType !== ev.weaponVisual) return { ...match, id: '', visualType: ev.weaponVisual };
+    return match;
+  }
+
+  private playAttack(
     ev: SkirmishVfxEvent,
-    opts?: { replay?: boolean; skipCamera?: boolean }
+    opts: CombatVfxOptions | undefined,
+    atk: MiniatureHandle,
+    isBlast: boolean,
+    src: THREE.Vector3,
+    hitAt: THREE.Vector3,
+    ground: THREE.Vector3,
+    resolve: () => void
   ) {
-    tileToWorld(ev.from.x, ev.from.z, ev.from.y, this.arena, _vec3A);
-    tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena, _vec3B);
-    _vec3A.y += 1.08;
-    _vec3B.y += 0.96;
+    const weapon = this.eventWeapon(ev);
+    const visual = ev.weaponVisual ?? weapon?.visualType ?? 'bolter';
+    const isMelee = ev.type === 'melee' || Boolean(ev.isExecution) || (visual === 'blade' || visual === 'heavyaxe');
+    const joints = atk.poseRig?.baseJoints;
+    const inPlace = Math.hypot(atk.group.position.x - src.x, atk.group.position.z - src.z) < 1.2;
+    const from = inPlace ? atk.group.position : src;
+    const dir = new THREE.Vector3().subVectors(hitAt, from).setY(0).normalize();
 
-    _vec3Dir.subVectors(_vec3B, _vec3A);
-    const dist = Math.max(0.25, _vec3Dir.length());
-    _vec3Dir.normalize();
+    // Turn to face, and give a big turn or a camera move time to finish before the trigger is pulled
+    const facing = Math.atan2(dir.x, dir.z);
+    const turn = Math.abs(Math.atan2(Math.sin(facing - atk.group.rotation.y), Math.cos(facing - atk.group.rotation.y)));
+    if (inPlace) atk.targetFacing = facing;
+    const camera = !opts?.skipCamera && (this.cinematicCamEnabled || opts?.replay);
+    const pace = this.animSpeed === 2 ? 0.6 : 1;
+    const settle = (Math.min(0.2, Math.max(0, turn - 0.25) * 0.09) + (camera ? 0.2 : 0)) * pace;
 
+    if (isMelee) {
+      const heavy = visual === 'heavyaxe' || Boolean(joints?.isTwoHanded);
+      const kind = joints?.isPolearm ? 'melee_thrust' : heavy ? 'melee_heavy' : 'melee_slash';
+      const contact = heavy && !joints?.isPolearm ? 0.33 : 0.24;
+      const traits = weapon?.traits ?? [];
+      const powered = /power|shock|arc_|force|thunder/.test(weapon?.id ?? '') || traits.includes('Shock');
+      const color = ev.color === 0xe89b2d ? (powered ? 0x7cc8ff : 0xffe2b8) : ev.color;
+      this.vfx.after(settle, () => {
+        triggerMiniatureCombatAction(atk, kind, { intensity: ev.isCrit ? 1.25 : 1 });
+        this.vfx.bladeTrail((grip, tip) => getWeaponEmitter(atk, false, tip, grip), contact * 0.5, contact + 0.09, color);
+        opts?.onFire?.(null);
+      });
+      this.vfx.after(settle + contact - 0.14, () => {
+        atk.lungeDir.copy(dir);
+        atk.lungeTimer = 0.28;
+      });
+      this.vfx.after(settle + contact, () => {
+        const missed = Boolean(ev.isMiss || (!ev.hitCount && ev.type === 'melee' && ev.label === 'MISS'));
+        if (!missed) {
+          this.vfx.clash(hitAt.clone().addScaledVector(dir, -0.24), dir, color, {
+            heavy, powered, saved: ev.type !== 'ooa' && !ev.damage && ev.label === 'PARRIED / SAVED', chain: /chain|evisc|saw|rock_cutter/.test(weapon?.id ?? ''), floor: ground.y,
+          });
+        }
+        resolve();
+      });
+      return;
+    }
+
+    let look: ShotLook = shotLook(weapon, ev.isWyrd && visual === 'web' ? 'plasma' : visual, ev.color);
+    if (ev.isWyrd) look = { ...look, color: ev.color, casing: false };
+    if (this.animSpeed === 2) look = { ...look, lead: look.lead * 0.75 };
+    const lead = settle + look.lead;
+    const thrown = look.kind === 'throw' || Boolean(ev.isWyrd);
+    const rise = hitAt.y - (from.y + 1.05);
+    const pitch = Math.atan2(rise, Math.max(0.6, Math.hypot(hitAt.x - from.x, hitAt.z - from.z)));
+
+    if (thrown) {
+      this.vfx.after(Math.max(0, lead - 0.27), () => triggerMiniatureCombatAction(atk, 'throw_grenade', { intensity: 1 }));
+    } else {
+      const kind =
+        look.kind === 'flame' ? 'shoot_flamer'
+        : joints?.isHeavy || weapon?.category === 'Heavy' ? 'shoot_heavy'
+        : weapon?.category === 'Pistol' || !joints?.isTwoHanded ? 'shoot_pistol'
+        : 'shoot_rifle';
+      const burst = look.kind === 'flame' ? 0.7 : look.kind === 'web' || look.kind === 'melta' || look.kind === 'arc' ? 0.3 : (look.rounds - 1) * look.interval;
+      const total = lead + burst + 0.46;
+      triggerMiniatureCombatAction(atk, kind, { lead, pitch, duration: total, burstCount: look.rounds, intensity: ev.isCrit ? 1.18 : 1 });
+      if (ev.isJammed) this.vfx.after(total, () => triggerMiniatureCombatAction(atk, 'jam_clear'));
+    }
+
+    // Pistols in both hands take turns
+    const offhand = this.lastSyncedFighterMap.get(ev.attackerId!)?.weapons.some((w) => w.category === 'Pistol' && w.id !== weapon?.id);
+    const paired = Boolean(offhand && weapon?.category === 'Pistol' && joints?.holdingOffhand && !joints.hasShield);
+    const muzzle = (shot: number, out: THREE.Vector3) => {
+      if (inPlace && thrown) return atk.weaponMountLeft.getWorldPosition(out);
+      if (inPlace && getWeaponEmitter(atk, paired && shot % 2 === 1, out)) return out;
+      return out.copy(from).addScaledVector(dir, 0.55).setY(from.y + 1);
+    };
+    const decisive = ev.type === 'ooa' ? Math.min(look.rounds - 1, 3) : 0;
+    const missed = Boolean(ev.isMiss || ev.type === 'miss');
+    this.vfx.fire({
+      look: { ...look, lead },
+      muzzle,
+      target: hitAt,
+      targetFloor: ground.y,
+      shooterFloor: from.y,
+      miss: missed,
+      saved: Boolean(ev.isSaved),
+      detonates: isBlast,
+      onShot: (shot) => {
+        if (shot === 0) opts?.onFire?.({ rounds: look.rounds, interval: look.interval });
+        // The barrel jumps just after the flash, so the flash is seen at its mouth
+        if (!thrown) this.vfx.after(0.03, () => kickMiniatureRecoil(atk, look.kick, paired && shot % 2 === 1));
+        if (look.kick > 1 && !this.reducedMotion) this.shakeIntensity = Math.max(this.shakeIntensity, 0.05 * look.kick);
+      },
+      onArrive: (shot) => {
+        if (shot < decisive || (isBlast && shot > 0)) return;
+        if (isBlast) this.detonate(ev, look, weapon, ground);
+        resolve();
+      },
+    });
+  }
+
+  /** What a blast weapon leaves behind when it goes off. */
+  private detonate(ev: SkirmishVfxEvent, look: ShotLook, weapon: Weapon | undefined, ground: THREE.Vector3) {
+    const id = weapon?.id ?? '';
+    const chest = ground.clone().setY(ground.y + 0.7);
+    if (ev.isDoorBreach || ev.weaponName === 'Promethium Barrel') this.vfx.explosion(ground, 1.15);
+    else if (id.includes('smoke')) this.vfx.canister(ground, 0xb4b8bc);
+    else if (id.includes('gas')) this.vfx.canister(ground, 0x86a83e);
+    else if (id === 'photon_flash_grenade') this.vfx.dust(ground, 5, 0.5);
+    else if (look.kind === 'grav') this.vfx.implosion(chest, look.color, ground.y);
+    else if (look.kind === 'web') this.vfx.webSplat(chest, UP_AXIS, ground.y);
+    else if (look.kind === 'wave') {
+      this.vfx.groundRing(ground, 0xe8cf9c, 0.3, 2.4, 0.5);
+      this.vfx.dust(ground, 16, 1.1);
+    } else this.vfx.explosion(ground, id === 'krak_grenade' ? 0.7 : look.heavy ? 1.15 : 0.95, look.kind === 'plasma' && !ev.isWyrd ? 'plasma' : 'fire');
+  }
+
+  /** Effects for events without an attack behind them. */
+  private playUnattackedEffect(ev: SkirmishVfxEvent, src: THREE.Vector3, hitAt: THREE.Vector3, ground: THREE.Vector3) {
+    if (ev.isBlast) {
+      this.vfx.explosion(ground, 1, ev.color === 0x4ade80 || ev.color === 0xa3e635 ? 'chem' : 'fire');
+    } else if (ev.type === 'smoke' && !ev.isWyrd) {
+      this.vfx.canister(ground, ev.color);
+    } else if (ev.type === 'explosion' && !ev.isWyrd && !ev.isAlarm) {
+      this.vfx.dust(ground, 16, 1);
+      this.vfx.sparks(hitAt, null, 12, 0xffb860, 5, ground.y);
+    } else if (ev.type === 'explosion' && ev.isWyrd) {
+      this.vfx.energyBurst(hitAt, ev.color, 1.2);
+      this.vfx.groundRing(ground, ev.color, 0.3, 2.6, 0.5);
+    } else if (ev.type === 'ooa' || (ev.type === 'hit' && ev.from.y > ev.to.y)) {
+      this.vfx.bodyFall(ground);
+    } else if (!ev.isPsychicDeny && !ev.isAlarm) {
+      // A pulse of colour around whoever the effect belongs to
+      const feet = ev.type === 'miss' && !ev.isJammed ? src.clone().setY(src.y - 1.08) : ground;
+      this.vfx.pulse(feet, ev.color);
+    }
+  }
+
+  /** Everything that happens at the moment of impact: reactions, camera kick, callouts and scars. */
+  private resolveVfx(
+    ev: SkirmishVfxEvent,
+    opts: CombatVfxOptions | undefined,
+    src: THREE.Vector3,
+    hitAt: THREE.Vector3,
+    ground: THREE.Vector3
+  ) {
+    opts?.onImpact?.();
+    this.smokeMeshes.forEach((grp) => (grp.userData.wait = 0));
+    const dir = new THREE.Vector3().subVectors(hitAt, src).normalize();
+    const dist = Math.max(0.25, src.distanceTo(hitAt));
     const visual = ev.weaponVisual || 'bolter';
     const isMelee = ev.type === 'melee' || visual === 'blade' || visual === 'heavyaxe';
     const isOoa = ev.type === 'ooa';
@@ -3231,913 +3302,78 @@ export class NecromundaEngine {
     const isBlast = Boolean(ev.isBlast || ev.type === 'explosion');
     const isTemplate = Boolean(ev.isTemplate || visual === 'flamer');
 
-    // Trigger articulated weapon-class combat choreography + directional defender reactions
-    if (ev.attackerId) {
-      const atk = this.miniatures.get(ev.attackerId);
-      if (atk) {
-        const atkFighter = this.lastSyncedFighterMap.get(ev.attackerId);
-        const atkWeapon =
-          atkFighter?.weapons.find((w) => w.id === atkFighter.selectedWeaponId) ||
-          atkFighter?.weapons[0];
-        const baseJoints = atk.poseRig?.baseJoints;
-        const burstCount = Math.max(1, Math.min(3, ev.hitCount ?? 1));
-
-        if (ev.isJammed) {
-          atk.recoilTimer = 0.14;
-          triggerMiniatureCombatAction(atk, 'jam_clear', { intensity: 1.0 });
-        } else if (ev.type === 'smoke' || (isBlast && atkWeapon?.category === 'Grenade')) {
-          atk.lungeDir.copy(_vec3Dir);
-          atk.lungeTimer = 0.22;
-          triggerMiniatureCombatAction(atk, 'throw_grenade', { intensity: 1.0 });
-        } else if (isMelee) {
-          atk.lungeDir.copy(_vec3Dir);
-          atk.lungeTimer = 0.28;
-          const meleeKind = baseJoints?.isPolearm
-            ? 'melee_thrust'
-            : visual === 'heavyaxe' || baseJoints?.isTwoHanded
-            ? 'melee_heavy'
-            : 'melee_slash';
-          triggerMiniatureCombatAction(atk, meleeKind, {
-            intensity: ev.isCrit || isOoa ? 1.25 : 1.0,
-          });
-        } else if (isTemplate || visual === 'flamer' || visual === 'web') {
-          atk.recoilTimer = 0.16;
-          triggerMiniatureCombatAction(atk, 'shoot_flamer', {
-            intensity: ev.isCrit ? 1.18 : 1.0,
-          });
-        } else if (
-          baseJoints?.isHeavy ||
-          atkWeapon?.category === 'Heavy' ||
-          visual === 'plasma' ||
-          visual === 'shotgun'
-        ) {
-          atk.recoilTimer = 0.22;
-          triggerMiniatureCombatAction(atk, 'shoot_heavy', {
-            intensity: ev.isCrit || isBlast ? 1.22 : 1.0,
-          });
-        } else if (!baseJoints?.isTwoHanded || atkWeapon?.category === 'Pistol') {
-          atk.recoilTimer = 0.14;
-          triggerMiniatureCombatAction(atk, 'shoot_pistol', {
-            burstCount,
-            intensity: ev.isCrit ? 1.15 : 1.0,
-          });
-        } else {
-          atk.recoilTimer = 0.17;
-          triggerMiniatureCombatAction(atk, 'shoot_rifle', {
-            burstCount,
-            intensity: ev.isCrit ? 1.18 : 1.0,
-          });
-        }
+    const tgt = ev.targetId && ev.targetId !== ev.attackerId ? this.miniatures.get(ev.targetId) : undefined;
+    if (tgt) {
+      // Incoming direction in the defender's own frame
+      const cosY = Math.cos(tgt.group.rotation.y);
+      const sinY = Math.sin(tgt.group.rotation.y);
+      const localHitX = dir.x * cosY - dir.z * sinY;
+      const localHitZ = dir.x * sinY + dir.z * cosY;
+      const nonHuman = Boolean(tgt.customRig?.isNonHumanoid);
+      if (isOoa) {
+        tgt.flinchDir.copy(dir);
+        tgt.flinchTimer = 0.28;
+        tgt.ooaCollapseTimer = Math.max(tgt.ooaCollapseTimer, 0.85);
+        tgt.targetTilt = nonHuman ? 0 : -Math.PI * 0.48;
+        tgt.targetPivotY = nonHuman ? 0.11 : 0.22;
+        tgt.targetPivotZ = nonHuman ? 0 : 0.48;
+        tgt.targetRoll = nonHuman ? 0 : 0.25;
+        triggerMiniatureCombatAction(tgt, 'ooa_collapse', { intensity: 1.2, localHitX, localHitZ });
+        this.vfx.after(0.34, () => this.vfx.bodyFall(tgt.group.position));
+      } else if (ev.isSaved || isMiss) {
+        triggerMiniatureCombatAction(tgt, 'brace_save', { intensity: ev.isSaved ? 1.1 : 0.72, localHitX, localHitZ });
+      } else if (tgt.combatAction.kind !== 'knockdown') {
+        tgt.flinchDir.copy(dir);
+        tgt.flinchTimer = 0.26;
+        triggerMiniatureCombatAction(tgt, 'flinch', { intensity: isBlast || ev.isCrit || ev.isKnockback ? 1.35 : 1, localHitX, localHitZ });
       }
     }
-    if (ev.targetId) {
-      const tgt = this.miniatures.get(ev.targetId);
-      if (tgt) {
-        // Transform incoming world impact vector into defender's local XZ frame (zero GC)
-        const cosY = Math.cos(tgt.group.rotation.y);
-        const sinY = Math.sin(tgt.group.rotation.y);
-        const localHitX = _vec3Dir.x * cosY - _vec3Dir.z * sinY;
-        const localHitZ = _vec3Dir.x * sinY + _vec3Dir.z * cosY;
-
-        if (isOoa) {
-          tgt.flinchDir.copy(_vec3Dir);
-          tgt.flinchTimer = 0.28;
-          tgt.ooaCollapseTimer = Math.max(tgt.ooaCollapseTimer, 0.65);
-          tgt.targetTilt = tgt.customRig?.isNonHumanoid ? 0 : -Math.PI * 0.48;
-          tgt.targetPivotY = tgt.customRig?.isNonHumanoid ? 0.11 : 0.22;
-          tgt.targetPivotZ = tgt.customRig?.isNonHumanoid ? 0 : 0.48;
-          tgt.targetRoll = tgt.customRig?.isNonHumanoid ? 0 : 0.25;
-          triggerMiniatureCombatAction(tgt, 'ooa_collapse', {
-            intensity: 1.2,
-            localHitX,
-            localHitZ,
-          });
-        } else if (ev.isSaved || isMiss) {
-          triggerMiniatureCombatAction(tgt, 'brace_save', {
-            intensity: ev.isSaved ? 1.1 : 0.72,
-            localHitX,
-            localHitZ,
-          });
-        } else {
-          tgt.flinchDir.copy(_vec3Dir);
-          tgt.flinchTimer = 0.26;
-          triggerMiniatureCombatAction(tgt, 'flinch', {
-            intensity: isBlast || ev.isCrit || ev.isKnockback ? 1.35 : 1.0,
-            localHitX,
-            localHitZ,
-          });
-        }
-      }
-    }
-
-    // Dynamic Flash Light & Camera Micro-Shake
-    this.vfxFlashLight.color.setHex(isOoa ? 0xff4500 : ev.color);
-    this.vfxFlashLight.position.copy(isMelee || isOoa || isBlast ? _vec3B : _vec3A);
-    this.vfxFlashLight.position.y += 0.4;
-    this.vfxFlashIntensity = isOoa ? 12 : isBlast ? 10 : ev.isCrit ? 8.5 : 6;
-    this.vfxFlashMax = isOoa || isBlast ? 0.42 : 0.26;
-    this.vfxFlashLife = this.vfxFlashMax;
 
     const fast = this.animSpeed === 2;
     const dramaOk = !this.reducedMotion;
     if (isOoa) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, dramaOk ? 0.46 : 0.16);
+      this.shakeIntensity = Math.max(this.shakeIntensity, dramaOk ? 0.4 : 0.12);
       if (dramaOk) {
-        this.hitStopTimer = Math.max(this.hitStopTimer, fast ? 0.065 : 0.115);
+        this.hitStopTimer = Math.max(this.hitStopTimer, fast ? 0.055 : 0.095);
         this.slowMoDuration = fast ? 0.38 : 0.85;
         this.slowMoTimer = Math.max(this.slowMoTimer, this.slowMoDuration);
-        this.slowMoMinScale = fast ? 0.42 : 0.24;
+        this.slowMoMinScale = fast ? 0.42 : 0.26;
         this.fovPunch = Math.min(this.fovPunch, fast ? -2.1 : -3.2);
         if (this.cinematicCamEnabled && !opts?.skipCamera) {
           this.killCamOrbitTimer = fast ? 0.72 : 1.55;
           this.killCamOrbitSpeed = (Math.random() < 0.5 ? 1 : -1) * (fast ? 0.34 : 0.46);
         }
       }
-      if (ev.targetId) {
-        this.triggerImpactRimFlash(ev.targetId, 0xffedd5, 0.26);
-      }
-      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.25, 4.4, 0.55);
+      if (ev.targetId) this.triggerImpactRimFlash(ev.targetId, 0xffd9b0, 0.2);
+      this.vfx.groundRing(ground, 0xffd9a0, 0.3, 2, 0.45, 0.7);
+      this.vfx.sparks(hitAt, dir, 14, 0xffa64a, 5.5, ground.y);
     } else if (isBlast || ev.isCrit) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, dramaOk ? 0.28 : 0.12);
+      this.shakeIntensity = Math.max(this.shakeIntensity, dramaOk ? (isBlast ? 0.32 : 0.2) : 0.08);
       if (dramaOk) {
-        this.hitStopTimer = Math.max(this.hitStopTimer, fast ? 0.035 : 0.065);
+        this.hitStopTimer = Math.max(this.hitStopTimer, fast ? 0.03 : 0.05);
         this.slowMoDuration = fast ? 0.2 : 0.42;
         this.slowMoTimer = Math.max(this.slowMoTimer, this.slowMoDuration);
-        this.slowMoMinScale = fast ? 0.55 : 0.38;
+        this.slowMoMinScale = fast ? 0.55 : 0.4;
         this.fovPunch = Math.min(this.fovPunch, -1.85);
       }
-      if (ev.targetId && !isMiss) {
-        this.triggerImpactRimFlash(ev.targetId, ev.color, 0.18);
-      }
-    } else if (!isMiss) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.11);
+      if (ev.targetId && !isMiss) this.triggerImpactRimFlash(ev.targetId, ev.color, 0.16);
+    } else if (!isMiss && ev.attackerId) {
+      this.shakeIntensity = Math.max(this.shakeIntensity, dramaOk ? 0.08 : 0);
       this.fovPunch = Math.min(this.fovPunch, -0.5);
-      if (ev.targetId && !ev.isSaved) {
-        this.triggerImpactRimFlash(ev.targetId, 0xffffff, 0.12);
-      }
+      if (ev.targetId && !ev.isSaved) this.triggerImpactRimFlash(ev.targetId, 0xfff0dc, 0.1);
     }
 
-    // --- 1. WEAPON-SPECIFIC PROJECTILE / BEAM / CONE / MELEE ARC ---
-    if (isMelee) {
-      // Sweeping glowing melee slash crescent + second cross-slash on crit/OOA!
-      const slashCount = ev.isCrit || isOoa ? 2 : 1;
-      for (let s = 0; s < slashCount; s++) {
-        const arcGeo = new THREE.TorusGeometry(0.72, 0.065, 6, 18, Math.PI * 0.92);
-        const arcMat = new THREE.MeshBasicMaterial({
-          color: s === 0 ? ev.color : 0xffffff,
-          transparent: true,
-          opacity: 0.98,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        });
-        const arc = new THREE.Mesh(arcGeo, arcMat);
-        arc.position.copy(_vec3B);
-        arc.rotation.set(
-          Math.PI * 0.35 * (s === 0 ? 1 : -1),
-          Math.atan2(_vec3Dir.x, _vec3Dir.z) - Math.PI * 0.45,
-          s === 0 ? 0.35 : -0.45
-        );
-        this.addVfxMesh(arc, {
-          life: 0.34,
-          maxLife: 0.34,
-          delay: s * 0.07,
-          expandRate: 1.4,
-          spinSpeed: 8.5 * (s === 0 ? 1 : -1),
-          spinAxis: 'y',
-        });
-      }
-      this.spawnSparkShower(_vec3B, isOoa ? 16 : 9, ev.color, 4.5, 2.2, 0.08);
-    } else if (isTemplate && visual === 'flamer') {
-      // Volumetric Flamer / Chem-Thrower Cone: surging billowing fire/chem plumes + curling soot/vapor clouds + rising embers!
-      const isChem = ev.color === 0x2dd4bf || ev.color === 0x4ade80;
-      const fireColors = isChem
-        ? [0xd9f99d, 0x4ade80, 0x2dd4bf, 0x22c55e]
-        : [0xffffff, 0xfef08a, 0xf97316, 0xea580c, 0xdc2626];
-      const smokeColors = isChem
-        ? [0x14532d, 0x115e59, 0x166534]
-        : [0x1e293b, 0x334155, 0x27272a];
-
-      // Blazing volumetric nozzle ignition flare
-      this.spawnVolumetricPuff({
-        pos: _vec3A.clone(),
-        kind: 'fire',
-        color: isChem ? 0xd9f99d : 0xffffff,
-        baseScale: 0.72,
-        expandRate: 1.5,
-        life: 0.34,
-        maxOpacity: 0.96,
-        fadeInFrac: 0.08,
-        additive: true,
-      });
-
-      // 22 layered additive volumetric flame/chem billows racing along the cone
-      for (let i = 0; i < 22; i++) {
-        const frac = i / 21;
-        const scatter = 0.12 + frac * 0.68;
-        const targetPt = _vec3A
-          .clone()
-          .addScaledVector(_vec3Dir, dist * (0.35 + frac * 0.78))
-          .add(
-            new THREE.Vector3(
-              (Math.random() - 0.5) * scatter * 2.1,
-              (Math.random() - 0.25) * scatter,
-              (Math.random() - 0.5) * scatter * 2.1
-            )
-          );
-        const speed = 11.5 + Math.random() * 6.5;
-        const vel = targetPt.sub(_vec3A).normalize().multiplyScalar(speed);
-        const colorIdx = Math.min(fireColors.length - 1, Math.floor(frac * fireColors.length));
-        this.spawnVolumetricPuff({
-          pos: _vec3A.clone().addScaledVector(_vec3Dir, 0.14),
-          kind: 'fire',
-          color: fireColors[colorIdx],
-          baseScale: 0.42 + frac * 0.44,
-          expandRate: 2.35 + Math.random() * 0.9,
-          life: 0.46 + Math.random() * 0.34,
-          delay: i * 0.013,
-          velocity: vel,
-          gravity: -2.4, // buoyant fire curls upward
-          drag: 2.8,
-          maxOpacity: 0.88 - frac * 0.16,
-          fadeInFrac: 0.12,
-          spinRate: (Math.random() - 0.5) * 4.2,
-          additive: true,
-        });
-      }
-
-      // 12 curling volumetric dark soot / toxic vapor smoke clouds trailing above the fire
-      for (let s = 0; s < 12; s++) {
-        const frac = s / 11;
-        const spawnPt = _vec3A
-          .clone()
-          .addScaledVector(_vec3Dir, dist * (0.28 + frac * 0.78))
-          .add(
-            new THREE.Vector3(
-              (Math.random() - 0.5) * (0.28 + frac * 0.65),
-              0.12 + Math.random() * 0.28,
-              (Math.random() - 0.5) * (0.28 + frac * 0.65)
-            )
-          );
-        const vel = _vec3Dir
-          .clone()
-          .multiplyScalar(2.2 + Math.random() * 2.4)
-          .add(new THREE.Vector3((Math.random() - 0.5) * 1.1, 1.3 + Math.random() * 1.0, (Math.random() - 0.5) * 1.1));
-        this.spawnVolumetricPuff({
-          pos: spawnPt,
-          kind: 'smoke',
-          color: smokeColors[s % smokeColors.length],
-          baseScale: 0.65 + frac * 0.52,
-          expandRate: 1.9 + Math.random() * 0.6,
-          life: 0.88 + Math.random() * 0.48,
-          delay: 0.08 + s * 0.022,
-          velocity: vel,
-          gravity: -1.15,
-          drag: 2.1,
-          maxOpacity: isChem ? 0.52 : 0.62,
-          fadeInFrac: 0.2,
-          spinRate: (Math.random() - 0.5) * 1.8,
-          additive: false,
-        });
-      }
-
-      // 10 buoyant incandescent embers drifting upward from the scorched cone
-      for (let e = 0; e < 10; e++) {
-        const frac = 0.25 + Math.random() * 0.78;
-        const emberPt = _vec3A
-          .clone()
-          .addScaledVector(_vec3Dir, dist * frac)
-          .add(
-            new THREE.Vector3(
-              (Math.random() - 0.5) * 0.9,
-              (Math.random() - 0.2) * 0.4,
-              (Math.random() - 0.5) * 0.9
-            )
-          );
-        this.spawnVolumetricPuff({
-          pos: emberPt,
-          kind: 'ember',
-          color: isChem ? 0xa3e635 : 0xfde047,
-          baseScale: 0.18 + Math.random() * 0.14,
-          expandRate: -0.35,
-          life: 0.65 + Math.random() * 0.45,
-          delay: 0.06 + Math.random() * 0.18,
-          velocity: new THREE.Vector3(
-            (Math.random() - 0.5) * 1.8,
-            1.8 + Math.random() * 2.2,
-            (Math.random() - 0.5) * 1.8
-          ),
-          gravity: -0.5,
-          drag: 1.4,
-          maxOpacity: 0.95,
-          fadeInFrac: 0.1,
-          additive: true,
-        });
-      }
-    } else if (visual === 'web') {
-      // Crackling luminous web filaments + volumetric teal chemical mist + constricting snare rings!
-      for (let s = 0; s < 4; s++) {
-        const strandGeo = new THREE.CylinderGeometry(0.028, 0.042, dist, 5);
-        const strandMat = new THREE.MeshBasicMaterial({
-          color: s % 2 === 0 ? 0x2dd4bf : 0xa5f3fc,
-          transparent: true,
-          opacity: 0.92,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const strand = new THREE.Mesh(strandGeo, strandMat);
-        _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
-        strand.position.copy(_vec3Mid);
-        strand.position.x += (Math.random() - 0.5) * 0.24;
-        strand.position.y += (Math.random() - 0.5) * 0.22;
-        strand.position.z += (Math.random() - 0.5) * 0.24;
-        _quat.setFromUnitVectors(_upVec, _vec3Dir);
-        strand.quaternion.copy(_quat);
-        this.addVfxMesh(strand, {
-          life: 0.52,
-          maxLife: 0.52,
-          delay: s * 0.025,
-        });
-      }
-      // Volumetric chemical mist puffs enveloping target
-      for (let m = 0; m < 6; m++) {
-        const theta = (m / 6) * Math.PI * 2;
-        const mistPt = _vec3B.clone().add(
-          new THREE.Vector3(Math.cos(theta) * 0.28, (Math.random() - 0.4) * 0.45, Math.sin(theta) * 0.28)
-        );
-        this.spawnVolumetricPuff({
-          pos: mistPt,
-          kind: 'smoke',
-          color: m % 2 === 0 ? 0x5eead4 : 0xa5f3fc,
-          baseScale: 0.65,
-          expandRate: 1.45,
-          life: 0.85 + Math.random() * 0.25,
-          velocity: new THREE.Vector3(Math.cos(theta) * 0.8, 0.55, Math.sin(theta) * 0.8),
-          drag: 2.2,
-          maxOpacity: 0.46,
-          fadeInFrac: 0.16,
-          additive: false,
-        });
-      }
-      if (!isMiss) {
-        [0.35, 0.72, 1.08].forEach((ry, idx) => {
-          const wrapCenter = _vec3B.clone();
-          wrapCenter.y = _vec3B.y - 0.5 + ry;
-          this.spawnShockwaveRing(wrapCenter, 0x2dd4bf, 0.36, 0.5, 0.65 + idx * 0.08);
-        });
-      }
-    } else if (visual === 'plasma') {
-      // Superheated Plasma Bolt + Volumetric Plasma Halo + Ionization Shockwave!
-      const core = new THREE.Mesh(
-        new THREE.SphereGeometry(0.22, 10, 8),
-        new THREE.MeshBasicMaterial({
-          color: 0xe0f2fe,
-          transparent: true,
-          opacity: 1,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      core.position.copy(_vec3A);
-      const travelTime = Math.min(0.24, Math.max(0.12, dist / 28));
-      const vel = _vec3Dir.clone().multiplyScalar(dist / travelTime);
-      this.addVfxMesh(core, {
-        life: travelTime,
-        maxLife: travelTime,
-        velocity: vel,
-        expandRate: 0.6,
-      });
-
-      // Volumetric incandescent plasma halo riding with bolt
-      this.spawnVolumetricPuff({
-        pos: _vec3A.clone(),
-        kind: 'fire',
-        color: ev.color,
-        baseScale: 0.95,
-        expandRate: 0.9,
-        life: travelTime + 0.08,
-        velocity: vel.clone(),
-        maxOpacity: 0.85,
-        fadeInFrac: 0.1,
-        additive: true,
-      });
-
-      // Trailing superheated beam
-      const glowBeam = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.11, 0.14, dist, 8),
-        new THREE.MeshBasicMaterial({
-          color: ev.color,
-          transparent: true,
-          opacity: 0.85,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
-      glowBeam.position.copy(_vec3Mid);
-      _quat.setFromUnitVectors(_upVec, _vec3Dir);
-      glowBeam.quaternion.copy(_quat);
-      this.addVfxMesh(glowBeam, { life: 0.42, maxLife: 0.42 });
-
-      // Volumetric plasma ionization bloom on impact
-      for (let p = 0; p < 5; p++) {
-        const theta = (p / 5) * Math.PI * 2;
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone(),
-          kind: 'fire',
-          color: p === 0 ? 0xffffff : ev.color,
-          baseScale: p === 0 ? 1.15 : 0.72,
-          expandRate: 2.2,
-          life: 0.45 + Math.random() * 0.22,
-          delay: travelTime * 0.75,
-          velocity: new THREE.Vector3(Math.cos(theta) * 1.4, 0.7 + Math.random() * 0.9, Math.sin(theta) * 1.4),
-          drag: 3.0,
-          maxOpacity: 0.88,
-          fadeInFrac: 0.1,
-          additive: true,
-        });
-      }
-
-      // Impact plasma ring
-      this.spawnShockwaveRing(_vec3B, ev.color, 0.28, 4.2, 0.52);
-      this.spawnSparkShower(_vec3B, 10, 0x7dd3fc, 4.4, 2.0, 0.08);
-    } else if (visual === 'sniper') {
-      // Sniper / Long-Las: crimson target-lock beam + high-velocity supersonic crack shock ring + vapor trail!
-      _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
-      _quat.setFromUnitVectors(_upVec, _vec3Dir);
-
-      // Thin razor white core + crimson outer halo
-      const core = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.024, 0.024, dist, 6),
-        new THREE.MeshBasicMaterial({
-          color: 0xffffff,
-          transparent: true,
-          opacity: 1,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      const sheath = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.072, 0.072, dist, 8),
-        new THREE.MeshBasicMaterial({
-          color: 0xf43f5e,
-          transparent: true,
-          opacity: 0.85,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      core.position.copy(_vec3Mid);
-      core.quaternion.copy(_quat);
-      sheath.position.copy(_vec3Mid);
-      sheath.quaternion.copy(_quat);
-      this.addVfxMesh(core, { life: 0.32, maxLife: 0.32 });
-      this.addVfxMesh(sheath, { life: 0.44, maxLife: 0.44 });
-
-      // Supersonic Mach shock ring pulsing forward from barrel
-      const machRing = new THREE.Mesh(
-        new THREE.TorusGeometry(0.2, 0.032, 6, 20),
-        new THREE.MeshBasicMaterial({
-          color: 0xfecdd3,
-          transparent: true,
-          opacity: 0.92,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      machRing.position.copy(_vec3A).addScaledVector(_vec3Dir, 0.45);
-      machRing.lookAt(_vec3B);
-      this.addVfxMesh(machRing, {
-        life: 0.28,
-        maxLife: 0.28,
-        expandRate: 3.4,
-        velocity: _vec3Dir.clone().multiplyScalar(2.4),
-      });
-
-      // Lingering supersonic vapor puffs along the shot path
-      const puffSteps = Math.min(5, Math.max(2, Math.floor(dist / 2.2)));
-      for (let p = 1; p <= puffSteps; p++) {
-        const pt = _vec3A.clone().lerp(_vec3B, p / (puffSteps + 1));
-        this.spawnVolumetricPuff({
-          pos: pt,
-          kind: 'smoke',
-          color: 0xcbd5e1,
-          baseScale: 0.28,
-          expandRate: 1.5,
-          life: 0.65,
-          delay: p * 0.025,
-          velocity: new THREE.Vector3(0, 0.35, 0),
-          maxOpacity: 0.34,
-          fadeInFrac: 0.12,
-          additive: false,
-        });
-      }
-    } else if (visual === 'las') {
-      // Twin-layer Las Beam: razor white-hot inner core + wide glowing outer beam!
-      const shots = Math.max(1, ev.hitCount || 1);
-      for (let s = 0; s < shots; s++) {
-        const inner = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.032, 0.032, dist, 6),
-          new THREE.MeshBasicMaterial({
-            color: 0xffffff,
-            transparent: true,
-            opacity: 1,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          })
-        );
-        const outer = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.095, 0.095, dist, 8),
-          new THREE.MeshBasicMaterial({
-            color: ev.color,
-            transparent: true,
-            opacity: 0.78,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          })
-        );
-        _vec3Mid.addVectors(_vec3A, _vec3B).multiplyScalar(0.5);
-        _quat.setFromUnitVectors(_upVec, _vec3Dir);
-        inner.position.copy(_vec3Mid);
-        inner.quaternion.copy(_quat);
-        outer.position.copy(_vec3Mid);
-        outer.quaternion.copy(_quat);
-        this.addVfxMesh(inner, { life: 0.3, maxLife: 0.3, delay: s * 0.09 });
-        this.addVfxMesh(outer, { life: 0.38, maxLife: 0.38, delay: s * 0.09 });
-      }
-      // Blazing muzzle star flash
-      const muzzle = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.24, 0),
-        new THREE.MeshBasicMaterial({
-          color: 0xffffff,
-          transparent: true,
-          opacity: 0.98,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      muzzle.position.copy(_vec3A);
-      this.addVfxMesh(muzzle, { life: 0.16, maxLife: 0.16, expandRate: 2.2 });
-    } else {
-      // Bolter / Stub / Shotgun / Seismic — Distinct Ballistic Volley Signatures!
-      const isShotgun = visual === 'shotgun';
-      const isBolter = visual === 'bolter';
-      const volleyCount = isShotgun ? 6 : Math.max(2, (ev.hitCount || 1) + 1);
-      for (let v = 0; v < volleyCount; v++) {
-        const slugLen = isBolter ? 1.05 : isShotgun ? 0.52 : 0.72;
-        const slugRadius = isBolter ? 0.056 : isShotgun ? 0.028 : 0.04;
-        const slug = new THREE.Mesh(
-          new THREE.CylinderGeometry(slugRadius * 0.85, slugRadius * 1.15, slugLen, 6),
-          new THREE.MeshBasicMaterial({
-            color: v === 0 ? 0xffffff : ev.color,
-            transparent: true,
-            opacity: 0.98,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          })
-        );
-        slug.position.copy(_vec3A);
-        const spreadDir = _vec3Dir.clone();
-        if (isShotgun || isMiss) {
-          const spreadAmp = isShotgun ? 0.22 : 0.16;
-          spreadDir.x += (Math.random() - 0.5) * spreadAmp;
-          spreadDir.y += (Math.random() - 0.5) * (spreadAmp * 0.65);
-          spreadDir.z += (Math.random() - 0.5) * spreadAmp;
-          spreadDir.normalize();
+    // Other tiles caught by a blast or template
+    ev.secondaryPoints?.forEach((pt, i) => {
+      const at = tileToWorld(pt.x, pt.z, pt.y, this.arena);
+      this.vfx.after(0.05 + i * 0.03, () => {
+        if (visual === 'flamer') this.vfx.burningGround(at, this.eventWeapon(ev)?.id === 'chem_thrower', 0.7);
+        else {
+          this.vfx.dust(at, 4, 0.6);
+          this.vfx.sparks(at.clone().setY(at.y + 0.4), null, 5, ev.color, 3.4, at.y);
         }
-        _quat.setFromUnitVectors(_upVec, spreadDir);
-        slug.quaternion.copy(_quat);
-        const travel = Math.min(0.24, Math.max(0.1, dist / (isBolter ? 30 : 35)));
-        this.addVfxMesh(slug, {
-          life: travel,
-          maxLife: travel,
-          delay: isShotgun ? 0 : v * 0.06,
-          velocity: spreadDir.multiplyScalar(dist / travel),
-        });
-      }
-
-      // Bolter gyrojet rocket smoke trail + mass-reactive micro-detonation on hit!
-      if (isBolter) {
-        const trailPts = Math.min(4, Math.max(2, Math.floor(dist / 2.4)));
-        for (let t = 1; t <= trailPts; t++) {
-          const pt = _vec3A.clone().lerp(_vec3B, t / (trailPts + 1));
-          this.spawnVolumetricPuff({
-            pos: pt,
-            kind: 'smoke',
-            color: 0x64748b,
-            baseScale: 0.34,
-            expandRate: 1.6,
-            life: 0.55,
-            delay: t * 0.03,
-            velocity: new THREE.Vector3(0, 0.45, 0),
-            maxOpacity: 0.4,
-            fadeInFrac: 0.12,
-            additive: false,
-          });
-        }
-        if (!isMiss) {
-          this.spawnVolumetricPuff({
-            pos: _vec3B.clone(),
-            kind: 'fire',
-            color: 0xf97316,
-            baseScale: 0.92,
-            expandRate: 2.3,
-            life: 0.34,
-            delay: 0.1,
-            maxOpacity: 0.95,
-            fadeInFrac: 0.08,
-            additive: true,
-          });
-        }
-      }
-
-      // Shotgun wide fiery muzzle cone + scatter embers
-      if (isShotgun) {
-        this.spawnVolumetricPuff({
-          pos: _vec3A.clone().addScaledVector(_vec3Dir, 0.25),
-          kind: 'fire',
-          color: 0xfb923c,
-          baseScale: 0.85,
-          expandRate: 2.0,
-          life: 0.22,
-          velocity: _vec3Dir.clone().multiplyScalar(4.2),
-          maxOpacity: 0.94,
-          fadeInFrac: 0.08,
-          additive: true,
-        });
-      }
-
-      // Muzzle star burst
-      const muzzleFlash = new THREE.Mesh(
-        new THREE.OctahedronGeometry(isShotgun ? 0.36 : isBolter ? 0.32 : 0.26, 0),
-        new THREE.MeshBasicMaterial({
-          color: 0xfef08a,
-          transparent: true,
-          opacity: 0.96,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      muzzleFlash.position.copy(_vec3A);
-      this.addVfxMesh(muzzleFlash, {
-        life: 0.18,
-        maxLife: 0.18,
-        expandRate: 2.5,
-        spinSpeed: 10,
-        spinAxis: 'z',
       });
-    }
-
-    // --- 2. IMPACT / EXPLOSION / OUT-OF-ACTION SPECTACLE ---
-    if (isOoa) {
-      // Dramatic Out-Of-Action takedown shockwave + volumetric fire burst + rising dark smoke column + ember fountain!
-      const groundPt = _vec3B.clone();
-      groundPt.y -= 0.72;
-      this.spawnShockwaveRing(groundPt, 0xef4444, 0.35, 5.2, 0.65);
-      this.spawnShockwaveRing(groundPt, 0xfacc15, 0.22, 3.8, 0.48);
-
-      const ooaFireColors = [0xfef08a, 0xf97316, 0xef4444, 0xdc2626];
-      for (let f = 0; f < 8; f++) {
-        const theta = (f / 8) * Math.PI * 2 + Math.random() * 0.4;
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(new THREE.Vector3(0, -0.15 + f * 0.08, 0)),
-          kind: 'fire',
-          color: ooaFireColors[f % ooaFireColors.length],
-          baseScale: 0.78 + Math.random() * 0.36,
-          expandRate: 2.2,
-          life: 0.55 + Math.random() * 0.28,
-          delay: f * 0.018,
-          velocity: new THREE.Vector3(
-            Math.cos(theta) * (1.2 + Math.random() * 1.4),
-            1.6 + Math.random() * 2.2,
-            Math.sin(theta) * (1.2 + Math.random() * 1.4)
-          ),
-          gravity: -1.4,
-          drag: 2.8,
-          maxOpacity: 0.9,
-          fadeInFrac: 0.1,
-          additive: true,
-        });
-      }
-      for (let s = 0; s < 8; s++) {
-        const theta = (s / 8) * Math.PI * 2;
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(new THREE.Vector3(Math.cos(theta) * 0.22, 0.05, Math.sin(theta) * 0.22)),
-          kind: 'smoke',
-          color: s % 2 === 0 ? 0x1e293b : 0x334155,
-          baseScale: 0.72 + Math.random() * 0.3,
-          expandRate: 2.1,
-          life: 1.15 + Math.random() * 0.45,
-          delay: 0.06 + s * 0.025,
-          velocity: new THREE.Vector3(
-            Math.cos(theta) * (0.9 + Math.random() * 0.8),
-            1.4 + Math.random() * 1.3,
-            Math.sin(theta) * (0.9 + Math.random() * 0.8)
-          ),
-          gravity: -0.9,
-          drag: 2.0,
-          maxOpacity: 0.66,
-          fadeInFrac: 0.2,
-          additive: false,
-        });
-      }
-
-      this.spawnSparkShower(_vec3B, 16, 0xf97316, 5.2, 4.2, 0.095);
-    } else if (isBlast) {
-      // Multi-stage Volumetric Grenade / Blast Detonation: blinding flash + 14 fireball plumes + 14 billowing mushroom smoke clouds!
-      const isGasOrAcid = ev.color === 0x2dd4bf || ev.color === 0x4ade80 || ev.color === 0xa3e635;
-      const isPlasmaBlast = ev.color === 0x38bdf8 || ev.color === 0x0ea5e9 || ev.color === 0x22d3ee;
-      const blastFireColors = isGasOrAcid
-        ? [0xd9f99d, 0x4ade80, 0x22c55e, 0x16a34a]
-        : isPlasmaBlast
-        ? [0xffffff, 0xe0f2fe, 0x38bdf8, 0x0284c7]
-        : [0xffffff, 0xfef08a, 0xf97316, 0xea580c, 0xdc2626];
-      const blastSmokeColors = isGasOrAcid
-        ? [0x14532d, 0x166534, 0x365314]
-        : [0x1e293b, 0x334155, 0x475569, 0x27272a];
-
-      // Blinding core detonation flash
-      this.spawnVolumetricPuff({
-        pos: _vec3B.clone(),
-        kind: 'fire',
-        color: 0xffffff,
-        baseScale: 1.55,
-        expandRate: 1.9,
-        life: 0.28,
-        maxOpacity: 1.0,
-        fadeInFrac: 0.06,
-        additive: true,
-      });
-
-      // 14 expanding volumetric fireball plumes bursting radially and curling upward
-      for (let f = 0; f < 14; f++) {
-        const theta = (f / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-        const speed = 2.4 + Math.random() * 4.4;
-        const vel = new THREE.Vector3(
-          Math.cos(theta) * speed,
-          1.4 + Math.random() * 3.8,
-          Math.sin(theta) * speed
-        );
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(
-            new THREE.Vector3((Math.random() - 0.5) * 0.35, (Math.random() - 0.3) * 0.25, (Math.random() - 0.5) * 0.35)
-          ),
-          kind: 'fire',
-          color: blastFireColors[f % blastFireColors.length],
-          baseScale: 0.78 + Math.random() * 0.55,
-          expandRate: 2.4 + Math.random() * 1.1,
-          life: 0.52 + Math.random() * 0.34,
-          delay: (f % 4) * 0.018,
-          velocity: vel,
-          gravity: -1.8,
-          drag: 3.1,
-          maxOpacity: 0.92,
-          fadeInFrac: 0.1,
-          spinRate: (Math.random() - 0.5) * 3.6,
-          additive: true,
-        });
-      }
-
-      // 14 thick billowing dark volumetric mushroom smoke clouds lingering above the blast
-      for (let s = 0; s < 14; s++) {
-        const theta = (s / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-        const radial = 1.6 + Math.random() * 3.2;
-        const isStem = s < 4;
-        const vel = new THREE.Vector3(
-          Math.cos(theta) * (isStem ? 0.6 : radial),
-          isStem ? 2.6 + Math.random() * 1.6 : 1.5 + Math.random() * 2.2,
-          Math.sin(theta) * (isStem ? 0.6 : radial)
-        );
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(
-            new THREE.Vector3((Math.random() - 0.5) * 0.4, (Math.random() - 0.2) * 0.3, (Math.random() - 0.5) * 0.4)
-          ),
-          kind: 'smoke',
-          color: blastSmokeColors[s % blastSmokeColors.length],
-          baseScale: 0.92 + Math.random() * 0.55,
-          expandRate: 2.15 + Math.random() * 0.75,
-          life: 1.28 + Math.random() * 0.52,
-          delay: 0.05 + (s % 5) * 0.025,
-          velocity: vel,
-          gravity: -1.2,
-          drag: 2.4,
-          maxOpacity: isGasOrAcid ? 0.6 : 0.72,
-          fadeInFrac: 0.18,
-          spinRate: (Math.random() - 0.5) * 1.6,
-          additive: false,
-        });
-      }
-
-      // Floating hot embers & shrapnel sparks
-      for (let e = 0; e < 10; e++) {
-        const theta = Math.random() * Math.PI * 2;
-        const spd = 2.5 + Math.random() * 3.8;
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone(),
-          kind: 'ember',
-          color: isGasOrAcid ? 0xa3e635 : isPlasmaBlast ? 0x7dd3fc : 0xfde047,
-          baseScale: 0.22 + Math.random() * 0.16,
-          expandRate: -0.4,
-          life: 0.68 + Math.random() * 0.42,
-          velocity: new THREE.Vector3(Math.cos(theta) * spd, 2.8 + Math.random() * 3.4, Math.sin(theta) * spd),
-          gravity: 4.5,
-          drag: 1.1,
-          maxOpacity: 0.96,
-          fadeInFrac: 0.08,
-          additive: true,
-        });
-      }
-
-      const groundPt = _vec3B.clone();
-      groundPt.y -= 0.72;
-      this.spawnShockwaveRing(groundPt, isPlasmaBlast ? 0x38bdf8 : 0xfacc15, 0.35, 6.2, 0.62);
-      this.spawnSparkShower(_vec3B, 14, isPlasmaBlast ? 0x7dd3fc : 0xf97316, 5.5, 3.4, 0.09);
-    } else if (!isMiss) {
-      // Standard Hit Volumetric Impact Flash + Dust/Smoke Puff + Spark Burst (Blue/Silver shimmer if Armor Saved!)
-      const hitColor = ev.isSaved ? 0x93c5fd : ev.isBlaze ? 0xf97316 : ev.color;
-      this.spawnVolumetricPuff({
-        pos: _vec3B.clone(),
-        kind: 'fire',
-        color: hitColor,
-        baseScale: ev.isCrit ? 1.1 : 0.72,
-        expandRate: 2.1,
-        life: 0.36,
-        maxOpacity: 0.92,
-        fadeInFrac: 0.08,
-        additive: true,
-      });
-      for (let d = 0; d < 2; d++) {
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(new THREE.Vector3((d - 0.5) * 0.18, 0.05, (d - 0.5) * 0.14)),
-          kind: 'smoke',
-          color: ev.isBlaze ? 0x334155 : 0x64748b,
-          baseScale: 0.48,
-          expandRate: 1.65,
-          life: 0.62 + d * 0.15,
-          velocity: new THREE.Vector3((d - 0.5) * 0.9, 0.9 + d * 0.3, (0.5 - d) * 0.8),
-          drag: 2.2,
-          maxOpacity: 0.45,
-          fadeInFrac: 0.16,
-          additive: false,
-        });
-      }
-      this.spawnShockwaveRing(_vec3B, hitColor, 0.22, 3.0, 0.4);
-      this.spawnSparkShower(_vec3B, ev.isCrit ? 12 : 7, hitColor, 3.8, 2.2, 0.075);
-    } else {
-      // Soft volumetric dust/ricochet puff on miss
-      for (let m = 0; m < 2; m++) {
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(new THREE.Vector3((m - 0.5) * 0.16, 0, (0.5 - m) * 0.16)),
-          kind: 'smoke',
-          color: 0x94a3b8,
-          baseScale: 0.46,
-          expandRate: 1.75,
-          life: 0.52,
-          velocity: new THREE.Vector3((m - 0.5) * 1.1, 0.65, (0.5 - m) * 0.9),
-          drag: 2.4,
-          maxOpacity: 0.42,
-          fadeInFrac: 0.14,
-          additive: false,
-        });
-      }
-    }
-
-    // Secondary Blast / Template splash bursts (volumetric fire + billowing smoke at every affected tile)
-    if (ev.secondaryPoints && ev.secondaryPoints.length > 0) {
-      ev.secondaryPoints.forEach((pt) => {
-        tileToWorld(pt.x, pt.z, pt.y, this.arena, _vec3C);
-        _vec3C.y += 0.95;
-        this.spawnVolumetricPuff({
-          pos: _vec3C.clone(),
-          kind: 'fire',
-          color: ev.color,
-          baseScale: 0.88,
-          expandRate: 2.1,
-          life: 0.48,
-          velocity: new THREE.Vector3(0, 1.2, 0),
-          drag: 2.6,
-          maxOpacity: 0.86,
-          fadeInFrac: 0.1,
-          additive: true,
-        });
-        this.spawnVolumetricPuff({
-          pos: _vec3C.clone().add(new THREE.Vector3(0, 0.18, 0)),
-          kind: 'smoke',
-          color: 0x334155,
-          baseScale: 0.82,
-          expandRate: 1.85,
-          life: 1.05,
-          delay: 0.06,
-          velocity: new THREE.Vector3((Math.random() - 0.5) * 0.8, 1.4, (Math.random() - 0.5) * 0.8),
-          drag: 2.1,
-          maxOpacity: 0.56,
-          fadeInFrac: 0.18,
-          additive: false,
-        });
-        this.spawnShockwaveRing(_vec3C, ev.color, 0.22, 3.2, 0.45);
-        this.spawnSparkShower(_vec3C, 6, ev.color, 3.4, 2.0, 0.07);
-      });
-    }
+    });
 
     // --- 3. FLOATING 3D COMBAT CALLOUT SPRITES (Primary + Staggered Status Plaques) ---
     if (ev.label) {
@@ -4153,7 +3389,7 @@ export class NecromundaEngine {
         ? 0xf87171
         : 0xfacc15;
       this.spawnFloatingCallout(
-        _vec3B,
+        hitAt,
         ev.label,
         ev.subLabel,
         textColor,
@@ -4164,76 +3400,76 @@ export class NecromundaEngine {
     // Staggered secondary status & reward callouts so key tabletop rules pop clearly in 3D space
     let secondaryDelay = 0.2;
     if (ev.isFirstBlood) {
-      this.spawnFloatingCallout(_vec3B, 'FIRST BLOOD!', 'OPENING KILL', 0xfbbf24, true, {
+      this.spawnFloatingCallout(hitAt, 'FIRST BLOOD!', 'OPENING KILL', 0xfbbf24, true, {
         delay: 0.14,
         offsetY: 0.42,
       });
       secondaryDelay += 0.16;
     }
     if (isOoa && ev.attackerId && ev.attackerId !== ev.targetId) {
-      this.spawnFloatingCallout(_vec3A, '+2 XP', 'TAKEDOWN', 0xfbbf24, false, {
+      this.spawnFloatingCallout(src, '+2 XP', 'TAKEDOWN', 0xfbbf24, false, {
         delay: 0.24,
         offsetY: 0.22,
         compact: true,
       });
     }
     if (ev.isOverwatch && ev.attackerId) {
-      this.spawnFloatingCallout(_vec3A, 'OVERWATCH!', 'SNAP-FIRE', 0x38bdf8, false, {
+      this.spawnFloatingCallout(src, 'OVERWATCH!', 'SNAP-FIRE', 0x38bdf8, false, {
         delay: 0.05,
         offsetY: 0.32,
         compact: true,
       });
     }
     if (ev.isWyrd && ev.attackerId) {
-      this.spawnFloatingCallout(_vec3A, 'WYRD SURGE!', ev.weaponName?.toUpperCase(), 0xc084fc, false, {
+      this.spawnFloatingCallout(src, 'WYRD SURGE!', ev.weaponName?.toUpperCase(), 0xc084fc, false, {
         delay: 0.06,
         offsetY: 0.32,
         compact: true,
       });
     }
     if (ev.isHighGround && !isMiss && !isOoa) {
-      this.spawnFloatingCallout(_vec3A, 'HIGH GROUND', '+1 TO HIT', 0x7dd3fc, false, {
+      this.spawnFloatingCallout(src, 'HIGH GROUND', '+1 TO HIT', 0x7dd3fc, false, {
         delay: 0.16,
         offsetY: 0.25,
         compact: true,
       });
     }
     if (ev.isSeriouslyInjured && !isOoa) {
-      this.spawnFloatingCallout(_vec3B, 'SERIOUSLY INJURED', 'CRAWL ONLY', 0xef4444, false, {
+      this.spawnFloatingCallout(hitAt, 'SERIOUSLY INJURED', 'CRAWL ONLY', 0xef4444, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     } else if (ev.isFleshWound && !isOoa) {
-      this.spawnFloatingCallout(_vec3B, 'FLESH WOUND', '-1 TOUGHNESS', 0xfb7185, false, {
+      this.spawnFloatingCallout(hitAt, 'FLESH WOUND', '-1 TOUGHNESS', 0xfb7185, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isPinned && (!ev.label || !ev.label.toUpperCase().includes('PIN'))) {
-      this.spawnFloatingCallout(_vec3B, 'PINNED!', 'STAND UP 1 AP', 0xf59e0b, false, {
+      this.spawnFloatingCallout(hitAt, 'PINNED!', 'STAND UP 1 AP', 0xf59e0b, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isSaved && (!ev.label || !ev.label.toUpperCase().includes('SAVED'))) {
-      this.spawnFloatingCallout(_vec3B, 'ARMOR SAVED!', 'DEFLECTED', 0x38bdf8, false, {
+      this.spawnFloatingCallout(hitAt, 'ARMOR SAVED!', 'DEFLECTED', 0x38bdf8, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isBlaze && (!ev.label || !ev.label.toUpperCase().includes('BLAZE'))) {
-      this.spawnFloatingCallout(_vec3B, 'BLAZE!', 'ON FIRE', 0xf97316, false, {
+      this.spawnFloatingCallout(hitAt, 'BLAZE!', 'ON FIRE', 0xf97316, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isKnockback && (!ev.label || !ev.label.toUpperCase().includes('KNOCK'))) {
-      this.spawnFloatingCallout(_vec3B, 'KNOCKBACK!', 'PUSHED 1"', 0x38bdf8, false, {
+      this.spawnFloatingCallout(hitAt, 'KNOCKBACK!', 'PUSHED 1"', 0x38bdf8, false, {
         delay: secondaryDelay,
         compact: true,
       });
@@ -4249,10 +3485,10 @@ export class NecromundaEngine {
         opacity: 0.92,
       });
       const cable = new THREE.Mesh(cableGeo, cableMat);
-      cable.position.lerpVectors(_vec3A, _vec3B, 0.5);
-      cable.lookAt(_vec3B);
+      cable.position.lerpVectors(src, hitAt, 0.5);
+      cable.lookAt(hitAt);
       this.addVfxMesh(cable, { life: 0.55, maxLife: 0.55 });
-      this.spawnFloatingCallout(_vec3B, 'HARPOON DRAG!', 'PULLED CLOSER', 0x38bdf8, false, {
+      this.spawnFloatingCallout(hitAt, 'HARPOON DRAG!', 'PULLED CLOSER', 0x38bdf8, false, {
         delay: secondaryDelay,
         compact: true,
       });
@@ -4262,7 +3498,7 @@ export class NecromundaEngine {
       // Blast Scatter deviation arc + glowing amber blast landing ring
       const scStart = tileToWorld(ev.scatterFrom.x, ev.scatterFrom.z, ev.scatterFrom.y, this.arena);
       scStart.y += 0.35;
-      const scEnd = _vec3B.clone();
+      const scEnd = hitAt.clone();
       scEnd.y = Math.max(0.25, scEnd.y - 0.65);
       const scMid = scStart.clone().lerp(scEnd, 0.5);
       scMid.y += 1.05;
@@ -4281,210 +3517,75 @@ export class NecromundaEngine {
       this.spawnShockwaveRing(scEnd, 0xf59e0b, 0.35, 3.8, 0.65);
     }
     if (ev.isFlash) {
-      // Radiant Photon Flash expanding white-gold strobe dome
-      const flashDome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.45, 16, 12),
-        new THREE.MeshBasicMaterial({
-          color: 0xfef9c3,
-          transparent: true,
-          opacity: 0.72,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      flashDome.position.copy(_vec3B);
-      this.addVfxMesh(flashDome, { life: 0.48, maxLife: 0.48, expandRate: 6.2 });
-      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.25, 4.5, 0.52);
+      // Photon flash: one hard white bloom
+      this.vfx.flashLight(hitAt, 0xfffbe0, 40, 0.5);
+      this.vfx.emit({ tile: TILE.glow, pos: hitAt, size: 6.5, sizeEnd: 4, color: 0xfff8d0, life: 0.42 });
+      this.vfx.emit({ tile: TILE.star, pos: hitAt, size: 3.4, sizeEnd: 1.4, color: 0xffffff, life: 0.16 });
+      this.spawnShockwaveRing(hitAt, 0xfef08a, 0.25, 4.5, 0.52);
     }
     if (ev.isWeb) {
-      this.spawnShockwaveRing(_vec3B, 0x67e8f9, 0.22, 3.1, 0.55);
+      this.spawnShockwaveRing(hitAt, 0x67e8f9, 0.22, 3.1, 0.55);
     }
     if (ev.isInsane && (!ev.label || !ev.label.toUpperCase().includes('INSANE'))) {
-      this.spawnShockwaveRing(_vec3B, 0xd946ef, 0.22, 3.4, 0.55);
-      this.spawnFloatingCallout(_vec3B, 'INSANE!', 'D6 MADNESS', 0xe879f9, false, {
+      this.spawnShockwaveRing(hitAt, 0xd946ef, 0.22, 3.4, 0.55);
+      this.spawnFloatingCallout(hitAt, 'INSANE!', 'D6 MADNESS', 0xe879f9, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isNerveFail) {
-      this.spawnFloatingCallout(_vec3B, 'NERVE FAILED!', 'ALLY BROKEN', 0xc084fc, false, {
+      this.spawnFloatingCallout(hitAt, 'NERVE FAILED!', 'ALLY BROKEN', 0xc084fc, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isGraviton) {
-      this.spawnShockwaveRing(_vec3B, 0x818cf8, 0.3, 4.2, 0.62);
-      this.spawnShockwaveRing(_vec3B, 0xa855f7, 0.18, 2.8, 0.48);
-      this.spawnFloatingCallout(_vec3B, 'GRAV WELL!', '2x MOVE TERRAIN', 0x818cf8, false, {
+      this.spawnShockwaveRing(hitAt, 0x818cf8, 0.3, 4.2, 0.62);
+      this.spawnShockwaveRing(hitAt, 0xa855f7, 0.18, 2.8, 0.48);
+      this.spawnFloatingCallout(hitAt, 'GRAV WELL!', '2x MOVE TERRAIN', 0x818cf8, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isStrayShot) {
-      this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.16, 2.4, 0.45);
+      this.spawnShockwaveRing(hitAt, 0xf59e0b, 0.16, 2.4, 0.45);
     }
     if (ev.isWallSlam) {
-      this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.2, 3.2, 0.5);
-      for (let s = 0; s < 5; s++) {
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.25, (Math.random() - 0.5) * 0.3)),
-          kind: 'ember',
-          color: 0xfde047,
-          baseScale: 0.22,
-          expandRate: -0.3,
-          life: 0.5,
-          velocity: new THREE.Vector3((Math.random() - 0.5) * 2.6, 1.5 + Math.random() * 1.4, (Math.random() - 0.5) * 2.6),
-          gravity: -1.8,
-          drag: 1.5,
-          maxOpacity: 0.95,
-          fadeInFrac: 0.1,
-          additive: true,
-        });
-      }
-      this.spawnFloatingCallout(_vec3B, 'WALL SLAM!', '+1 BONUS DMG', 0xfbbf24, false, {
+      this.spawnShockwaveRing(hitAt, 0xf59e0b, 0.2, 3.2, 0.5);
+      this.vfx.dust(ground, 6, 0.6);
+      this.vfx.sparks(hitAt, dir, 8, 0xfde047, 3.5, ground.y);
+      this.spawnFloatingCallout(hitAt, 'WALL SLAM!', '+1 BONUS DMG', 0xfbbf24, false, {
         delay: secondaryDelay,
         compact: true,
       });
       secondaryDelay += 0.16;
     }
     if (ev.isDoorBreach) {
-      const breachDome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.45, 14, 10),
-        new THREE.MeshBasicMaterial({
-          color: 0xf97316,
-          transparent: true,
-          opacity: 0.72,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      breachDome.position.copy(_vec3B);
-      this.addVfxMesh(breachDome, { life: 0.52, maxLife: 0.52, expandRate: 5.5 });
-      this.spawnShockwaveRing(_vec3B, 0xf97316, 0.3, 4.4, 0.58);
-      this.spawnShockwaveRing(_vec3B, 0xfde047, 0.18, 2.8, 0.44);
-    }
-    if (ev.isTrapBlast) {
-      const trapDome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.42, 16, 12),
-        new THREE.MeshBasicMaterial({
-          color: ev.color,
-          transparent: true,
-          opacity: 0.76,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      trapDome.position.copy(_vec3B);
-      this.addVfxMesh(trapDome, { life: 0.5, maxLife: 0.5, expandRate: 6.0 });
-      this.spawnShockwaveRing(_vec3B, ev.color, 0.25, 4.8, 0.6);
-      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.15, 2.9, 0.45);
-    }
-    if (ev.isWallSlam) {
-      this.spawnShockwaveRing(_vec3B, 0xf59e0b, 0.2, 3.2, 0.5);
-      for (let s = 0; s < 5; s++) {
-        this.spawnVolumetricPuff({
-          pos: _vec3B.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.25, (Math.random() - 0.5) * 0.3)),
-          kind: 'ember',
-          color: 0xfde047,
-          baseScale: 0.22,
-          expandRate: -0.3,
-          life: 0.5,
-          velocity: new THREE.Vector3((Math.random() - 0.5) * 2.6, 1.5 + Math.random() * 1.4, (Math.random() - 0.5) * 2.6),
-          gravity: -1.8,
-          drag: 1.5,
-          maxOpacity: 0.95,
-          fadeInFrac: 0.1,
-          additive: true,
-        });
-      }
-      this.spawnFloatingCallout(_vec3B, 'WALL SLAM!', '+1 BONUS DMG', 0xfbbf24, false, {
-        delay: secondaryDelay,
-        compact: true,
-      });
-      secondaryDelay += 0.16;
-    }
-    if (ev.isDoorBreach) {
-      const breachDome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.45, 14, 10),
-        new THREE.MeshBasicMaterial({
-          color: 0xf97316,
-          transparent: true,
-          opacity: 0.72,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      breachDome.position.copy(_vec3B);
-      this.addVfxMesh(breachDome, { life: 0.52, maxLife: 0.52, expandRate: 5.5 });
-      this.spawnShockwaveRing(_vec3B, 0xf97316, 0.3, 4.4, 0.58);
-      this.spawnShockwaveRing(_vec3B, 0xfde047, 0.18, 2.8, 0.44);
-    }
-    if (ev.isTrapBlast) {
-      const trapDome = new THREE.Mesh(
-        new THREE.SphereGeometry(0.42, 16, 12),
-        new THREE.MeshBasicMaterial({
-          color: ev.color,
-          transparent: true,
-          opacity: 0.76,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      trapDome.position.copy(_vec3B);
-      this.addVfxMesh(trapDome, { life: 0.5, maxLife: 0.5, expandRate: 6.0 });
-      this.spawnShockwaveRing(_vec3B, ev.color, 0.25, 4.8, 0.6);
-      this.spawnShockwaveRing(_vec3B, 0xfef08a, 0.15, 2.9, 0.45);
+      this.spawnShockwaveRing(hitAt, 0xf97316, 0.3, 4.4, 0.58);
     }
     if (ev.isPerils) {
-      const perilsSphere = new THREE.Mesh(
-        new THREE.SphereGeometry(0.42, 16, 12),
-        new THREE.MeshBasicMaterial({
-          color: 0xe11d48,
-          transparent: true,
-          opacity: 0.68,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      perilsSphere.position.copy(_vec3A);
-      this.addVfxMesh(perilsSphere, { life: 0.56, maxLife: 0.56, expandRate: 5.2 });
-      this.spawnShockwaveRing(_vec3A, 0xe11d48, 0.25, 4.6, 0.65);
-      this.spawnShockwaveRing(_vec3A, 0xc084fc, 0.18, 3.2, 0.52);
+      this.vfx.energyBurst(src, 0xe11d48, 1.3);
+      this.vfx.implosion(src, 0xc084fc, ground.y);
     }
     if (ev.isPsychicDeny && ev.denyFrom) {
       const denyStart = tileToWorld(ev.denyFrom.x, ev.denyFrom.z, ev.denyFrom.y, this.arena);
       denyStart.y += 1.05;
-      const denyDist = Math.max(0.25, denyStart.distanceTo(_vec3B));
-      const beamGeo = new THREE.CylinderGeometry(0.055, 0.055, denyDist, 8);
-      beamGeo.rotateX(Math.PI / 2);
-      const beam = new THREE.Mesh(
-        beamGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0x22d3ee,
-          transparent: true,
-          opacity: 0.9,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      beam.position.lerpVectors(denyStart, _vec3B, 0.5);
-      beam.lookAt(_vec3B);
-      this.addVfxMesh(beam, { life: 0.62, maxLife: 0.62 });
-      this.spawnShockwaveRing(_vec3B, 0x22d3ee, 0.22, 4.0, 0.58);
+      this.vfx.lightning(denyStart, hitAt, 0x22d3ee, 0.5);
+      this.spawnShockwaveRing(hitAt, 0x22d3ee, 0.22, 4.0, 0.58);
       this.spawnShockwaveRing(denyStart, 0x818cf8, 0.18, 2.4, 0.45);
     }
     if (ev.isAlarm) {
-      this.spawnShockwaveRing(_vec3B, 0xef4444, 0.45, 8.5, 0.85);
-      this.spawnFloatingCallout(_vec3B, 'ALARM RAISED!', 'SENTRIES ALERTED', 0xef4444, true, {
+      this.spawnShockwaveRing(hitAt, 0xef4444, 0.45, 8.5, 0.85);
+      this.spawnFloatingCallout(hitAt, 'ALARM RAISED!', 'SENTRIES ALERTED', 0xef4444, true, {
         delay: 0.12,
         offsetY: 0.55,
       });
     }
     if (ev.isJammed) {
-      this.spawnFloatingCallout(_vec3A, 'OUT OF AMMO!', 'RELOAD', 0xef4444, false, {
+      this.spawnFloatingCallout(src, 'OUT OF AMMO!', 'RELOAD', 0xef4444, false, {
         delay: 0.28,
         offsetY: 0.35,
         compact: true,
@@ -4492,7 +3593,7 @@ export class NecromundaEngine {
     }
 
     // --- 4. PERSISTENT BATTLE SCARS & CINEMATIC ACTION CAMERA ---
-    const groundImpact = tileToWorld(ev.to.x, ev.to.z, ev.to.y, this.arena);
+    const groundImpact = ground;
     const isChemHit =
       ev.color === 0x2dd4bf || ev.color === 0x4ade80 || ev.color === 0xa3e635;
     const isPlasmaHit =
@@ -4537,14 +3638,6 @@ export class NecromundaEngine {
           this.addPersistentBattleScar(secGround, impactScarKind);
         }
       }
-    }
-
-    // Dynamic Cinematic Action Camera framing for shots, melee clashes, explosions & takedowns
-    if (!opts?.skipCamera) {
-      this.playCinematicAction(ev, {
-        force: Boolean(opts?.replay),
-        returnAfter: !opts?.replay,
-      });
     }
   }
 
@@ -4912,19 +4005,10 @@ export class NecromundaEngine {
         } else {
           const frac = entry.timer / Math.max(0.01, entry.maxTimer);
           for (const s of entry.saved) {
-            s.mat.emissiveIntensity = s.intensity + (1.65 - s.intensity) * frac;
+            s.mat.emissiveIntensity = RIM_FLASH * frac;
           }
         }
       });
-    }
-
-    // Dynamic pooled muzzle/impact flash light decay
-    if (this.vfxFlashLife > 0) {
-      this.vfxFlashLife = Math.max(0, this.vfxFlashLife - delta);
-      const t = this.vfxFlashLife / Math.max(0.01, this.vfxFlashMax);
-      this.vfxFlashLight.intensity = this.vfxFlashIntensity * t * t;
-    } else {
-      this.vfxFlashLight.intensity = 0;
     }
 
     // Dramatic High-Contrast Chiaroscuro Lighting + Volumetric God-Ray Scaling
@@ -5087,23 +4171,7 @@ export class NecromundaEngine {
           m.stepDustAccum += moveSpeed * delta;
           if (m.stepDustAccum >= (path.isSprint ? 0.65 : 1.0)) {
             m.stepDustAccum = 0;
-            this.spawnVolumetricPuff({
-              pos: new THREE.Vector3(_vec3A.x, _vec3A.y + 0.12, _vec3A.z),
-              kind: 'smoke',
-              color: 0x94a3b8,
-              baseScale: path.isSprint ? 0.42 : 0.3,
-              expandRate: 1.5,
-              life: 0.42,
-              velocity: new THREE.Vector3(
-                (Math.random() - 0.5) * 0.35,
-                0.28 + Math.random() * 0.18,
-                (Math.random() - 0.5) * 0.35
-              ),
-              drag: 2.5,
-              maxOpacity: path.isSprint ? 0.32 : 0.22,
-              fadeInFrac: 0.15,
-              additive: false,
-            });
+            this.vfx.dust(m.group.position, path.isSprint ? 2 : 1, path.isSprint ? 0.32 : 0.22);
           }
         }
 
@@ -5154,11 +4222,7 @@ export class NecromundaEngine {
         const arc = Math.sin((m.lungeTimer / 0.28) * Math.PI);
         pivotOffsetZ += arc * 0.42;
       }
-      if (m.recoilTimer > 0) {
-        m.recoilTimer = Math.max(0, m.recoilTimer - simDelta);
-        const kick = Math.sin((m.recoilTimer / 0.22) * Math.PI);
-        pivotOffsetZ -= kick * 0.11;
-      }
+      pivotOffsetZ -= Math.min(1.2, m.combatAction.recoilRight + m.combatAction.recoilLeft * 0.7) * 0.075;
       if (m.flinchTimer > 0) {
         m.flinchTimer = Math.max(0, m.flinchTimer - simDelta);
         const jolt = Math.sin((m.flinchTimer / 0.26) * Math.PI);
@@ -5181,7 +4245,7 @@ export class NecromundaEngine {
       let diff = m.targetFacing - m.group.rotation.y;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      const yawStep = diff * Math.min(1, simDelta * (isMoving ? 11 : 9));
+      const yawStep = diff * Math.min(1, simDelta * (isMoving ? 11 : m.combatAction.kind === 'none' ? 9 : 17));
       const turnRate = simDelta > 0.0001 ? yawStep / simDelta : 0;
       m.group.rotation.y += yawStep;
 
@@ -5236,7 +4300,6 @@ export class NecromundaEngine {
         !isMoving &&
         isStanding &&
         !inCombatAction &&
-        m.recoilTimer <= 0 &&
         m.lungeTimer <= 0 &&
         m.flinchTimer <= 0
       ) {
@@ -5275,9 +4338,7 @@ export class NecromundaEngine {
       }
       // Flickering Blaze flames
       if (m.fireGroup.visible) {
-        m.fireGroup.rotation.y = elapsed * 6.2;
-        const flicker = 0.85 + Math.sin(elapsed * 22 + m.bobPhase) * 0.22;
-        m.fireGroup.scale.set(1, flicker, 1);
+        this.vfx.burn(m.group.position, isStanding ? 1.15 : 0.5, simDelta);
       }
     });
 
@@ -5311,9 +4372,16 @@ export class NecromundaEngine {
     // Gently swirl & billow volumetric 3D Smoke Clouds
     this.smokeMeshes.forEach((grp) => {
       grp.rotation.y += delta * 0.22;
+      const cloud = grp.userData as { wait: number; grown: number };
+      cloud.wait -= delta;
+      const growing = cloud.wait <= 0 && cloud.grown < 1;
+      if (growing) cloud.grown = Math.min(1, cloud.grown + delta / 0.9);
+      const open = 1 - Math.pow(1 - cloud.grown, 3);
+      if (growing) grp.scale.setScalar(0.3 + open * 0.7);
       for (let c = 0; c < grp.children.length; c++) {
         const child = grp.children[c];
         if (child instanceof THREE.Sprite) {
+          if (growing) child.material.opacity = (child.userData.baseOpacity as number) * open;
           const spinRate = child.userData.spinRate as number | undefined;
           if (spinRate) {
             (child.material as THREE.SpriteMaterial).rotation += spinRate * delta;
@@ -5488,6 +4556,9 @@ export class NecromundaEngine {
       sm.opacity = fadeIn * (1 - t) * 0.36;
     }
 
+    this.vfx.field.setAmbient(this.pitchBlackActive ? 0.5 : this.ashStormActive ? 0.75 : 0.9);
+    this.vfx.update(simDelta, this.camera);
+
     // Update all active 3D combat VFX (particles & shockwaves obey slow-mo simDelta; callouts stay snappy)
     for (let i = this.activeVfx.length - 1; i >= 0; i--) {
       const fx = this.activeVfx[i];
@@ -5503,7 +4574,7 @@ export class NecromundaEngine {
       fx.life -= fxDelta;
       if (fx.life <= 0) {
         this.vfxGroup.remove(fx.obj);
-        this.disposeVfxObject(fx.obj, Boolean(fx.sharedTex));
+        this.disposeVfxObject(fx.obj);
         this.activeVfx.splice(i, 1);
       } else {
         const t = fx.life / fx.maxLife;
@@ -5517,19 +4588,7 @@ export class NecromundaEngine {
             fx.velocity.y -= fx.gravity * fxDelta;
           }
         }
-        if (fx.isVolumetric) {
-          const base = fx.baseScale ?? 1;
-          const s = Math.max(0.04, base * (1 + ageFrac * (fx.expandRate ?? 1.4)));
-          fx.obj.scale.set(s, s, 1);
-          const sprMat = (fx.obj as THREE.Sprite).material as THREE.SpriteMaterial;
-          if (fx.spinRate) {
-            sprMat.rotation += fx.spinRate * fxDelta;
-          }
-          const fi = fx.fadeInFrac ?? 0.14;
-          const fadeIn = ageFrac < fi ? ageFrac / fi : 1;
-          const fadeOut = Math.pow(t, 1.35);
-          sprMat.opacity = (fx.maxOpacity ?? 0.85) * fadeIn * fadeOut;
-        } else {
+        {
           if (fx.expandRate) {
             const s = 1 + ageFrac * fx.expandRate;
             fx.obj.scale.setScalar(s);
@@ -5578,12 +4637,10 @@ export class NecromundaEngine {
     }
   };
 
-  private disposeVfxObject(obj: THREE.Object3D, sharedTex = false) {
+  private disposeVfxObject(obj: THREE.Object3D) {
     if (obj instanceof THREE.Sprite) {
       const mat = obj.material as THREE.SpriteMaterial;
-      if (!sharedTex) {
-        mat.map?.dispose();
-      }
+      mat.map?.dispose();
       mat.dispose();
     } else if (obj instanceof THREE.Mesh) {
       obj.geometry.dispose();
@@ -5669,9 +4726,10 @@ export class NecromundaEngine {
     this.miniatures.clear();
 
     this.activeVfx.forEach((fx) => {
-      this.disposeVfxObject(fx.obj, Boolean(fx.sharedTex));
+      this.disposeVfxObject(fx.obj);
     });
     this.activeVfx = [];
+    this.vfx.dispose();
 
     this.volumetricBeamsGroup.traverse((o) => {
       if (o instanceof THREE.Mesh) {
@@ -5690,7 +4748,6 @@ export class NecromundaEngine {
     }
 
     this.volSmokeTex?.dispose();
-    this.volFireTex?.dispose();
     this.volEmberTex?.dispose();
     this.scorchDecalTex?.dispose();
     this.plasmaScarTex?.dispose();
