@@ -7,6 +7,7 @@ import {
   resolveFighterSculptConfig,
   UniversalHeadVariantId,
 } from './factionSculptProfiles';
+import { buildBakedRig, hasBakedSculpt } from './bakedSculpts';
 import { appendKilnWardenSculpt } from './kilnWarden';
 import { getSculptGeo, ModelDetailTier } from './sculptedGeometry';
 import {
@@ -1115,6 +1116,12 @@ export function buildUniversalSkinnedRig(
   }
 ): UniversalSkinnedRig {
   const cfg = resolveFighterSculptConfig(fighter, overrides);
+  if (hasBakedSculpt(fighter, cfg)) {
+    const headPick = overrides?.headVariant
+      ? Object.keys(UNIVERSAL_HEAD_SHAPES).indexOf(overrides.headVariant)
+      : undefined;
+    return buildBakedRig(cfg, detailTier, headPick);
+  }
   const p = cfg.proportions;
   const prof = cfg.profile;
   const geos = getSculptGeo(detailTier);

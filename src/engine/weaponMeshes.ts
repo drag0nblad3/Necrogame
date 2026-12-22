@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Weapon } from '../types/game';
+import { buildBakedProp, buildBakedWeapon } from './bakedSculpts';
 import { getSurfaceTextureBank } from './textures';
 
 /**
@@ -367,6 +368,25 @@ export function buildWeaponMesh(
       g.add(gravRing);
     }
   };
+
+  // --- SCULPTED WEAPONS (the generated versions below only run if the sculpts did not load) ---
+  const sculpted = weapon && buildBakedWeapon(weapon, accentHex, cleanMetal);
+  if (sculpted) {
+    g.add(sculpted);
+    root.userData.sculpted = true;
+    if (weapon.category !== 'Melee' && weapon.category !== 'Grenade') {
+      sculpted.geometry.computeBoundingBox();
+      const top = sculpted.geometry.boundingBox!.max;
+      const heavy = weapon.category === 'Heavy';
+      addAttachmentScope(heavy ? 0.155 : 0.112, heavy ? 0.02 : 0.06, top.z - 0.02, heavy ? 0.11 : 0.08);
+      if (hasRadRounds || hasHotshot || hasInferno || hasExecutioner) {
+        const mag = new THREE.Mesh(getBevelBox(0.034, 0.05, 0.05, 0.006), magMat);
+        mag.position.set(0, 0.02, 0.1);
+        g.add(mag);
+      }
+    }
+    return root;
+  }
 
   // --- 0. GRENADES, FLARES & MELTA BOMBS ---
   if (weapon?.category === 'Grenade') {
@@ -1981,6 +2001,12 @@ export function buildAssaultShieldMesh(accentHex: number, isSpyrer = false): THR
       g.add(spoke);
     }
     g.add(emitter, disc, rim, innerRim);
+    return g;
+  }
+
+  const sculpted = buildBakedProp('shield', accentHex);
+  if (sculpted) {
+    g.add(sculpted);
     return g;
   }
 

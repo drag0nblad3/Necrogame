@@ -36,6 +36,7 @@ import {
   ModularEquipmentFlags,
   UniversalHeadVariantId,
 } from './factionSculptProfiles';
+import { buildBakedProp, buildBakedStowedBlade } from './bakedSculpts';
 import { buildUniversalSkinnedRig } from './skinnedMiniatures';
 
 export { buildWeaponMesh };
@@ -5776,6 +5777,22 @@ function mountFighterWeaponsAndPose(
       !backUsed
     ) {
       const slung = buildWeaponMesh(w, handle.accentHex, [], isCleanMetal);
+      backUsed = true;
+      if (slung.userData.sculpted) {
+        // Lie the weapon flat against the back: guns muzzle down, hafted weapons head up
+        slung.scale.setScalar(0.84);
+        if (w.category === 'Melee') {
+          slung.rotation.z = 0.5;
+          slung.position.set(0.06, -0.12, 0);
+        } else {
+          slung.quaternion
+            .setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.55)
+            .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, Math.PI / 2)));
+          slung.position.set(-0.05, 0.14, 0);
+        }
+        rig.backSlingMount.add(slung);
+        continue;
+      }
       slung.scale.setScalar(0.84);
       slung.position.set(0.02, -0.04, -0.04);
       slung.rotation.set(Math.PI * 0.44, 0.18, 0.56);
@@ -5788,8 +5805,17 @@ function mountFighterWeaponsAndPose(
       const slingBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.03, 0.022), buckleBrassMat);
       slingBuckle.position.set(-0.04, 0.07, 0.024);
       rig.backSlingMount.add(slung, slingStrap, slingBuckle);
-      backUsed = true;
     } else if (w.category === 'Pistol' && !holsterUsed) {
+      holsterUsed = true;
+      const holster = buildBakedProp('holster', handle.accentHex);
+      if (holster) {
+        const pistol = buildWeaponMesh(w, handle.accentHex, [], isCleanMetal);
+        pistol.scale.setScalar(0.76);
+        pistol.position.set(0.02, 0.0, 0.02);
+        pistol.rotation.set(Math.PI * 0.5, 0, 0);
+        rig.hipHolsterMount.add(holster, pistol);
+        continue;
+      }
       const holsterBody = new THREE.Mesh(
         new THREE.BoxGeometry(0.064, 0.16, 0.09),
         leatherStrapMat
@@ -5806,8 +5832,16 @@ function mountFighterWeaponsAndPose(
       stowedPistol.position.set(0.02, 0.0, 0.02);
       stowedPistol.rotation.set(Math.PI * 0.48, 0, -0.14);
       rig.hipHolsterMount.add(holsterBody, holsterFlap, snap, stowedPistol);
-      holsterUsed = true;
     } else if (w.category === 'Melee' && !sheathUsed) {
+      sheathUsed = true;
+      const sheathed = buildBakedStowedBlade(w, handle.accentHex, isCleanMetal);
+      if (sheathed) {
+        sheathed.scale.setScalar(0.78);
+        sheathed.position.set(-0.02, 0.02, 0.04);
+        sheathed.rotation.set(Math.PI - 0.5, 0, 0.12);
+        rig.hipSheathMount.add(sheathed);
+        continue;
+      }
       const scabbard = new THREE.Mesh(
         new THREE.BoxGeometry(0.04, 0.34, 0.07),
         leatherStrapMat
@@ -5822,7 +5856,6 @@ function mountFighterWeaponsAndPose(
       stowedBlade.position.set(-0.02, 0.02, 0.04);
       stowedBlade.rotation.set(Math.PI - 0.72, 0, 0.12);
       rig.hipSheathMount.add(scabbard, chape, stowedBlade);
-      sheathUsed = true;
     }
   }
 
