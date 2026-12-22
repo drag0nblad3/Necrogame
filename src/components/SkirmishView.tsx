@@ -65,9 +65,11 @@ import {
   LEGENDARY_NAMES,
   WARGEAR_CATALOG,
   WEAPON_ATTACHMENTS,
+  getWyrdPowerCost,
   WYRD_DISCIPLINE_LABELS,
   WYRD_POWERS,
 } from '../data/wargear';
+import { formatWeaponStrength } from '../data/weapons';
 import { soundFX } from '../engine/audio';
 import { DiceTray } from './DiceTray';
 import { TUTORIAL_STEPS, TutorialCoach } from './TutorialCoach';
@@ -96,7 +98,9 @@ import {
   canSummonAshStorm,
   canThrowSmoke,
   canUseOverwatch,
+  canDropAndRoll,
   canUseStimmSlug,
+  canUseWyrdPower,
   confirmDeployment,
   evaluateDestinationTactics,
   evaluateShot,
@@ -109,10 +113,15 @@ import {
   executeCharge,
   executeCoupDeGrace,
   executeDisarmTrap,
-  executeDouseFire,
+  executeBlazeRoll,
+  executeConcentrate,
   executeEndActivation,
   executeFight,
   executeFreeCaptive,
+  executeHeadbutt,
+  executeHurl,
+  executeOverseerOrder,
+  executeTurn,
   executeHackDoor,
   executeInsanityCheck,
   executeInteractObjective,
@@ -136,6 +145,7 @@ import {
   getAssistRecoveryTargets,
   getAvailableTacticsCards,
   getBestMeleeWeapon,
+  getBlazeRollBonus,
   getBreachableDoors,
   getChargeTargets,
   getCoupDeGraceTargets,
@@ -147,10 +157,13 @@ import {
   getGlobalEnemyThreatTiles,
   getGroupActivationAllies,
   getInteractableObjective,
+  getMaxChargeBonus,
+  getOverseerTargets,
   getReachableTiles,
   getRetreatTiles,
   getShootableBarrels,
   getShootApCost,
+  getSpecialMeleeTargets,
   getTile,
   getValidDeployTilesForFighter,
   getWeaponMode,
@@ -172,6 +185,7 @@ import {
   coordsMatch,
   formatInches,
 } from '../game/skirmishLogic';
+import { getIntelligence, getWillpower } from '../game/characteristics';
 import { getCoverGuides } from '../game/tacticalGuides';
 import {
   clearActiveSkirmish,
@@ -359,6 +373,15 @@ function loadBoolPref(key: string, fallback: boolean): boolean {
     return fallback;
   }
 }
+
+/** Spots the fighter can reach in the current movement mode: a normal Move (or crawl), or Take Cover. */
+function getMoveReach(state: SkirmishState, fighter: SkirmishFighter) {
+  return getReachableTiles(state, fighter, 0, {
+    mode: state.actionMode === 'take_cover' ? 'cover' : 'move',
+  });
+}
+
+const isMoveMode = (mode: SkirmishState['actionMode']) => mode === 'move' || mode === 'take_cover';
 
 export function SkirmishView({
   initialState,
@@ -691,7 +714,7 @@ export function SkirmishView({
 
   // On a phone the full control dock hides the floor being chosen, so it shrinks while moving
   const isSmallScreen = useMediaQuery('(max-width: 640px), (max-height: 500px)');
-  const compactMoveDock = isSmallScreen && isPlayerControl && state.actionMode === 'move';
+  const compactMoveDock = isSmallScreen && isPlayerControl && isMoveMode(state.actionMode);
 
   const deployTiles = useMemo(() => {
     if (!isDeployPhase || !selectedFighter) return [];
@@ -700,17 +723,16 @@ export function SkirmishView({
   }, [isDeployPhase, selectedFighter, isHotSeat, state]);
 
   const reachableTiles = useMemo(() => {
-    if (!isPlayerControl || !selectedFighter || state.actionMode !== 'move') return [];
-    if (selectedFighter.condition !== 'standing' && selectedFighter.condition !== 'seriously_injured') {
-      return [];
-    }
-    return getReachableTiles(state, selectedFighter);
+    if (!isPlayerControl || !selectedFighter || !isMoveMode(state.actionMode)) return [];
+    if (selectedFighter.condition === 'out_of_action') return [];
+    return getMoveReach(state, selectedFighter);
   }, [isPlayerControl, selectedFighter, state]);
 
   // Tiles a second Move action could get to, so longer routes can be planned
   const secondMoveTiles = useMemo(() => {
     if (reachableTiles.length === 0 || !selectedFighter) return [];
     if (selectedFighter.condition !== 'standing' || selectedFighter.actionsRemaining < 2) return [];
+    if (state.actionMode !== 'move') return [];
     const slowed = (selectedFighter.carryingLoot ? 1 : 0) + (selectedFighter.chronoSlowed ? 1 : 0);
     return getReachableTiles(state, selectedFighter, Math.max(1, selectedFighter.stats.m - slowed));
   }, [reachableTiles, selectedFighter, state]);
@@ -773,7 +795,7 @@ export function SkirmishView({
   );
 
   const activeMoveReachTile = useMemo(() => {
-    if (!isPlayerControl || !selectedFighter || state.actionMode !== 'move') return null;
+    if (!isPlayerControl || !selectedFighter || !isMoveMode(state.actionMode)) return null;
     if (pendingMoveTile) {
       const match = resolveReachablePoint(pendingMoveTile.x, pendingMoveTile.z);
       if (match) return match;
@@ -804,7 +826,7 @@ export function SkirmishView({
     const hasEnemyOverwatch = state.fighters.some(
       (f) => f.team !== state.activeTeam && f.condition === 'standing' && f.onOverwatch
     );
-    if (!showGlobalThreat && !(state.actionMode === 'move' && hasEnemyOverwatch)) {
+    if (!showGlobalThreat && !(isMoveMode(state.actionMode) && hasEnemyOverwatch)) {
       return null;
     }
     const friendlyTeam = isHotSeat ? state.activeTeam : 'player';
@@ -875,6 +897,37 @@ export function SkirmishView({
   const fighterEngaged = useMemo(() => {
     if (!isPlayerControl || !selectedFighter) return false;
     return isEngaged(state, selectedFighter);
+  }, [isPlayerControl, selectedFighter, state]);
+
+  // Turning costs an action, or nothing straight after a Move
+  const canTurnNow = Boolean(
+    isPlayerControl &&
+      selectedFighter &&
+      selectedFighter.condition === 'standing' &&
+      selectedFighter.actionsRemaining >= 1 &&
+      !selectedFighter.onFire &&
+      !selectedFighter.webbed &&
+      (selectedFighter.freeTurn || !fighterEngaged)
+  );
+
+  const canTakeCoverNow = Boolean(
+    isPlayerControl &&
+      selectedFighter &&
+      selectedFighter.condition === 'standing' &&
+      selectedFighter.actionsRemaining >= 1 &&
+      !fighterEngaged &&
+      !selectedFighter.hipShotReady
+  );
+
+  const grappleTargets = useMemo(() => {
+    if (!isPlayerControl || !selectedFighter) return [];
+    if (!selectedFighter.skills.includes('headbutt') && !selectedFighter.skills.includes('hurl')) return [];
+    return getSpecialMeleeTargets(state, selectedFighter);
+  }, [isPlayerControl, selectedFighter, state]);
+
+  const overseerTargets = useMemo(() => {
+    if (!isPlayerControl || !selectedFighter) return [];
+    return getOverseerTargets(state, selectedFighter);
   }, [isPlayerControl, selectedFighter, state]);
 
   const canRetreatNow = useMemo(() => {
@@ -974,7 +1027,8 @@ export function SkirmishView({
       string,
       { enemy: SkirmishFighter; evalShot: ReturnType<typeof evaluateShot> }[]
     >();
-    if (!isPlayerControl || !selectedFighter || selectedFighter.condition !== 'standing' || fighterEngaged) {
+    const canAim = selectedFighter?.condition === 'standing' || selectedFighter?.condition === 'pinned';
+    if (!isPlayerControl || !selectedFighter || !canAim || fighterEngaged) {
       return map;
     }
     const enemies = state.fighters.filter(
@@ -1036,7 +1090,7 @@ export function SkirmishView({
       !selectedWeapon ||
       selectedFighter.team !== state.activeTeam ||
       selectedFighter.activated ||
-      selectedFighter.condition !== 'standing' ||
+      (selectedFighter.condition !== 'standing' && state.actionMode !== 'shoot') ||
       selectedWeapon.category === 'Melee' ||
       (state.actionMode !== 'shoot' && state.actionMode !== 'select')
     ) {
@@ -1159,6 +1213,36 @@ export function SkirmishView({
     }
   }, [isHotSeat, state.phase, state.activeTeam, state.status, state.selectedFighterId, state.fighters, skipHandoffPopups]);
 
+  // Resolves the charge first, because it can fall short or be stopped, then animates where it really ended
+  const runCharge = useCallback((attackerId: string, targetId: string, lx: number, lz: number) => {
+    const before = stateRef.current;
+    const charger = before.fighters.find((f) => f.id === attackerId);
+    if (!charger) return;
+    const next = executeCharge(before, attackerId, targetId, lx, lz);
+    const arrived = next.fighters.find((f) => f.id === attackerId);
+    if (arrived && (arrived.x !== charger.x || arrived.z !== charger.z)) {
+      const route = getReachableTiles(before, charger, getMaxChargeBonus(charger), { mode: 'charge' }).find((r) =>
+        coordsMatch(r.x, r.z, arrived.x, arrived.z)
+      );
+      if (route?.path && route.path.length >= 2) {
+        engineRef.current?.enqueueFighterPath(
+          attackerId,
+          route.path.map((pt) => ({
+            x: pt.x,
+            z: pt.z,
+            elevation: getTile(before.arena, pt.x, pt.z)?.elevation ?? charger.elevation,
+          })),
+          true
+        );
+        engineRef.current?.setCameraTrackFighter(attackerId);
+      }
+    }
+    soundFX.playDiceClatter();
+    setPendingTargetId(null);
+    setMoveUndoState(null);
+    setState(next);
+  }, []);
+
   // --- HANDLERS FROM 3D CANVAS ---
   const handleSelectFighter = useCallback((fighterId: string) => {
     const s = stateRef.current;
@@ -1210,6 +1294,13 @@ export function SkirmishView({
       }
     }
 
+    if (current && s.actionMode === 'turn' && tapped.id !== current.id) {
+      soundFX.playClick();
+      setMoveUndoState(null);
+      setState((currState) => executeTurn(currState, current.id, tapped.x, tapped.z));
+      return;
+    }
+
     // If tapping an opposing fighter while active team's fighter is in Shoot, Charge, or Fight mode
     if (
       current &&
@@ -1239,28 +1330,7 @@ export function SkirmishView({
         const opts = getChargeTargets(s, current);
         const match = opts.find((o) => o.target.id === tapped.id);
         if (match) {
-          const chargeReach = getReachableTiles(s, current, 3);
-          const chargePath = chargeReach.find((r) =>
-            coordsMatch(r.x, r.z, match.landingTile.x, match.landingTile.z)
-          );
-          if (chargePath?.path && chargePath.path.length >= 2) {
-            engineRef.current?.enqueueFighterPath(
-              current.id,
-              chargePath.path.map((pt) => ({
-                x: pt.x,
-                z: pt.z,
-                elevation: getTile(s.arena, pt.x, pt.z)?.elevation ?? current.elevation,
-              })),
-              true
-            );
-            engineRef.current?.setCameraTrackFighter(current.id);
-          }
-          soundFX.playDiceClatter();
-          setPendingTargetId(null);
-          setMoveUndoState(null);
-          setState((currState) =>
-            executeCharge(currState, current.id, tapped.id, match.landingTile.x, match.landingTile.z)
-          );
+          runCharge(current.id, tapped.id, match.landingTile.x, match.landingTile.z);
           return;
         }
       }
@@ -1296,13 +1366,13 @@ export function SkirmishView({
       actionMode: 'select',
       pendingCardId: null,
     }));
-  }, [triggerVoxBark]);
+  }, [triggerVoxBark, runCharge]);
 
   const commitMoveTo = useCallback((x: number, z: number) => {
     const s = stateRef.current;
     const current = s.fighters.find((f) => f.id === s.selectedFighterId);
     if (!current || current.team !== s.activeTeam || current.activated) return;
-    const reach = getReachableTiles(s, current);
+    const reach = getMoveReach(s, current);
     const match = reach.find((r) => coordsMatch(r.x, r.z, x, z));
     if (!match) return;
     setHasMovedInTutorial(true);
@@ -1320,7 +1390,7 @@ export function SkirmishView({
     setPendingMoveTile(null);
     setHoverTile(null);
 
-    const nextState = executeMove(s, current.id, match.x, match.z);
+    const nextState = executeMove(s, current.id, match.x, match.z, s.actionMode === 'take_cover');
     const movedAfter = nextState.fighters.find((f) => f.id === current.id);
     // Only permit Undo if the move was pure (no leap roll, no Overwatch fire, no catwalk collapse, no extraction/escape, and AP remains)
     const isPureUndoableMove =
@@ -1397,10 +1467,10 @@ export function SkirmishView({
       if (!current || current.team !== s.activeTeam || current.activated) return;
 
       if (
-        s.actionMode === 'move' &&
-        (current.condition === 'standing' || current.condition === 'seriously_injured')
+        isMoveMode(s.actionMode) &&
+        current.condition !== 'out_of_action'
       ) {
-        const reach = getReachableTiles(s, current);
+        const reach = getMoveReach(s, current);
         let match = reach.find((r) => coordsMatch(r.x, r.z, x, z));
         if (!match) {
           let bestDist = 0.37;
@@ -1423,6 +1493,14 @@ export function SkirmishView({
         } else {
           setPendingMoveTile(null);
         }
+        return;
+      }
+
+      if (s.actionMode === 'turn') {
+        if (Math.hypot(x - current.x, z - current.z) < 0.4) return;
+        soundFX.playClick();
+        setMoveUndoState(null);
+        setState((currState) => executeTurn(currState, current.id, x, z));
         return;
       }
 
@@ -1563,7 +1641,7 @@ export function SkirmishView({
 
     if (isDeployPhase) {
       deployTiles.forEach((d) => highlights.push({ x: d.x, z: d.z, kind: 'deploy' }));
-    } else if (state.actionMode === 'move') {
+    } else if (isMoveMode(state.actionMode)) {
       // Deduplicate quarter-inch reachable points to their underlying floor tiles for clean highlighting
       const moveFloorKeys = new Set<string>();
       reachableTiles.forEach((r) => {
@@ -1693,7 +1771,7 @@ export function SkirmishView({
     }
 
     if (
-      state.actionMode === 'move' &&
+      isMoveMode(state.actionMode) &&
       isPlayerControl &&
       selectedFighter &&
       activeMoveReachTile &&
@@ -1992,7 +2070,7 @@ export function SkirmishView({
 
       soundFX.playPriorityFanfare(prioIsPlayer);
       enqueueBanner({
-        eyebrow: `Round ${state.round} of ${state.maxRounds} · Priority Roll`,
+        eyebrow: `Round ${state.round} · Priority Roll`,
         title: `${prioGang} Seizes Priority`,
         subtitle:
           hazardBits.length > 0
@@ -2010,7 +2088,7 @@ export function SkirmishView({
     const isPlayer = state.activeTeam === 'player';
     const gangName = isPlayer ? state.playerGangName : state.enemyGangName;
     const houseId = isPlayer ? state.playerHouseId : state.enemyHouseId;
-    const eyebrow = `Round ${state.round} of ${state.maxRounds}`;
+    const eyebrow = `Round ${state.round}`;
     const title = isHotSeat
       ? `${isPlayer ? 'Player 1' : 'Player 2'} · ${gangName}`
       : isPlayer
@@ -2030,7 +2108,6 @@ export function SkirmishView({
     state.status,
     state.phase,
     state.round,
-    state.maxRounds,
     state.activeTeam,
     state.priorityTeam,
     state.playerGangName,
@@ -2144,7 +2221,11 @@ export function SkirmishView({
           let reach = getReachableTiles(curr, prevEnemy);
           let pathTile = reach.find((r) => coordsMatch(r.x, r.z, movedEnemy.x, movedEnemy.z));
           if (!pathTile) {
-            reach = getReachableTiles(curr, prevEnemy, 3);
+            reach = getReachableTiles(curr, prevEnemy, getMaxChargeBonus(prevEnemy), { mode: 'charge' });
+            pathTile = reach.find((r) => coordsMatch(r.x, r.z, movedEnemy.x, movedEnemy.z));
+          }
+          if (!pathTile) {
+            reach = getReachableTiles(curr, prevEnemy, 0, { mode: 'cover' });
             pathTile = reach.find((r) => coordsMatch(r.x, r.z, movedEnemy.x, movedEnemy.z));
           }
           if (pathTile?.path && pathTile.path.length >= 2) {
@@ -2440,25 +2521,7 @@ export function SkirmishView({
 
   const handleConfirmCharge = (target: SkirmishFighter, lx: number, lz: number) => {
     if (!selectedFighter) return;
-    const curr = stateRef.current;
-    const chargeReach = getReachableTiles(curr, selectedFighter, 3);
-    const chargePath = chargeReach.find((r) => coordsMatch(r.x, r.z, lx, lz));
-    if (chargePath?.path && chargePath.path.length >= 2) {
-      engineRef.current?.enqueueFighterPath(
-        selectedFighter.id,
-        chargePath.path.map((pt) => ({
-          x: pt.x,
-          z: pt.z,
-          elevation: getTile(curr.arena, pt.x, pt.z)?.elevation ?? selectedFighter.elevation,
-        })),
-        true
-      );
-      engineRef.current?.setCameraTrackFighter(selectedFighter.id);
-    }
-    soundFX.playDiceClatter();
-    setPendingTargetId(null);
-    setMoveUndoState(null);
-    setState((s) => executeCharge(s, selectedFighter.id, target.id, lx, lz));
+    runCharge(selectedFighter.id, target.id, lx, lz);
   };
 
   const handleConfirmFight = (target: SkirmishFighter) => {
@@ -2484,11 +2547,20 @@ export function SkirmishView({
     setState((s) => executeReload(s, selectedFighter.id));
   };
 
-  const handleDouseFire = () => {
+  const handleBlazeRoll = (dropAndRoll: boolean) => {
     if (!selectedFighter) return;
     soundFX.playClick();
     setMoveUndoState(null);
-    setState((s) => executeDouseFire(s, selectedFighter.id));
+    setState((s) => executeBlazeRoll(s, selectedFighter.id, dropAndRoll));
+  };
+
+  /** Actions that only need the fighter, and at most one target. */
+  const runSpecialAction = (run: (s: SkirmishState, fighterId: string) => SkirmishState) => {
+    if (!selectedFighter) return;
+    soundFX.playDiceClatter();
+    setPendingTargetId(null);
+    setMoveUndoState(null);
+    setState((s) => run(s, selectedFighter.id));
   };
 
   const handleWebStruggle = () => {
@@ -2962,7 +3034,7 @@ export function SkirmishView({
         key === '1' &&
         selectedFighter.actionsRemaining >= 1 &&
         !fighterEngaged &&
-        (selectedFighter.condition === 'standing' || selectedFighter.condition === 'seriously_injured')
+        !selectedFighter.onFire
       ) {
         setMode('move');
       } else if (
@@ -3054,7 +3126,7 @@ export function SkirmishView({
             </div>
             <div className="flex items-center gap-1.5 text-[11px] font-mono-tabular text-[#94a3b8] truncate">
               <span className="text-[#e89b2d] font-semibold">
-                {isDeployPhase ? 'Deploy' : `Rd ${state.round}/${state.maxRounds}`}
+                {isDeployPhase ? 'Deploy' : `Rd ${state.round}`}
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-[#38bdf8] font-semibold">
@@ -4175,6 +4247,17 @@ export function SkirmishView({
                     >
                       {ev.apCost === 2 ? 'Fire (2 AP)' : 'Fire Now'}
                     </button>
+                  ) : ev.outOfArc && canTurnNow ? (
+                    <button
+                      onClick={() =>
+                        runSpecialAction((s, id) =>
+                          executeTurn(s, id, activeShotPreview.enemy.x, activeShotPreview.enemy.z)
+                        )
+                      }
+                      className="min-h-[42px] px-4 rounded-lg bg-[#0369a1] hover:bg-[#0284c7] text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      {selectedFighter?.freeTurn ? 'Turn (Free)' : 'Turn (1 AP)'}
+                    </button>
                   ) : (
                     <button
                       onClick={() => setPendingTargetId(null)}
@@ -4231,9 +4314,7 @@ export function SkirmishView({
                             Range {ev.rangeMod > 0 ? `+${ev.rangeMod}` : ev.rangeMod}
                           </span>
                         )}
-                        {ev.highGroundBonus > 0 && (
-                          <span className="text-[#4ade80]">High Ground +1</span>
-                        )}
+                        {ev.isBlindFire && <span className="text-[#f87171]">Blind Fire -2</span>}
                         {ev.aimBonus > 0 && (
                           <span className="text-[#4ade80]">Aim +{ev.aimBonus}</span>
                         )}
@@ -4244,7 +4325,9 @@ export function SkirmishView({
                         ) : (
                           <span className="text-[#cbd5e1]">No Cover</span>
                         )}
-                        {ev.apCost === 2 && <span className="text-[#fbbf24]">2 AP Unwieldy</span>}
+                        {ev.apCost === 2 && !ev.isBlindFire && (
+                          <span className="text-[#fbbf24]">2 AP Unwieldy</span>
+                        )}
                       </>
                     )}
                     {selectedWeapon.traits.length > 0 && (
@@ -4268,7 +4351,7 @@ export function SkirmishView({
                               : null,
                             ev.shootingIntoMelee ? 'Into Melee (-1 Hit & Stray Risk)' : null,
                             ev.strayRiskFighterName
-                              ? `Line-of-Fire Stray Risk: ${ev.strayRiskFighterName} (4+ on miss)`
+                              ? `Line-of-Fire Stray Risk: ${ev.strayRiskFighterName} (hit on 1–3 if you miss)`
                               : null,
                           ]
                             .filter(Boolean)
@@ -5045,7 +5128,7 @@ export function SkirmishView({
                         reminder={getWeaponReminder(w, inspectedEnemy.attachments)}
                         className="underline decoration-dotted decoration-[#fca5a5]/50 cursor-help"
                       >
-                        {w.name} ({w.category === 'Melee' ? `S${w.strength} Melee` : `${w.longRange * 2}" S${w.strength}`})
+                        {w.name} ({w.category === 'Melee' ? `${formatWeaponStrength(w)} Melee` : `${w.longRange * 2}" S${w.strength}`})
                       </LongPressRule>
                     </span>
                   ))}
@@ -5185,7 +5268,7 @@ export function SkirmishView({
                       <>
                         <span className="text-[#4ade80] font-semibold">Deployment: </span>
                         Tap green tiles to reposition {selectedFighter?.name.split(' ')[0] || 'fighters'}
-                        {selectedFighter?.skills.includes('infiltrate') ? ' (+2 tiles forward via Infiltrate)' : ''}.
+                        {selectedFighter?.skills.includes('infiltrate') ? ' (Infiltrate: anywhere enemies cannot see)' : ''}.
                       </>
                     )}
                     <LongPressRule
@@ -5306,7 +5389,7 @@ export function SkirmishView({
                                 <span className="text-[#f87171] font-mono-tabular ml-1">· JAMMED</span>
                               ) : (
                                 <span className="font-mono-tabular text-[#94a3b8] ml-1">
-                                  · {rangeLabel} · S{effW.strength}
+                                  · {rangeLabel} · {formatWeaponStrength(effW)}
                                   {effW.ap < 0 ? ` AP${effW.ap}` : ''} D{effW.damage}
                                   {isSingleShot ? ' · 1-Shot' : ''}
                                 </span>
@@ -5427,13 +5510,13 @@ export function SkirmishView({
                         ))}
 
                     {state.actionMode === 'charge' &&
-                      chargeTargets.map(({ target, landingTile }) => (
+                      chargeTargets.map(({ target, landingTile, chancePct }) => (
                         <button
                           key={target.id}
                           onClick={() => handleConfirmCharge(target, landingTile.x, landingTile.z)}
                           className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 bg-[#b45309] border border-[#f59e0b] text-white"
                         >
-                          Charge {target.name} (2 AP)
+                          Charge {target.name} ({chancePct >= 100 ? '2 AP' : `${chancePct}% to reach`})
                         </button>
                       ))}
 
@@ -5456,6 +5539,10 @@ export function SkirmishView({
                   selectedFighter &&
                   !selectedFighter.broken &&
                   (canRetreatNow ||
+                    canTurnNow ||
+                    canTakeCoverNow ||
+                    grappleTargets.length > 0 ||
+                    overseerTargets.length > 0 ||
                     cawdorFaithAvailable > 0 ||
                     canAshStormNow ||
                     shootableBarrels.length > 0 ||
@@ -5496,6 +5583,76 @@ export function SkirmishView({
                             <span>Ash Storm · 1</span>
                           </button>
                         </LongPressRule>
+                      )}
+                      {canTakeCoverNow && (
+                        <button
+                          onClick={() => setMode('take_cover')}
+                          title="Take Cover (1 AP): move up to half your Move, then go Pinned"
+                          className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                            state.actionMode === 'take_cover'
+                              ? 'bg-[#38bdf8] border-white text-[#0e1114]'
+                              : 'bg-[#1e2630] hover:bg-[#2a3440] border-[#64748b] text-[#cbd5e1]'
+                          }`}
+                        >
+                          <Shield className="w-3.5 h-3.5" />
+                          <span>Take Cover · 1</span>
+                        </button>
+                      )}
+                      {canTurnNow && (
+                        <button
+                          onClick={() => setMode('turn')}
+                          title="Turn to face another way. Free straight after a Move, otherwise 1 AP. Fighters only shoot at what is in front of them."
+                          className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                            state.actionMode === 'turn'
+                              ? 'bg-[#38bdf8] border-white text-[#0e1114]'
+                              : 'bg-[#1e2630] hover:bg-[#2a3440] border-[#64748b] text-[#cbd5e1]'
+                          }`}
+                        >
+                          <RotateCw className="w-3.5 h-3.5" />
+                          <span>{selectedFighter.freeTurn ? 'Turn · Free' : 'Turn · 1'}</span>
+                        </button>
+                      )}
+                      {(['headbutt', 'hurl'] as const)
+                        .filter((skill) => selectedFighter.skills.includes(skill))
+                        .flatMap((skill) =>
+                          grappleTargets.map((t) => (
+                            <LongPressRule key={`${skill}_${t.id}`} reminder={getSkillReminder(skill)} className="shrink-0">
+                              <button
+                                onClick={() =>
+                                  runSpecialAction((s, id) =>
+                                    skill === 'headbutt' ? executeHeadbutt(s, id, t.id) : executeHurl(s, id, t.id)
+                                  )
+                                }
+                                className="min-h-[34px] px-2.5 rounded-md bg-[#7f1d1d] hover:bg-[#991b1b] border border-[#ef4444] text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <Swords className="w-3.5 h-3.5" />
+                                <span>
+                                  {skill === 'headbutt' ? 'Headbutt' : 'Hurl'} {t.name.split(' ')[0]} · 1
+                                </span>
+                              </button>
+                            </LongPressRule>
+                          ))
+                        )}
+                      {overseerTargets.map((ally) => (
+                        <LongPressRule key={`order_${ally.id}`} reminder={getSkillReminder('overseer')} className="shrink-0">
+                          <button
+                            onClick={() => runSpecialAction((s, id) => executeOverseerOrder(s, id, ally.id))}
+                            className="min-h-[34px] px-2.5 rounded-md bg-[#1f2937] hover:bg-[#374151] border border-[#a855f7] text-[#e9d5ff] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            <span>Order {ally.name.split(' ')[0]} · 2</span>
+                          </button>
+                        </LongPressRule>
+                      ))}
+                      {wyrdPowers.length > 0 && !selectedFighter.concentrating && selectedFighter.actionsRemaining >= 2 && (
+                        <button
+                          onClick={() => runSpecialAction(executeConcentrate)}
+                          title="Concentrate (1 AP): +1 to the next Willpower test for a power"
+                          className="min-h-[34px] px-2.5 rounded-md bg-[#2e1065] hover:bg-[#4c1d95] border border-[#a855f7] text-[#e9d5ff] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Concentrate · 1</span>
+                        </button>
                       )}
                       {shootableBarrels.slice(0, 2).map((b) => (
                         <button
@@ -5572,15 +5729,16 @@ export function SkirmishView({
                           <LongPressRule key={pid} reminder={getWyrdPowerReminder(pid)} className="shrink-0">
                             <button
                               onClick={() => handleWyrdPower(pid)}
+                              disabled={!canUseWyrdPower(selectedFighter, pid)}
                               title={`${disc.name} · ${power.summary}`}
-                              className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap border ${
+                              className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap border disabled:opacity-40 ${
                                 armed
                                   ? 'bg-[#a855f7] border-white text-white'
                                   : 'bg-[#2e1065] hover:bg-[#4c1d95] border-[#a855f7] text-[#e9d5ff]'
                               }`}
                             >
                               <Wand2 className="w-3.5 h-3.5" style={{ color: armed ? '#ffffff' : disc.color }} />
-                              <span>{power.name.replace(' (Wyrd)', '')} · 1</span>
+                              <span>{power.name.replace(' (Wyrd)', '')} · {getWyrdPowerCost(pid)}</span>
                             </button>
                           </LongPressRule>
                         );
@@ -5631,11 +5789,11 @@ export function SkirmishView({
                           {d.isClosed && d.isLocked ? (
                             <button
                               onClick={() => handleHackDoor(d.x, d.z)}
-                              title={`Hack Mag-Locked Bulkhead Terminal (Intelligence ${selectedFighter.stats.i}+ · 1 AP)`}
+                              title={`Hack Mag-Locked Bulkhead Terminal (Intelligence ${getIntelligence(selectedFighter)}+ on 2D6 · 1 AP)`}
                               className="min-h-[34px] px-2.5 rounded-md bg-[#3b0764] hover:bg-[#581c87] border border-[#c084fc] text-[#f3e8ff] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
                             >
                               <Unlock className="w-3.5 h-3.5" />
-                              <span>Hack Lock (I{selectedFighter.stats.i}+) · 1</span>
+                              <span>Hack Lock (Int {getIntelligence(selectedFighter)}+) · 1</span>
                             </button>
                           ) : (
                             <button
@@ -5676,12 +5834,12 @@ export function SkirmishView({
                         <button
                           key={tr.id}
                           onClick={() => handleDisarmTrap(tr.id)}
-                          title={`Disarm enemy ${tr.type.toUpperCase()} Booby Trap (Intelligence ${selectedFighter.stats.i}+ · natural 1 detonates!)`}
+                          title={`Disarm enemy ${tr.type.toUpperCase()} Booby Trap (Intelligence ${getIntelligence(selectedFighter)}+ on 2D6)`}
                           className="min-h-[34px] px-2.5 rounded-md bg-[#14532d] hover:bg-[#166534] border border-[#4ade80] text-[#dcfce7] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
                           <ShieldAlert className="w-3.5 h-3.5" />
                           <span>
-                            Disarm {tr.type.toUpperCase()} Trap (I{selectedFighter.stats.i}+) · 1
+                            Disarm {tr.type.toUpperCase()} Trap (Int {getIntelligence(selectedFighter)}+) · 1
                           </span>
                         </button>
                       ))}
@@ -5692,7 +5850,7 @@ export function SkirmishView({
                             className="min-h-[34px] px-2.5 rounded-md bg-[#172554] hover:bg-[#1e3a8a] border border-[#38bdf8] text-[#bae6fd] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap"
                           >
                             <ShieldAlert className="w-3.5 h-3.5" />
-                            <span>Overwatch · 1</span>
+                            <span>{selectedFighter.onOverwatch ? 'Overwatch ON' : 'Overwatch · Free'}</span>
                           </button>
                         </LongPressRule>
                       )}
@@ -5749,17 +5907,21 @@ export function SkirmishView({
                     hint = 'Broken Morale: Fighter must Flee toward board edge and tests Cool in End Phase to Rally.';
                   } else if (state.actionMode === 'wyrd' && state.pendingWyrdPower) {
                     const p = WYRD_POWERS[state.pendingWyrdPower];
-                    hint = `Tap a highlighted enemy within ${p.rangeTiles * 2}" to manifest ${p.name} (Willpower ${selectedFighter.stats.ld}+).`;
+                    hint = `Tap a highlighted enemy within ${p.rangeTiles * 2}" to manifest ${p.name} (Willpower ${getWillpower(selectedFighter)}+ on 2D6).`;
                   } else if (state.actionMode === 'card_enemy' && state.pendingCardId) {
                     hint = `Tap any enemy fighter on the 3D board to trigger ${UNDERDOG_TACTICS_CARDS[state.pendingCardId].name}!`;
                   } else if (state.actionMode === 'smoke') {
                     hint = 'Tap any highlighted tile within 10" to deploy a 3D LOS-blocking Smoke Cloud (lasts 2 rounds).';
                   } else if (selectedFighter.onFire) {
-                    hint = 'On Fire (Blaze): Spend 1 AP to Douse Fire, or suffer an S3 burn check at end of round.';
+                    hint = 'On Fire: roll 6+ to put it out before doing anything else. If it keeps burning they take a hit, run in a random direction and their turn ends. Friends next to them help.';
                   } else if (selectedFighter.condition === 'seriously_injured') {
-                    hint = 'Seriously Injured: Can Crawl up to half-Move (1 AP) toward cover or an ally to Assist Recovery.';
+                    hint = 'Seriously Injured: can only Crawl half their Move, once per turn. Friends beside them can Assist Recovery.';
                   } else if (selectedFighter.condition === 'pinned') {
-                    hint = 'Pinned: Spend 1 AP to Stand Up before moving, shooting, or fighting.';
+                    hint = 'Pinned: Stand Up (1 AP), Crawl half your Move (1 AP), or Blind Fire where you lie (2 AP, -2 to hit).';
+                  } else if (state.actionMode === 'turn') {
+                    hint = 'Tap a spot or a fighter to face that way. Fighters only shoot at what is in front of them.';
+                  } else if (state.actionMode === 'take_cover') {
+                    hint = 'Take Cover: move up to half your distance, then go Pinned behind whatever is there.';
                   } else if (fighterEngaged) {
                     hint = 'Engaged in Melee: Cannot Move or Shoot normally. Fight (1 AP) or Retreat (1 AP Initiative check).';
                   } else if (spentSelected) {
@@ -5807,6 +5969,14 @@ export function SkirmishView({
                   const shootAp = effectiveSelectedWeapon
                     ? getShootApCost(selectedFighter, effectiveSelectedWeapon)
                     : 1;
+                  const canBlindFire =
+                    selectedFighter.condition === 'pinned' &&
+                    effectiveSelectedWeapon?.category !== 'Melee' &&
+                    !effectiveSelectedWeapon?.traits.includes('Smoke') &&
+                    !jammedSelected &&
+                    !spentSelected &&
+                    selectedFighter.actionsRemaining >= 2;
+                  const fireBonus = selectedFighter.onFire ? getBlazeRollBonus(state, selectedFighter) : 0;
                   const canShootNow =
                     selectedFighter.condition === 'standing' &&
                     !fighterEngaged &&
@@ -5851,21 +6021,57 @@ export function SkirmishView({
                           <span>Flee (Broken Morale)</span>
                         </button>
                       ) : selectedFighter.onFire ? (
-                        <button
-                          onClick={handleDouseFire}
-                          className="col-span-3 min-h-[44px] rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
-                        >
-                          <Flame className="w-4 h-4" />
-                          <span>Douse Fire (1 AP)</span>
-                        </button>
+                        <>
+                          <button
+                            onClick={() => handleBlazeRoll(false)}
+                            className="col-span-2 min-h-[44px] rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
+                          >
+                            <Flame className="w-4 h-4" />
+                            <span>Beat Flames ({Math.max(2, 6 - fireBonus)}+)</span>
+                          </button>
+                          <button
+                            onClick={() => handleBlazeRoll(true)}
+                            disabled={!canDropAndRoll(selectedFighter)}
+                            title="Drop and Roll (2 AP): +4 to the roll, but they end up Pinned"
+                            className="col-span-2 min-h-[44px] rounded-lg bg-[#9a3412] hover:bg-[#c2410c] disabled:opacity-40 text-white font-semibold text-xs flex items-center justify-center gap-1.5"
+                          >
+                            <RotateCw className="w-4 h-4" />
+                            <span>Drop &amp; Roll ({Math.max(2, 2 - fireBonus)}+) · 2</span>
+                          </button>
+                        </>
                       ) : selectedFighter.condition === 'pinned' ? (
-                        <button
-                          onClick={handleStandUp}
-                          className="col-span-3 min-h-[44px] rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-xs flex items-center justify-center gap-1.5"
-                        >
-                          <ArrowUp className="w-4 h-4" />
-                          <span>Stand Up (1 AP)</span>
-                        </button>
+                        <>
+                          <button
+                            onClick={handleStandUp}
+                            className="col-span-2 min-h-[44px] rounded-lg bg-[#e89b2d] hover:bg-[#f2a93f] text-[#0e1114] font-semibold text-xs flex items-center justify-center gap-1.5"
+                          >
+                            <ArrowUp className="w-4 h-4" />
+                            <span>Stand Up · 1</span>
+                          </button>
+                          <button
+                            onClick={() => setMode('move')}
+                            title="Crawl up to half your Move, staying Pinned (1 AP)"
+                            className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 ${
+                              state.actionMode === 'move'
+                                ? 'bg-[#38bdf8] text-[#0e1114]'
+                                : 'bg-[#1c2530] hover:bg-[#253140] text-white'
+                            }`}
+                          >
+                            <span>Crawl · 1</span>
+                          </button>
+                          <button
+                            onClick={() => setMode('shoot')}
+                            disabled={!canBlindFire}
+                            title="Blind Fire (2 AP): shoot while Pinned at -2 to hit"
+                            className={`min-h-[44px] rounded-lg text-[11px] leading-tight font-semibold flex items-center justify-center gap-1 ${
+                              state.actionMode === 'shoot'
+                                ? 'bg-[#dc2626] text-white'
+                                : 'bg-[#1c2530] hover:bg-[#253140] text-white disabled:opacity-40'
+                            }`}
+                          >
+                            <span>Blind Fire · 2</span>
+                          </button>
+                        </>
                       ) : (
                         <>
                           <button
@@ -6002,11 +6208,7 @@ export function SkirmishView({
                       <button
                         onClick={handleEndActivation}
                         className={`${
-                          selectedFighter.webbed ||
-                          (!selectedFighter.insane &&
-                            !selectedFighter.broken &&
-                            (selectedFighter.condition === 'pinned' || selectedFighter.onFire))
-                            ? 'col-span-2'
+                          selectedFighter.webbed ? 'col-span-2'
                             : ''
                         } min-h-[44px] rounded-lg bg-[#182028] border border-[#2d3846] hover:bg-[#24303e] text-[#cbd5e1] text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
                           tutorialHighlight === 'end' ? 'ring-2 ring-[#e89b2d]' : ''

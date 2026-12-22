@@ -59,7 +59,15 @@ import {
   WARGEAR_LIST,
   WEAPON_ATTACHMENT_LIST,
 } from '../data/wargear';
-import { ARMOR_CATALOG, TRADING_POST_WEAPONS, WEAPON_CATALOG } from '../data/weapons';
+import {
+  ARMOR_CATALOG,
+  formatWeaponStrength,
+  getWeaponSlots,
+  hasWeaponSpace,
+  MAX_WEAPON_SLOTS,
+  TRADING_POST_WEAPONS,
+  WEAPON_CATALOG,
+} from '../data/weapons';
 import { getDefaultSpyrerRigForRole, getStarterWeaponForRole } from '../game/campaignLogic';
 import {
   computeFighterCost,
@@ -463,10 +471,11 @@ export function GangBuilderModal({
         // Remove a single copy: a fighter can carry a matched pair
         return { ...f, weapons: f.weapons.filter((_, i) => i !== f.weapons.indexOf(weaponId)) };
       }
-      if (f.weapons.length >= 3) {
-        return { ...f, weapons: [weaponId, ...f.weapons.slice(0, 2)] };
-      }
-      return { ...f, weapons: [...f.weapons, weaponId] };
+      if (hasWeaponSpace(f.weapons, weaponId)) return { ...f, weapons: [...f.weapons, weaponId] };
+      // No room: the new weapon goes first and the last ones make way (an Unwieldy weapon needs two spaces)
+      const kept = [...f.weapons];
+      while (kept.length > 0 && !hasWeaponSpace(kept, weaponId)) kept.pop();
+      return { ...f, weapons: [weaponId, ...kept] };
     });
   };
 
@@ -919,7 +928,7 @@ export function GangBuilderModal({
 
                 <div className="font-mono-tabular font-bold flex items-center gap-2.5 shrink-0">
                   <span className="text-[#8c9baa] font-normal">
-                    Off {legality.hierarchyCount} · Core {legality.coreCount} · Brt {legality.bruteCount}
+                    Gangers {legality.gangerCount} · Others {legality.otherCount} · Brt {legality.bruteCount}
                   </span>
                   <span>
                     <span className={overBudget ? 'text-[#f87171]' : 'text-[#e89b2d]'}>
@@ -2036,7 +2045,7 @@ export function GangBuilderModal({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-semibold text-white">
-                            Weapons ({selectedFighter.weapons.length}/3)
+                            Weapons ({getWeaponSlots(selectedFighter.weapons)}/{MAX_WEAPON_SLOTS} slots)
                           </span>
                           {equipSource === 'house_list' && (
                             <label className="flex items-center gap-1 text-[10px] text-[#8c9baa] cursor-pointer select-none">
@@ -2171,7 +2180,7 @@ export function GangBuilderModal({
                                   </div>
                                   <div className="text-[10px] font-mono-tabular text-[#8c9baa] mt-0.5 flex items-center justify-between gap-1">
                                     <span>
-                                      Rng {w.longRange * 2}" · S{w.strength} · AP{w.ap} · D{w.damage}
+                                      Rng {w.longRange * 2}" · {formatWeaponStrength(w)} · AP{w.ap} · D{w.damage}
                                     </span>
                                     {wepRig && (
                                       <span
