@@ -141,23 +141,23 @@ const FINISH: Record<SculptSlot, [number, number, number, number]> = {
 
 type Scheme = Omit<Palette, 'skin' | 'hair'> & { skin?: number[]; hair: number[] };
 
-/** One original paint scheme per gang. */
+/** Classic studio-inspired paint schemes per gang for clear tabletop recognition. */
 const SCHEMES: Record<HouseId, Scheme> = {
-  escher: { hair: [0xc6e021, 0xf08a1c, 0xe8e2d0, 0x35b5a0], plate: 0x8f2436, plate2: 0xe6d8b4, cloth: 0x2c2530, cloth2: 0x9fbf26, leather: 0x3a2320, steel: 0x9aa0a4, brass: 0xc99a45, glow: 0xb6f032, pale: 0xeee6cf, dark: 0x201c22 },
-  goliath: { hair: [0x2a211c, 0x6b3a1e, 0x8f8a80], plate: 0x3f8478, plate2: 0xd8c6a2, cloth: 0x4a4038, cloth2: 0x7d5a3c, leather: 0x5b3522, steel: 0x7f8486, brass: 0xb98142, glow: 0xff8a2a, pale: 0xe6d8ba, dark: 0x2a2624 },
-  vansaar: { hair: [0x2b2522, 0x77736c, 0x5d3a22], plate: 0xe4e2da, plate2: 0xd96a1c, cloth: 0x3b4148, cloth2: 0xe0701a, leather: 0x3a3a3c, steel: 0x9aa4ab, brass: 0xc9a050, glow: 0x4fd6ff, pale: 0xf2efe6, dark: 0x1e2227 },
-  orlock: { hair: [0x3a2418, 0x1f1a18, 0x8c4f24, 0x8d8880], plate: 0xd9cba6, plate2: 0xc43c2a, cloth: 0x4f7396, cloth2: 0xd8ccb0, leather: 0x6b4326, steel: 0x8b8f91, brass: 0xb88a48, glow: 0xffb13d, pale: 0xe8dcc0, dark: 0x25262a },
-  cawdor: { hair: [0x5a4a38, 0x8e8778, 0x3a2a20], plate: 0x8a4e2c, plate2: 0xcfc3a4, cloth: 0x7f786a, cloth2: 0xc6942a, leather: 0x553823, steel: 0x7a7672, brass: 0xa77c3c, glow: 0xffb43a, pale: 0xe9dfc2, dark: 0x2a2521 },
-  delaque: { hair: [0x2a2a30], plate: 0x4a5564, plate2: 0xa993b0, cloth: 0x3f4957, cloth2: 0x6d5578, leather: 0x2c2b32, steel: 0x868d96, brass: 0xb79a62, glow: 0xff5f7c, pale: 0xe6dcd6, dark: 0x1c1f26, skin: [0xd9c4bc, 0xcab5b0] },
+  escher: { hair: [0xf23896, 0xf7dc24, 0x30e0d0, 0xf4eee0], plate: 0x282430, plate2: 0xf0be26, cloth: 0x342638, cloth2: 0xc9264e, leather: 0x3a2320, steel: 0x9aa0a4, brass: 0xd4a246, glow: 0x9cf538, pale: 0xeee6cf, dark: 0x201c22 },
+  goliath: { hair: [0xe03a28, 0xf08524, 0x262220, 0xe0d6c2], plate: 0xb82822, plate2: 0x6c7278, cloth: 0x3a3533, cloth2: 0x683c28, leather: 0x523020, steel: 0x8c9296, brass: 0xc08a42, glow: 0xff9228, pale: 0xe6d8ba, dark: 0x262322 },
+  vansaar: { hair: [0x2e2824, 0x827e78, 0x6b4228], plate: 0x24746a, plate2: 0x9aa4aa, cloth: 0x2e343e, cloth2: 0x1e5c56, leather: 0x34363a, steel: 0x9aa4ab, brass: 0xd0a450, glow: 0x42ebff, pale: 0xf0ede4, dark: 0x1e2227 },
+  orlock: { hair: [0x3a2418, 0x1f1a18, 0x9c5828, 0x9a948c], plate: 0x54606b, plate2: 0xc8442e, cloth: 0x3f5266, cloth2: 0x363432, leather: 0x342a25, steel: 0x949a9e, brass: 0xb88a48, glow: 0xffae3a, pale: 0xe8dcc0, dark: 0x242528 },
+  cawdor: { hair: [0x5a4a38, 0x8e8778, 0x3a2a20], plate: 0x7c4a2e, plate2: 0xc8b896, cloth: 0x646c74, cloth2: 0xae3c2a, leather: 0x553823, steel: 0x7a7672, brass: 0xaa7f3e, glow: 0xffb038, pale: 0xe9dfc2, dark: 0x2a2521 },
+  delaque: { hair: [0x2a2a30], plate: 0x404a56, plate2: 0x5e6e7a, cloth: 0x2e343e, cloth2: 0x3d4652, leather: 0x25282e, steel: 0x8a929a, brass: 0xb09662, glow: 0x56f092, pale: 0xe6dcd6, dark: 0x1b1e24, skin: [0xe6dcd8, 0xd8cece] },
   enforcers: { hair: [0x2a2420, 0x5a4030], plate: 0x363b42, plate2: 0xe9b61e, cloth: 0x59616b, cloth2: 0x3a4048, leather: 0x4a382b, steel: 0x969ca1, brass: 0xc7a052, glow: 0x1b4f78, pale: 0xeeeeea, dark: 0x1b1d21 },
-  corpsegrinder: { hair: [0x2a1f1c], plate: 0xe0d6bd, plate2: 0x8f999f, cloth: 0x5d7181, cloth2: 0x8f352c, leather: 0x5c2c24, steel: 0x8f9598, brass: 0xa98048, glow: 0xff5a24, pale: 0xeadfc6, dark: 0x28211f, skin: [0xd2a085, 0xb98468, 0xdcb49c] },
-  nomads: { hair: [0x2a211c], plate: 0xb79055, plate2: 0x1f9c98, cloth: 0xd9c196, cloth2: 0x9c6b41, leather: 0x64432a, steel: 0x8a8578, brass: 0xc99a48, glow: 0x46e0d2, pale: 0xeadcbc, dark: 0x2d2620 },
-  squats: { hair: [0xb5581f, 0x6a3a1c, 0xb9b4a8, 0xd29b45], plate: 0x2f5570, plate2: 0xb98a3c, cloth: 0x4b5a3e, cloth2: 0x8c3f2a, leather: 0x603d25, steel: 0x8e9294, brass: 0xc9983f, glow: 0xffd56a, pale: 0xeee6d2, dark: 0x25272a },
-  spyrers: { hair: [0x1c1c22], plate: 0xcfcedb, plate2: 0x2a4fb8, cloth: 0x20243a, cloth2: 0x2746ad, leather: 0x24242f, steel: 0xb4bac4, brass: 0xd8ae52, glow: 0x5a9cff, pale: 0xf4f2f6, dark: 0x1d2032 },
-  genestealer: { hair: [0x2a2430], plate: 0xc8902c, plate2: 0x5b4a72, cloth: 0x5a5f58, cloth2: 0x8a3f34, leather: 0x4a3528, steel: 0x868a8c, brass: 0xab8446, glow: 0xa7f04c, pale: 0xe0d4bc, dark: 0x25232a, skin: [0xb4a3b8, 0xa596b0, 0xc0aebb] },
-  chaos_helot: { hair: [0x241c1a], plate: 0x57453a, plate2: 0xb8a27c, cloth: 0x2b2729, cloth2: 0x9a3b22, leather: 0x4a2c20, steel: 0x77716d, brass: 0x98703a, glow: 0xff4a22, pale: 0xd8c9a8, dark: 0x1a1718, skin: [0xc99d84, 0xa87a60, 0xd4ae98] },
-  venators: { hair: [0x3a2a1e, 0x7a7368, 0x1f1a18], plate: 0x7f5a3a, plate2: 0xc9b27a, cloth: 0x6a4c33, cloth2: 0x2f5a44, leather: 0x4b2f1e, steel: 0x8b8f90, brass: 0xc0944a, glow: 0x6fe08c, pale: 0xeadfc2, dark: 0x25211e },
-  outcasts: { hair: [0x4a3526, 0x8a8278, 0x7a3a22, 0x1f1b19], plate: 0x7d7a74, plate2: 0xc5577e, cloth: 0x777d7c, cloth2: 0xa08a6a, leather: 0x5e4230, steel: 0x858785, brass: 0xab8346, glow: 0xffa24a, pale: 0xe2d6bc, dark: 0x2a2826 },
+  corpsegrinder: { hair: [0x2a1f1c], plate: 0xa02220, plate2: 0x706864, cloth: 0x322c2a, cloth2: 0x6b201c, leather: 0x4a241e, steel: 0x8c9295, brass: 0xa98048, glow: 0xff4a1c, pale: 0xe8dcc0, dark: 0x26201e, skin: [0xd2a085, 0xb98468, 0xdcb49c] },
+  nomads: { hair: [0x2a211c], plate: 0xb58e56, plate2: 0x9c5e38, cloth: 0xd2bc92, cloth2: 0x8c5c3a, leather: 0x62422a, steel: 0x8a8578, brass: 0xc99a48, glow: 0xf5be3e, pale: 0xeadcbc, dark: 0x2d2620 },
+  squats: { hair: [0xb5581f, 0x6a3a1c, 0xb9b4a8, 0xd29b45], plate: 0xe0a222, plate2: 0x545f68, cloth: 0x444e52, cloth2: 0x8a3d28, leather: 0x603d25, steel: 0x90969a, brass: 0xc9983f, glow: 0xffe46e, pale: 0xeee6d2, dark: 0x25272a },
+  spyrers: { hair: [0x1c1c22], plate: 0x364258, plate2: 0x3672e0, cloth: 0x202636, cloth2: 0x264ca8, leather: 0x24242f, steel: 0xc0cad6, brass: 0xe2b854, glow: 0x66c2ff, pale: 0xf4f2f6, dark: 0x1b1e2e },
+  genestealer: { hair: [0x2a2430], plate: 0xdc9428, plate2: 0x544478, cloth: 0x465260, cloth2: 0x8a3234, leather: 0x4a3528, steel: 0x868a8c, brass: 0xab8446, glow: 0xa7f04c, pale: 0xe0d4bc, dark: 0x25232a, skin: [0xc0b0cc, 0xb0a0c0, 0xccbcdc] },
+  chaos_helot: { hair: [0x241c1a], plate: 0x4a4648, plate2: 0x9c2824, cloth: 0x2a2528, cloth2: 0x9c2620, leather: 0x4a2c20, steel: 0x7c7672, brass: 0xb0823c, glow: 0xff5820, pale: 0xdccca8, dark: 0x1a1718, skin: [0xc99d84, 0xa87a60, 0xd4ae98] },
+  venators: { hair: [0x3a2a1e, 0x7a7368, 0x1f1a18], plate: 0x60564a, plate2: 0xab8a54, cloth: 0x463930, cloth2: 0x56483a, leather: 0x38281e, steel: 0x8b8f90, brass: 0xc0944a, glow: 0x6fe08c, pale: 0xeadfc2, dark: 0x25211e },
+  outcasts: { hair: [0x4a3526, 0x8a8278, 0x7a3a22, 0x1f1b19], plate: 0x72716d, plate2: 0xb46630, cloth: 0x646866, cloth2: 0x8e795c, leather: 0x5e4230, steel: 0x858785, brass: 0xab8346, glow: 0xffa24a, pale: 0xe2d6bc, dark: 0x2a2826 },
 };
 
 const BRUTE_FOR: Partial<Record<BruteVariantId, BruteSculptId>> = {
@@ -170,24 +170,24 @@ const BRUTE_FOR: Partial<Record<BruteVariantId, BruteSculptId>> = {
 const BRUTE_SCHEMES: Record<BruteSculptId, Scheme> = {
   brute_ambot: { hair: [0x2a2420], plate: 0xa8691f, plate2: 0x3d4a50, cloth: 0x4a4038, cloth2: 0x7d5a3c, leather: 0x4b3424, steel: 0x868b8d, brass: 0xb98a46, glow: 0xffc04a, pale: 0xe6dcc4, dark: 0x2a2b2d },
   brute_servitor_ogryn: { hair: [0x2a2420], plate: 0x8e3a26, plate2: 0xcab489, cloth: 0x4c4a44, cloth2: 0x7d5a3c, leather: 0x553522, steel: 0x7f8486, brass: 0xb98142, glow: 0xff8428, pale: 0xe6d8ba, dark: 0x262423, skin: [0xc79a7c, 0xb58569] },
-  brute_zerker: { hair: [0xc9502a, 0x2a211c], plate: 0x3f8478, plate2: 0xd8c6a2, cloth: 0x443a34, cloth2: 0x7d5a3c, leather: 0x5b3522, steel: 0x858a8c, brass: 0xb98142, glow: 0x9be23a, pale: 0xe8dcc0, dark: 0x2a2624, skin: [0xcf9a80, 0xc08a70] },
-  brute_arachni_rig: { hair: [0x2b2522], plate: 0xe4e2da, plate2: 0xd96a1c, cloth: 0x3b4148, cloth2: 0xe0701a, leather: 0x3a3a3c, steel: 0x9aa4ab, brass: 0xc9a050, glow: 0x4fd6ff, pale: 0xf2efe6, dark: 0x1e2227 },
-  brute_stig_shambler: { hair: [0x5a4a38], plate: 0x8a4e2c, plate2: 0xcfc3a4, cloth: 0x7f786a, cloth2: 0x9c7430, leather: 0x553823, steel: 0x7a7672, brass: 0xa77c3c, glow: 0xffb43a, pale: 0xe9dfc2, dark: 0x2a2521, skin: [0xa9a383, 0xb09c86] },
+  brute_zerker: { hair: [0xe03a28, 0xf08524, 0x262220], plate: 0xb82822, plate2: 0x6c7278, cloth: 0x3a3533, cloth2: 0x683c28, leather: 0x523020, steel: 0x8c9296, brass: 0xc08a42, glow: 0x9cf538, pale: 0xe8dcc0, dark: 0x262322, skin: [0xcf9a80, 0xc08a70] },
+  brute_arachni_rig: { hair: [0x2e2824], plate: 0x24746a, plate2: 0x9aa4aa, cloth: 0x2e343e, cloth2: 0x1e5c56, leather: 0x34363a, steel: 0x9aa4ab, brass: 0xd0a450, glow: 0x42ebff, pale: 0xf0ede4, dark: 0x1e2227 },
+  brute_stig_shambler: { hair: [0x5a4a38], plate: 0x7c4a2e, plate2: 0xc8b896, cloth: 0x646c74, cloth2: 0xae3c2a, leather: 0x553823, steel: 0x7a7672, brass: 0xaa7f3e, glow: 0xffb038, pale: 0xe9dfc2, dark: 0x2a2521, skin: [0xa9a383, 0xb09c86] },
   brute_sanctioner: { hair: [0x2a2420], plate: 0x363b42, plate2: 0xe9b61e, cloth: 0x59616b, cloth2: 0x3a4048, leather: 0x4a382b, steel: 0x969ca1, brass: 0xc7a052, glow: 0x2f86d6, pale: 0xeeeeea, dark: 0x1b1d21 },
-  brute_exo_driller: { hair: [0xb5581f, 0xb9b4a8], plate: 0x2f5570, plate2: 0xb98a3c, cloth: 0x4b5a3e, cloth2: 0x8c3f2a, leather: 0x603d25, steel: 0x8e9294, brass: 0xc9983f, glow: 0xffd56a, pale: 0xeee6d2, dark: 0x25272a },
-  brute_orlock_lugger: { hair: [0x3a2418, 0x8c4f24], plate: 0xd8a52a, plate2: 0xc43c2a, cloth: 0x4f7396, cloth2: 0xd8ccb0, leather: 0x6b4326, steel: 0x8b8f91, brass: 0xb88a48, glow: 0xffb13d, pale: 0xe8dcc0, dark: 0x25262a },
-  brute_corpse_harvester: { hair: [0x2a1f1c], plate: 0xe0d6bd, plate2: 0x8f999f, cloth: 0x4c5a68, cloth2: 0xc9bda2, leather: 0x6a2c22, steel: 0x8f9598, brass: 0xa98048, glow: 0xff5a24, pale: 0xeadfc6, dark: 0x28211f, skin: [0xcfa089, 0xbd8a70] },
-  brute_genestealer_aberrant: { hair: [0x2a2430], plate: 0xc8902c, plate2: 0x4d3f6c, cloth: 0x5a5f58, cloth2: 0x8a3f34, leather: 0x4a3528, steel: 0x868a8c, brass: 0xab8446, glow: 0xa7f04c, pale: 0xe0d4bc, dark: 0x25232a, skin: [0xb4a3b8, 0xa596b0] },
-  brute_chaos_spawn: { hair: [0x241c1a], plate: 0x57453a, plate2: 0x7c3550, cloth: 0x3a2c2c, cloth2: 0x8c2f2a, leather: 0x4a2c20, steel: 0x77716d, brass: 0xa07838, glow: 0xff5a22, pale: 0xe0d0ae, dark: 0x1a1718, skin: [0x9d7274, 0x8d7f6e] },
-  brute_outcast_ogryn: { hair: [0x4a3526], plate: 0x7d7a74, plate2: 0xb5563a, cloth: 0x777d7c, cloth2: 0xa08a6a, leather: 0x5e4230, steel: 0x858785, brass: 0xab8346, glow: 0xffa24a, pale: 0xe2d6bc, dark: 0x2a2826, skin: [0xb98e72, 0xa87d62] },
+  brute_exo_driller: { hair: [0xb5581f, 0xb9b4a8], plate: 0xe0a222, plate2: 0x545f68, cloth: 0x444e52, cloth2: 0x8a3d28, leather: 0x603d25, steel: 0x90969a, brass: 0xc9983f, glow: 0xffe46e, pale: 0xeee6d2, dark: 0x25272a },
+  brute_orlock_lugger: { hair: [0x3a2418, 0x9c5828], plate: 0x54606b, plate2: 0xd48e28, cloth: 0x3f5266, cloth2: 0x363432, leather: 0x342a25, steel: 0x949a9e, brass: 0xb88a48, glow: 0xffae3a, pale: 0xe8dcc0, dark: 0x242528 },
+  brute_corpse_harvester: { hair: [0x2a1f1c], plate: 0xa02220, plate2: 0x706864, cloth: 0x322c2a, cloth2: 0x6b201c, leather: 0x4a241e, steel: 0x8c9295, brass: 0xa98048, glow: 0xff4a1c, pale: 0xe8dcc0, dark: 0x26201e, skin: [0xcfa089, 0xbd8a70] },
+  brute_genestealer_aberrant: { hair: [0x2a2430], plate: 0xdc9428, plate2: 0x544478, cloth: 0x465260, cloth2: 0x8a3234, leather: 0x4a3528, steel: 0x868a8c, brass: 0xab8446, glow: 0xa7f04c, pale: 0xe0d4bc, dark: 0x25232a, skin: [0xc0b0cc, 0xb0a0c0] },
+  brute_chaos_spawn: { hair: [0x241c1a], plate: 0x4a4648, plate2: 0x8a2e46, cloth: 0x2a2528, cloth2: 0x9c2620, leather: 0x4a2c20, steel: 0x7c7672, brass: 0xb0823c, glow: 0xff5820, pale: 0xe0d0ae, dark: 0x1a1718, skin: [0xa6747a, 0x94727a] },
+  brute_outcast_ogryn: { hair: [0x4a3526], plate: 0x72716d, plate2: 0xb46630, cloth: 0x646866, cloth2: 0x8e795c, leather: 0x5e4230, steel: 0x858785, brass: 0xab8346, glow: 0xffa24a, pale: 0xe2d6bc, dark: 0x2a2826, skin: [0xb98e72, 0xa87d62] },
 };
 
-/** Each Spyrer rig keeps the porcelain plate but carries its own inlay and light. */
+/** Each Spyrer hunting rig carries its classic studio metallic livery and visor glow. */
 const RIG_PAINT: Record<SpyrerRigId, Partial<Scheme>> = {
-  orrus: { plate2: 0xa8322c, cloth2: 0x8e2b2b, cloth: 0x3a2224, glow: 0xffb04a },
+  orrus: { plate: 0x48262b, plate2: 0xcc3028, cloth: 0x261c20, cloth2: 0x9c2624, brass: 0xe6b84c, glow: 0xffa43c },
   jakara: {},
-  yeld: { plate2: 0x6d44a8, cloth2: 0x553088, cloth: 0x2a1f3c, glow: 0xc792ff },
-  malcadon: { plate: 0xa6b0a4, plate2: 0x2f6b4a, cloth2: 0x245440, cloth: 0x1c2a24, glow: 0x7df26a },
+  yeld: { plate: 0x244c4a, plate2: 0x32a088, cloth: 0x1b2e32, cloth2: 0x227066, brass: 0xe2ba50, glow: 0x64f5cc },
+  malcadon: { plate: 0x342a46, plate2: 0x7440b4, cloth: 0x201a2c, cloth2: 0x4a2a7a, glow: 0x86f752 },
 };
 
 const FINISH_UNIFORM = SCULPT_SLOTS.map((s) => new THREE.Vector4(...FINISH[s]));
@@ -520,19 +520,19 @@ function weaponPart(name: string, accentHex: number, clean: boolean): THREE.Mesh
 type Beast = 'squid' | 'khim' | 'skut' | ExoticBeastId;
 const BEAST_BASE: Palette = { skin: 0x8a6a5a, hair: 0x4a3a30, plate: 0x6a6a68, plate2: 0xb08a4a, cloth: 0x5a5048, cloth2: 0x8a4a3a, leather: 0x5a3a26, steel: 0x8b9094, brass: 0xb98f48, glow: 0xffb040, pale: 0xe8dcc2, dark: 0x25262a };
 const BEAST_PAINT: Record<Beast, Partial<Palette>> = {
-  squid: { plate: 0x4a5564, plate2: 0xa993b0, dark: 0x23272f, glow: 0x9a6cff },
-  khim: { skin: 0x74324a, plate2: 0x3d2836, hair: 0xc6e021, cloth2: 0xb5405a, plate: 0x8f2436, glow: 0xb6f032 },
-  skut: { skin: 0x7d6248, plate: 0x9a6d3c, plate2: 0x4e3422, cloth: 0xd9c196, cloth2: 0x1f9c98, glow: 0xffa62e },
-  phyrr_cat: { hair: 0x4c2038, plate: 0xe6d8b4, leather: 0x2c2028, glow: 0xb6f032 },
-  phelynx: { skin: 0x2f6f62, cloth2: 0xc93f6a, plate2: 0xd8c65a, glow: 0xb6f032 },
-  sumpkroc: { skin: 0x55653a, plate2: 0xbfae7a, plate: 0x3f8478, glow: 0xffb030 },
+  squid: { plate: 0x3a4450, plate2: 0x5e6e7a, dark: 0x1e222a, glow: 0x56f092 },
+  khim: { skin: 0x782848, plate: 0x282430, plate2: 0xf0be26, hair: 0xf23896, cloth2: 0xc9264e, glow: 0x9cf538 },
+  skut: { skin: 0x7d6248, plate: 0xb58e56, plate2: 0x62422a, cloth: 0xd2bc92, cloth2: 0x9c5e38, glow: 0xf5be3e },
+  phyrr_cat: { hair: 0x4c2038, plate: 0xf0be26, leather: 0x2c2028, glow: 0x9cf538 },
+  phelynx: { skin: 0x2f6f62, cloth2: 0xc9264e, plate2: 0xf0be26, glow: 0x9cf538 },
+  sumpkroc: { skin: 0x55653a, plate: 0xb82822, plate2: 0x6c7278, glow: 0xff9228 },
   millisaurs: { skin: 0x6e4634, plate: 0x8c4a26, plate2: 0x4a2a20, glow: 0xffa030 },
   cyber_mastiff: { skin: 0x8a6446, plate: 0x4a5058, plate2: 0xe0aa28, glow: 0xff4a30 },
-  giant_rat: { hair: 0x6d5a48, skin: 0xc98f82, cloth2: 0xb03a28, glow: 0xffc04a },
+  giant_rat: { hair: 0x6d5a48, skin: 0xc98f82, cloth2: 0xae3c2a, glow: 0xffb038 },
   psychic_familiar: { cloth: 0x4a3568, cloth2: 0xb59a4a, skin: 0x8f8aa6, glow: 0xc88aff },
-  cyber_arachnid: { plate: 0xe4e2da, plate2: 0xd96a1c, glow: 0x4fd6ff },
-  grapplehawk: { hair: 0x8a5a34, plate: 0x4f7396, plate2: 0xd9cba6, glow: 0xffb13d },
-  sheen_bird: { plate: 0xb9863c, plate2: 0x8a4e2c, glow: 0xffb43a },
+  cyber_arachnid: { plate: 0x24746a, plate2: 0x9aa4aa, glow: 0x42ebff },
+  grapplehawk: { hair: 0x744c2e, plate: 0x54606b, plate2: 0xc8442e, glow: 0xffae3a },
+  sheen_bird: { plate: 0xb9863c, plate2: 0x7c4a2e, glow: 0xffb038 },
   psyber_eagle: { hair: 0x54402f, plate: 0x363b42, plate2: 0xe9b61e, pale: 0xf0ede4, glow: 0x4fb4ff },
 };
 const beastMaterials = new Map<Beast, THREE.Material>();

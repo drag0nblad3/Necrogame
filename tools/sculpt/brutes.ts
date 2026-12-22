@@ -318,7 +318,25 @@ function harvester() {
   k.add('cloth2', k.body, k.creased(both(shell(grow(k.torso, 0.008), 0.014), at(box(0.17, 0.24, 0.3, 0.02), [0, c[1] - 0.02, c[2] + 0.3])), [c[1] - 0.1], 0.004)); k.drape('cloth2', k.tail, { y0: p[1] + 0.09, y1: 0.2, r0: k.L.hipW + 0.026, r1: 0.33, sz: 0.95, folds: 7, amp: 0.02, th: 0.012, from: -1.15, to: 1.15, hem: (a) => 0.035 * Math.sin(a * 7) }); k.drape('leather', k.tail, { y0: p[1] + 0.06, y1: 0.44, r0: k.L.hipW + 0.045, r1: 0.31, sz: 0.95, folds: 4, amp: 0.012, th: 0.012, from: -0.7, to: 0.75, hem: (a) => 0.03 * Math.sin(a * 11) });
   k.mod('plate', 11000); k.pauldron(-1, 'plate', { r: 1.3, rim: 'steel', rivets: 'steel', lames: 2 }).pauldron(1, 'plate', { r: 1.22, rim: 'steel', rivets: 'steel', lames: 1 }); for (const s of LR) { const a = k.w(`upperArm${side(s)}` as SculptBone); k.add('pale', `clavicle${side(s)}` as SculptBone, any(...[-1, 0, 1].map((i) => spike([a[0] + s * 0.03, a[1] + 0.13, a[2] + i * 0.07], [s * 0.07, 0.15 - Math.abs(i) * 0.04, i * 0.03], 0.026, 0.05))), 0); k.knee(s, 'plate').greave(s, 'plate', { trim: 'steel' }).bracer(s, 'plate', { rim: 'steel', len: 0.16, flare: 0.016 }); k.strap('leather', s, 0.014, 0.026); }
   k.chain('steel', 'chest', [[-W * 0.9, c[1] + 0.2, c[2] + 0.1], [-0.1, c[1] + 0.05, c[2] + D + 0.055], [0.1, c[1] + 0.06, c[2] + D + 0.055], [W * 0.9, c[1] + 0.22, c[2] + 0.1]], 0.02); k.skull('chest', [0, c[1] + 0.02, c[2] + D + 0.075], 1.7);
-  k.mod('headA', 8000, 0.0042); k.h('leather', ell(0.105, 0.12, 0.118), [0, 0.02, -0.01]); k.h('plate2', minus(both(box(0.095, 0.115, 0.055, 0.018), at(ell(0.135, 0.17, 0.14), [0, 0, -0.06])), ...[-2, -1, 0, 1, 2].map((i) => at(box(0.007, 0.036, 0.1, 0.002), [i * 0.03, -0.055, 0])), ...LR.map((s) => at(box(0.026, 0.011, 0.1, 0.003), [s * 0.042, 0.034, 0], 0, 0, s * 0.25))), [0, 0.0, 0.085]); k.h('glow', box(0.075, 0.085, 0.02, 0.01), [0, 0, 0.078]); for (const s of LR) { k.add('pale', 'head', at(tube([[s * 0.08, 0.09, 0.02], [s * 0.18, 0.12, 0.02], [s * 0.24, 0.21, 0.05], [s * 0.2, 0.32, 0.09]], 0.036, 0.006, 16, (t) => 1 + 0.08 * Math.sin(t * 60)), k.C, 0, 0, 0, k.hs)); k.h('steel', tor(0.036, 0.009), [s * 0.1, 0.095, 0.02], 0, 0, s * -1.3); k.h('steel', cyl(0.011, 0.011, 0.045), [s * 0.1, 0, 0.082]); } for (let i = 0; i < 5; i++) k.h('brass', ell(0.007), [(i - 2) * 0.036, 0.095, 0.132 - Math.abs(i - 2) * 0.005]);
+  k.mod('headA', 8000, 0.0042);
+  // Menacing horned iron skull-cage butcher helm
+  k.h('leather', ell(0.104, 0.118, 0.116), [0, 0.02, -0.01]);
+  const helmDome = minus(blend(0.015, ell(0.106, 0.116, 0.118), at(box(0.088, 0.046, 0.068, 0.014), [0, 0.034, 0.068])), at(box(0.24, 0.12, 0.22, 0), [0, -0.088, 0.055]), ...LR.map((s) => at(box(0.028, 0.012, 0.09, 0.003), [s * 0.042, 0.026, 0.092], 0, 0, s * 0.28)));
+  k.h('plate2', helmDome, [0, 0.022, 0.0]);
+  k.h('glow', box(0.068, 0.024, 0.018, 0.006), [0, 0.024, 0.094]);
+  // Heavy iron skull jaw-cage & cheek flanges
+  k.h('dark', ell(0.068, 0.065, 0.062), [0, -0.052, 0.046]);
+  for (let i = -2; i <= 2; i++) {
+    const x = i * 0.028, z = 0.112 - Math.abs(i) * 0.011;
+    k.h('steel', cap([x, -0.002, z], [x * 0.88, -0.108, z - 0.012], 0.0085), [0, 0, 0]);
+  }
+  k.h('plate2', box(0.064, 0.014, 0.026, 0.004), [0, -0.098, 0.096]);
+  for (const s of LR) {
+    k.h('plate', box(0.022, 0.065, 0.038, 0.006), [s * 0.094, -0.036, 0.062], 0, s * -0.35, s * 0.12);
+    k.add('pale', 'head', at(tube([[s * 0.08, 0.09, 0.02], [s * 0.18, 0.12, 0.02], [s * 0.24, 0.21, 0.05], [s * 0.2, 0.32, 0.09]], 0.036, 0.006, 16, (t) => 1 + 0.08 * Math.sin(t * 60)), k.C, 0, 0, 0, k.hs));
+    k.h('steel', tor(0.036, 0.009), [s * 0.1, 0.095, 0.02], 0, 0, s * -1.3);
+  }
+  for (let i = -1; i <= 1; i++) k.h('steel', cap([i * 0.032, 0.09, 0.092], [i * 0.038, 0.145, 0.105], 0.011, 0.003), [0, 0, 0]);
   k.mod('pack', 9000); k.add('steel', 'chest', cap([-0.34, n[1] + 0.13, bz - 0.04], [0.34, n[1] + 0.13, bz - 0.04], 0.017)); for (const s of LR) k.add('steel', 'chest', cap([s * 0.12, c[1] - 0.02, bz], [s * 0.15, n[1] + 0.13, bz - 0.04], 0.018)); for (let i = 0; i < 6; i++) { const x = -0.3 + i * 0.12, y = n[1] + 0.1; k.add('steel', 'chest', any(at(tor(0.018, 0.005), [x, y, bz - 0.04], PI / 2), tube([[x, y - 0.02, bz - 0.04], [x, y - 0.11, bz - 0.04], [x + 0.02, y - 0.16, bz - 0.06], [x + 0.05, y - 0.14, bz - 0.07], [x + 0.055, y - 0.1, bz - 0.07]], 0.0095, 0.004))); if (i % 2) k.skull('chest', [x + 0.02, y - 0.16, bz - 0.075], 1.35, PI); } k.add('leather', 'chest', at(box(0.13, 0.12, 0.035, 0.014), [0, c[1] + 0.08, bz])); k.add('steel', 'chest', at(minus(box(0.075, 0.11, 0.008, 0.004), at(cyl(0.013, 0.013, 0.03), [0.05, 0.08, 0], PI / 2)), [-0.02, c[1] + 0.06, bz - 0.05], 0, 0, 0.3)); k.add('leather', 'chest', cap([-0.055, c[1] + 0.16, bz - 0.05], [-0.095, c[1] + 0.28, bz - 0.05], 0.016));
   return k;
 }

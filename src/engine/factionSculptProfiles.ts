@@ -1891,8 +1891,8 @@ export function resolveFighterSculptConfig(
     headVariant = pool[(seed >>> 5) % pool.length];
   }
 
-  // Goliath Leaders use the bespoke Kiln Warden model unless a head is picked in the Sculpt Lab
-  const useKilnWarden = houseId === 'goliath' && isLeader && !overrides?.headVariant;
+  // Keep Goliath Leaders on the classic Goliath sculpt & palette rather than the teal Kiln Warden override
+  const useKilnWarden = false;
   if (useKilnWarden) {
     p.chestWidth *= 0.9;
     p.shoulderSpan *= 0.92;
