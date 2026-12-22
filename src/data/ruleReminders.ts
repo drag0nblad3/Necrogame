@@ -1066,6 +1066,15 @@ export function getBattlefieldTileReminder(
       { label: 'Movement', value: 'Impassable' },
       { label: 'LOS', value: 'Full Block' }
     );
+  } else if (tile.propType === 'rubble') {
+    kind = 'Tactical Cover';
+    title = 'Collapsed Wall Rubble';
+    summary =
+      'A wall that has given way, leaving a gap you can walk through at normal speed. Fighters in the rubble gain Half Cover (-1 to Hit against incoming ranged attacks; Full Cover -2 if Pinned).';
+    stats.push(
+      { label: 'Cover', value: 'Half (-1 Hit)' },
+      { label: 'Movement', value: 'Walkable' }
+    );
   } else if (tile.propType === 'crate' || tile.propType === 'barricade' || tile.propType === 'pipe') {
     kind = 'Tactical Cover';
     title =

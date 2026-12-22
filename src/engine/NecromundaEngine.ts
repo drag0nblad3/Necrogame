@@ -35,6 +35,8 @@ import {
   worldToTileCoord,
 } from './terrain';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
+import { CoverOverlay } from './tacticalOverlay';
+import type { CoverGuide } from '../game/tacticalGuides';
 
 export interface HighlightTileSpec {
   x: number;
@@ -43,6 +45,7 @@ export interface HighlightTileSpec {
     | 'move'
     | 'move_elev1'
     | 'move_elev2'
+    | 'move_far'
     | 'charge'
     | 'target'
     | 'threat'
@@ -465,6 +468,7 @@ export class NecromundaEngine {
   private fightersGroup = new THREE.Group();
   private vfxGroup = new THREE.Group();
   private previewGroup = new THREE.Group();
+  private coverOverlay!: CoverOverlay;
   private scarsGroup = new THREE.Group();
   private smokeGroup = new THREE.Group();
   private smokeMeshes = new Map<string, THREE.Group>();
@@ -756,6 +760,8 @@ export class NecromundaEngine {
     this.scene.add(this.terrain.terrainGroup);
     this.scene.add(this.scarsGroup);
     this.scene.add(this.previewGroup);
+    this.coverOverlay = new CoverOverlay(arena);
+    this.scene.add(this.coverOverlay.group);
     this.scene.add(this.fightersGroup);
     this.scene.add(this.smokeGroup);
     this.scene.add(this.hazardsGroup);
@@ -2315,6 +2321,11 @@ export class NecromundaEngine {
     this.lookTarget = { fighterId, worldPos };
   }
 
+  /** Shows which tiles give cover, and from which side. Pass an empty list to hide the markers. */
+  public setCoverGuides(guides: CoverGuide[]) {
+    this.coverOverlay.set(guides);
+  }
+
   public setHighlights(highlights: HighlightTileSpec[]) {
     this.overwatchPulseMats = [];
     this.terrain.highlightMeshes.forEach((mesh) => {
@@ -2326,15 +2337,19 @@ export class NecromundaEngine {
       if (!mesh) return;
       mesh.visible = true;
       const mat = mesh.material as THREE.MeshBasicMaterial;
-      if (h.kind === 'move') {
+      mat.map = h.kind === 'move_far' ? this.terrain.highlightFarTexture : this.terrain.highlightTexture;
+      if (h.kind === 'move_far') {
+        mat.color.setHex(0xcbd5e1); // Reachable with a second Move action
+        mat.opacity = 0.62;
+      } else if (h.kind === 'move') {
         mat.color.setHex(0x38bdf8); // Ground level sky cyan
-        mat.opacity = 0.72;
+        mat.opacity = 0.9;
       } else if (h.kind === 'move_elev1') {
         mat.color.setHex(0x34d399); // Level 1 gantry emerald
-        mat.opacity = 0.78;
+        mat.opacity = 0.92;
       } else if (h.kind === 'move_elev2') {
         mat.color.setHex(0xfbbf24); // Level 2 catwalk gold
-        mat.opacity = 0.82;
+        mat.opacity = 0.92;
       } else if (h.kind === 'deploy') {
         mat.color.setHex(0x22c55e); // Pre-battle deployment emerald
         mat.opacity = 0.65;
@@ -2604,18 +2619,16 @@ export class NecromundaEngine {
       if (worldPts.length >= 2) {
         const curve = new THREE.CatmullRomCurve3(worldPts, false, 'centripetal', 0.45);
         const tubularSegments = Math.min(64, Math.max(14, worldPts.length * 9));
-        const ribbonGeo = new THREE.TubeGeometry(curve, tubularSegments, 0.055, 8, false);
         const ribbon = new THREE.Mesh(
-          ribbonGeo,
-          new THREE.MeshBasicMaterial({
-            color: pathColor,
-            transparent: true,
-            opacity: 0.9,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          })
+          new THREE.TubeGeometry(curve, tubularSegments, 0.085, 8, false),
+          new THREE.MeshBasicMaterial({ color: pathColor, toneMapped: false })
         );
-        this.previewGroup.add(ribbon);
+        // Dark casing drawn from its inner faces, so the route keeps an outline over any floor
+        const casing = new THREE.Mesh(
+          new THREE.TubeGeometry(curve, tubularSegments, 0.135, 8, false),
+          new THREE.MeshBasicMaterial({ color: 0x080808, side: THREE.BackSide })
+        );
+        this.previewGroup.add(casing, ribbon);
       }
 
       // Pulsing destination halo + subtle beacon column
@@ -4667,6 +4680,7 @@ export class NecromundaEngine {
     dom.removeEventListener('webglcontextrestored', this.onContextRestored);
 
     this.clearPreviewGroup();
+    this.coverOverlay.dispose();
     this.smokeMeshes.forEach((grp) => {
       grp.traverse((o) => {
         if (o instanceof THREE.Sprite) {

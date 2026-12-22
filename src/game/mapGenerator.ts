@@ -17,6 +17,15 @@ import {
   MissionId,
   SectorBiomeId,
 } from '../types/game';
+import {
+  countSeparateRoutes,
+  isFullyConnected,
+  openFlankRoutes,
+  openSealedPockets,
+  repairVerticalAccess,
+  stepsFromEdge,
+  targetRouteCount,
+} from './mapFlow';
 
 // Deterministic Mulberry32 PRNG for reproducible & re-rollable procedural maps
 function createRng(seed: number) {
@@ -246,7 +255,8 @@ function tryPlaceStructure(
   coords: [number, number][],
   propType: ArenaTile['propType'],
   requireAll = false,
-  allowElevated = false
+  allowElevated = false,
+  staysPlayable: () => boolean = () => isBoardConnected(tiles, w, d)
 ): number {
   const backups: { tile: ArenaTile; prev: ArenaTile }[] = [];
   for (const [sx, sz] of coords) {
@@ -277,7 +287,7 @@ function tryPlaceStructure(
   }
 
   if (backups.length === 0) return 0;
-  if (isBoardConnected(tiles, w, d)) {
+  if (staysPlayable()) {
     return backups.length;
   }
   backups.forEach(({ tile, prev }) => Object.assign(tile, prev));
@@ -360,6 +370,9 @@ function eliminateOpenKillZones(
   }
 }
 
+const maxSightTiles = (boardStyle: BoardStyle, w: number): number =>
+  boardStyle === 'zone_mortalis' ? (w >= 18 ? 7 : 6) : w >= 18 ? 8 : 7;
+
 // Sightline Breaker Pass: guarantees authentic Necromunda fire lanes (<= 12"-14" ZM, <= 14"-16" SM)
 // INCLUDING perimeter edges & upper gantries so no naked board-length sniper alleys exist!
 function enforceShortSightlines(
@@ -367,10 +380,10 @@ function enforceShortSightlines(
   w: number,
   d: number,
   boardStyle: BoardStyle,
-  rng: () => number
+  rng: () => number,
+  staysPlayable?: () => boolean
 ) {
-  const maxAllowedTiles =
-    boardStyle === 'zone_mortalis' ? (w >= 18 ? 7 : 6) : w >= 18 ? 8 : 7;
+  const maxAllowedTiles = maxSightTiles(boardStyle, w);
   const wallKinds: ArenaTile['propType'][] =
     boardStyle === 'zone_mortalis'
       ? ['bulkhead', 'bulkhead', 'pillar']
@@ -408,12 +421,12 @@ function enforceShortSightlines(
               [c.x, c.z],
               [c.x + perpX * dirSign, c.z + perpZ * dirSign],
             ];
-            if (tryPlaceStructure(tiles, w, d, twoTile, kind, false, false) > 0) {
+            if (tryPlaceStructure(tiles, w, d, twoTile, kind, false, false, staysPlayable) > 0) {
               placedAny = true;
               break;
             }
           }
-          if (tryPlaceStructure(tiles, w, d, [[c.x, c.z]], kind, true, allowElev) > 0) {
+          if (tryPlaceStructure(tiles, w, d, [[c.x, c.z]], kind, true, allowElev, staysPlayable) > 0) {
             placedAny = true;
             break;
           }
@@ -428,7 +441,7 @@ function enforceShortSightlines(
 }
 
 function isLooseCoverProp(prop: ArenaTile['propType']): boolean {
-  return prop === 'barricade' || prop === 'crate' || prop === 'pipe' || prop === 'fuel_barrel';
+  return prop === 'barricade' || prop === 'crate' || prop === 'pipe' || prop === 'fuel_barrel' || prop === 'rubble';
 }
 
 function hasAdjacentLooseCover(
@@ -680,7 +693,7 @@ function scatterHalfCover(
     if (coverPlaced >= wallHugGoal) break;
     if (!isEligibleCoverTile(t, true)) continue;
     t.cover = 'half';
-    t.propType = coverKinds[Math.floor(rng() * coverKinds.length)];
+    t.propType = rng() < 0.3 ? 'rubble' : coverKinds[Math.floor(rng() * coverKinds.length)];
     coverPlaced++;
   }
 
@@ -1453,6 +1466,9 @@ function generateSectorMechanicus(
   }
 }
 
+// Missions where both gangs race for the same objectives from opposite edges
+const CONTESTED_MISSIONS = new Set<MissionId>(['stand_off', 'tunnel_skirmish', 'looters', 'border_dispute']);
+
 // --- PLACE MISSION OBJECTIVES ---
 function placeMissionObjectives(
   tiles: ArenaTile[],
@@ -1508,18 +1524,39 @@ function placeMissionObjectives(
       ? ordered
       : tiles.filter((t) => isWalkable(t) && !t.hasStairs && !t.hasLadder && t.propType !== 'doorway');
 
-  const placed: ArenaTile[] = [];
   const minSpacing = w >= 18 ? 4 : 3;
+  const pickSpaced = (pool: ArenaTile[], spacing: number): ArenaTile[] => {
+    const picked: ArenaTile[] = [];
+    for (const cand of pool) {
+      if (picked.length >= mission.objectiveCount) break;
+      if (picked.some((o) => Math.abs(o.x - cand.x) + Math.abs(o.z - cand.z) < spacing)) continue;
+      picked.push(cand);
+    }
+    return picked;
+  };
 
-  for (const cand of fallbackPool) {
-    if (placed.length >= mission.objectiveCount) break;
-    const tooClose = placed.some(
-      (o) => Math.abs(o.x - cand.x) + Math.abs(o.z - cand.z) < minSpacing
-    );
-    if (tooClose) continue;
-    cand.objective = true;
-    placed.push(cand);
+  let placed = pickSpaced(fallbackPool, minSpacing);
+
+  // Evenly matched missions: of several layouts, keep the one both gangs can reach in about the same walk
+  if (CONTESTED_MISSIONS.has(missionId)) {
+    const fromNorth = stepsFromEdge(tiles, w, d, 0);
+    const fromSouth = stepsFromEdge(tiles, w, d, d - 1);
+    const unfairness = (set: ArenaTile[]) =>
+      Math.abs(
+        set.reduce((sum, t) => sum + fromNorth[idxOf(t.x, t.z, w)] - fromSouth[idxOf(t.x, t.z, w)], 0)
+      ) +
+      (mission.objectiveCount - set.length) * 100;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const alt = pickSpaced([...fallbackPool].sort(() => rng() - 0.5), minSpacing);
+      if (unfairness(alt) < unfairness(placed)) placed = alt;
+    }
   }
+
+  // Cramped boards: accept tighter spacing rather than playing with a casket missing
+  for (let spacing = minSpacing - 1; placed.length < mission.objectiveCount && spacing >= 1; spacing--) {
+    placed = pickSpaced(fallbackPool, spacing);
+  }
+  for (const t of placed) t.objective = true;
 }
 
 // --- PLACE 3D INTERACTIVE BOARD HAZARDS (Promethium Barrels & Fragile Catwalks) ---
@@ -1552,7 +1589,23 @@ function placeBoardHazards(
       t.z >= 2 &&
       t.z <= d - 3
   );
-  const shuffledBarrels = [...barrelCands].sort(() => rng() - 0.5);
+  // Favour spots a fighter wants to stand near: beside cover and within a blast of a main route
+  const temptation = (t: ArenaTile): number => {
+    let score = 0;
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const nb = getAt(tiles, w, d, t.x + dx, t.z + dz);
+        if (!nb || !isWalkable(nb)) continue;
+        if (nb.cover === 'half') score += 1;
+        if (laneMask[idxOf(nb.x, nb.z, w)] === 1) score += 0.35;
+      }
+    }
+    return score;
+  };
+  const shuffledBarrels = barrelCands
+    .map((t) => ({ t, score: temptation(t) + rng() * 2.5 }))
+    .sort((a, b) => b.score - a.score)
+    .map((c) => c.t);
   const placedBarrels: ArenaTile[] = [];
   for (const cand of shuffledBarrels) {
     if (placedBarrels.length >= targetBarrels) break;
@@ -1570,7 +1623,15 @@ function placeBoardHazards(
       !t.hasStairs &&
       !t.hasLadder
   );
-  const shuffledGantries = [...gantryCands].sort(() => rng() - 0.5);
+  // Rust eats through narrow spans first, so the quickest way across is also the risky one
+  const isNarrowSpan = (t: ArenaTile): boolean => {
+    const drop = (dx: number, dz: number) => (getAt(tiles, w, d, t.x + dx, t.z + dz)?.elevation ?? 0) < t.elevation;
+    return (drop(1, 0) && drop(-1, 0)) || (drop(0, 1) && drop(0, -1));
+  };
+  const shuffledGantries = gantryCands
+    .map((t) => ({ t, score: rng() + (isNarrowSpan(t) ? 0.45 : 0) }))
+    .sort((a, b) => b.score - a.score)
+    .map((c) => c.t);
   let fragileCount = 0;
   for (const g of shuffledGantries) {
     if (fragileCount >= targetFragile) break;
@@ -1658,7 +1719,8 @@ function placeHeroLandmark(
   w: number,
   d: number,
   biomeId: SectorBiomeId,
-  layoutArchetype: LayoutArchetypeId
+  layoutArchetype: LayoutArchetypeId,
+  staysPlayable: () => boolean
 ): ArenaLandmark {
   const biome = getBiomeProfile(biomeId);
   const type: LandmarkType =
@@ -1710,7 +1772,7 @@ function placeHeroLandmark(
       coreTile.type = 'blocked';
       coreTile.cover = 'full';
       coreTile.propType = 'pillar';
-      if (!isBoardConnected(tiles, w, d)) {
+      if (!staysPlayable()) {
         Object.assign(coreTile, prev);
       }
     }
@@ -1774,11 +1836,23 @@ export function generateProceduralArena(params: {
   // Enforce authentic Necromunda fire-lane sightlines across rows, columns & diagonals
   enforceShortSightlines(tiles, w, d, params.boardStyle, rng);
 
+  // Every stair leads somewhere, no floor is sealed off, and each side gets several ways across
+  repairVerticalAccess(tiles, w, d);
+  openSealedPockets(tiles, w, d);
+  openFlankRoutes(tiles, w, d, maxSightTiles(params.boardStyle, w), rng);
+  // Breaches can open new fire lanes; close those again, but never at the cost of a route
+  const routeGoal = countSeparateRoutes(tiles, w, d, targetRouteCount(w));
+  const staysPlayable = () =>
+    isFullyConnected(tiles, w, d) && countSeparateRoutes(tiles, w, d, routeGoal) >= routeGoal;
+  enforceShortSightlines(tiles, w, d, params.boardStyle, rng, staysPlayable);
+  repairVerticalAccess(tiles, w, d);
+  openSealedPockets(tiles, w, d);
+
   // Place Book Mission objectives on valid reachable tiles first so transit lanes protect them
   placeMissionObjectives(tiles, w, d, params.missionId, rng);
 
   // Anchor the sector's signature Hero Centerpiece Landmark near board center
-  const landmark = placeHeroLandmark(tiles, w, d, biomeId, layoutArchetype);
+  const landmark = placeHeroLandmark(tiles, w, d, biomeId, layoutArchetype, staysPlayable);
 
   // Build protected BFS walkable transit corridor mask (deployment lanes, doorways, stairs, objectives)
   const laneMask = buildWalkableLaneMask(tiles, w, d);
