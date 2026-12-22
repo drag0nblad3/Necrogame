@@ -47,6 +47,7 @@ import {
   CampaignState,
   CapturedFighterRecord,
   PostBattleReport,
+  RivalGang,
   SkirmishState,
   Territory,
 } from './types/game';
@@ -75,6 +76,8 @@ export default function App() {
   const [postBattleReport, setPostBattleReport] = useState<PostBattleReport | null>(null);
   const [pendingBriefing, setPendingBriefing] = useState<{
     territory: Territory;
+    /** AI gang to fight when no human defends, picked up front so the briefing names the real opponent */
+    rival?: RivalGang;
     options?: {
       boardStyle?: BoardStyle;
       boardSize?: BoardSize;
@@ -206,12 +209,15 @@ export default function App() {
     }
   ) => {
     if (!campaign) return;
-    setPendingBriefing({ territory, options });
+    const rival =
+      campaign.rivals.find((r) => r.id === territory.ownerId) ||
+      campaign.rivals[Math.floor(Math.random() * campaign.rivals.length)];
+    setPendingBriefing({ territory, rival, options });
   };
 
   const handleConfirmBriefingLaunch = (briefing: PreBattleBriefingResult) => {
     if (!campaign || !pendingBriefing) return;
-    const { territory, options } = pendingBriefing;
+    const { territory, rival, options } = pendingBriefing;
     setPendingBriefing(null);
 
     const { biomeId, layoutArchetype } = resolveTerritoryBiome(territory);
@@ -250,10 +256,19 @@ export default function App() {
       territory.ownerId,
       options?.defenderPlayerId
     );
-    const rival =
-      campaign.rivals.find((r) => r.id === territory.ownerId) ||
-      campaign.rivals[Math.floor(Math.random() * campaign.rivals.length)];
-    if (!defenderHuman && !rival) return;
+    const enemyParams = defenderHuman
+      ? {
+          playMode: 'hotseat' as const,
+          stealthMode: false,
+          ...getHumanEnemyParams(campaign, defenderHuman),
+        }
+      : rival && {
+          playMode: 'solo' as const,
+          aiDifficulty: options?.aiDifficulty || loadAiDifficultyPref(),
+          stealthMode: briefing.stealthMode,
+          ...getAiEnemyParams(campaign, rival),
+        };
+    if (!enemyParams) return;
 
     const activeGuildId =
       activePlayer.guildAlliance && !activePlayer.guildAlliance.brokePact
@@ -262,18 +277,7 @@ export default function App() {
 
     const skirmish = createSkirmishState({
       arena,
-      ...(defenderHuman
-        ? {
-            playMode: 'hotseat' as const,
-            stealthMode: false,
-            ...getHumanEnemyParams(campaign, defenderHuman),
-          }
-        : {
-            playMode: 'solo' as const,
-            aiDifficulty: options?.aiDifficulty || loadAiDifficultyPref(),
-            stealthMode: briefing.stealthMode,
-            ...getAiEnemyParams(campaign, rival),
-          }),
+      ...enemyParams,
       playerGangId: activePlayer.id,
       playerRoster: deployedPlayerRoster,
       playerHouseId: activePlayer.houseId,
@@ -677,8 +681,7 @@ export default function App() {
           terr.ownerId,
           pendingBriefing.options?.defenderPlayerId
         );
-        const rival =
-          campaign.rivals.find((r) => r.id === terr.ownerId) || campaign.rivals[0];
+        const { rival } = pendingBriefing;
         const enemyHouseId = defenderHuman?.houseId || rival?.houseId || 'orlock';
         const enemyGangName = defenderHuman?.name || rival?.name || 'Underhive Rivals';
         const missionDef = BOOK_MISSIONS[terr.missionId || 'stand_off'];
