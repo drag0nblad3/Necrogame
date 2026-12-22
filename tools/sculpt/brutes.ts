@@ -65,34 +65,101 @@ function machineBody(k: Kit, boot: SculptSlot = 'plate') {
   }
 }
 
-/** Tunnelling automaton: a riveted diving-bell hull with a sunken lamp for a face. */
+/**
+ * Tunnelling automaton, built from the ground up as plant machinery: a beetle-backed hull with no neck or
+ * waist, a wide sensor block slung under the front edge, squat piston legs and arms that end in tools.
+ */
 function ambot() {
-  const k = new Kit('brute_ambot'), { c, p, W, D } = at3(k), hy = c[1] + 0.13;
-  machineBody(k);
-  k.mod('plate', 12000);
-  const hull = blend(0.05, at(ell(W * 1.22, 0.27, D * 1.62), [0, hy, c[2] - 0.01]), at(ell(W * 0.98, 0.16, D * 1.5), [0, hy - 0.14, c[2] + 0.02]));
-  k.add('plate', 'chest', minus(hull, at(ell(0.13, 0.1, 0.14), [0, hy + 0.2, c[2] + 0.12]), at(box(0.5, 0.2, 0.5, 0), [0, hy - 0.42, c[2]])), 0);
-  for (const y of [-0.13, 0.0]) k.add('plate2', 'chest', both(shell(hull, 0.01), at(box(0.6, 0.0125, 0.6, 0.002), [0, hy + y, 0])), 0);
-  for (let i = 0; i < 13; i++) { const a = (i - 6) * 0.42; k.add('brass', 'chest', at(ell(0.0105), [Math.sin(a) * W * 1.215, hy - 0.065, c[2] - 0.01 + Math.cos(a) * D * 1.61]), 0); }
-  for (const x of [-1, 1]) for (let i = 0; i < 4; i++) k.add('dark', 'chest', at(box(0.034, 0.005, 0.02, 0.002), [x * 0.14, hy - 0.175 - i * 0.019, c[2] + D * 1.36 - i * 0.008]), 0);
-  k.belt('plate2', 'steel', 0.03, 0.024, 0.034);
-  k.add('plate', 'pelvis', both(shell(grow(k.torso, 0.02), 0.02), at(box(0.09, 0.09, 0.4, 0.02), [0, p[1] - 0.06, 0.25])), 0);
+  const k = new Kit('brute_ambot'), c = k.w('chest'), p = k.w('pelvis'), cy = c[1] + 0.16, cz = -0.07;
+  const drum = (r: number, l: number) => at(cyl(r, r, l, 0.012), [0, 0, 0], 0, 0, PI / 2);
+  k.mod('body', 15000, 0.0054);
+  // Belly: ribbed bellows on a slew ring, so nothing reads as a waist
+  k.add('steel', 'pelvis', any(at(cyl(0.17, 0.19, 0.035, 0.01), [0, p[1] + 0.05, 0]), at(tor(0.185, 0.016), [0, p[1] + 0.085, 0])), 0);
+  k.add('dark', 'pelvis', blend(0.02, at(box(0.17, 0.065, 0.12, 0.03), [0, p[1] - 0.005, 0]), at(box(0.075, 0.08, 0.145, 0.025), [0, p[1] - 0.02, 0])), 0);
+  for (let i = 0; i < 5; i++) k.add('dark', 'spine', at(tor(0.15 + i * 0.016, 0.028), [0, p[1] + 0.125 + i * 0.043, 0.005 * i]), 0.004);
+  const core = blend(0.05, at(box(0.3, 0.17, 0.2, 0.07), [0, c[1] + 0.1, 0.03]), at(box(0.2, 0.09, 0.19, 0.05), [0, c[1] - 0.08, 0.05]));
+  k.add('dark', 'chest', core);
+  for (let i = 0; i < 9; i++) { const a = (i / 9) * PI * 2; k.add('brass', 'pelvis', at(ell(0.012), [Math.sin(a) * 0.186, p[1] + 0.05, Math.cos(a) * 0.186]), 0); }
   for (const s of LR) {
-    k.pauldron(s, 'plate', { r: 1.2, rim: 'plate2', rivets: 'brass', lames: 1 });
-    k.greave(s, 'plate', { full: true, knee: 'plate', trim: 'steel' }); gauntlet(k, s, 'plate', 0.098, 'plate2'); hoof(k, s, 'plate', 'steel');
-    // Digging tines fold back along the forearm
-    const K = side(s), e = k.w(`forearm${K}` as SculptBone);
-    for (const z of [-0.055, 0, 0.055]) k.add('steel', `forearm${K}` as SculptBone, tube([[e[0] + s * 0.1, e[1] - 0.03, z], [e[0] + s * 0.145, e[1] - 0.14, z], [e[0] + s * 0.105, e[1] - 0.29, z * 0.7]], 0.018, 0.004), 0);
+    const K = side(s), T = `thigh${K}` as SculptBone, Q = `shin${K}` as SculptBone, F = `foot${K}` as SculptBone, U = `upperArm${K}` as SculptBone, E = `forearm${K}` as SculptBone;
+    const t = k.w(T), q = k.w(Q), f = k.w(F), u = k.w(U), e = k.w(E), x = t[0] + s * 0.035;
+    // Legs: slab thighs on side axles, wide drum knees, flared shin blocks and three-toed feet
+    k.add('steel', T, at(drum(0.095, 0.085), [x, t[1], 0]), 0); k.add('brass', T, at(drum(0.045, 0.1), [x, t[1], 0]), 0);
+    k.add('dark', T, at(box(0.06, 0.12, 0.07, 0.02), [x, mix(t[1], q[1], 0.5), 0.0]), 0);
+    ram(k, T, [x + s * 0.085, t[1] - 0.02, -0.06], [x + s * 0.085, q[1], -0.05], 0.022); ram(k, T, [x - s * 0.07, t[1] - 0.05, 0.07], [x - s * 0.06, q[1] + 0.01, 0.06], 0.018);
+    k.add('steel', Q, at(drum(0.082, 0.1), [x, q[1], 0.01]), 0);
+    k.add('dark', Q, at(cyl(0.06, 0.07, 0.09), [x, mix(q[1], f[1], 0.5), 0]), 0); ram(k, Q, [x, q[1] - 0.02, -0.1], [x, f[1] + 0.01, -0.12], 0.022);
+    k.add('steel', F, at(ell(0.085, 0.06, 0.085), [x, 0.09, 0]), 0);
+    for (const i of [-1, 0, 1]) { const a = i * 0.62 + s * 0.12, d: V3 = [Math.sin(a), 0, Math.cos(a)]; k.add('plate', F, at(blend(0.012, at(box(0.047, 0.03, 0.095, 0.014), [0, 0.045, 0.12]), at(box(0.036, 0.032, 0.05, 0.012), [0, 0.072, 0.07])), [x, 0, 0], 0, a), 0); k.add('steel', F, at(lathe([[0, 0], [0.04, 0], [0.012, 0.085], [0, 0.085]], 0.7), [x + d[0] * 0.205, 0.036, d[2] * 0.205], PI / 2 + 0.16, a), 0); k.add('dark', F, at(box(0.05, 0.012, 0.1, 0.004), [x + d[0] * 0.12, 0.012, d[2] * 0.12], 0, a), 0); }
+    k.add('steel', F, at(box(0.04, 0.03, 0.06, 0.012), [x, 0.036, -0.1]), 0);
+    // Arms: open lattice struts with twin rams rather than muscle
+    k.add('steel', U, at(drum(0.15, 0.075), [u[0] + s * 0.03, u[1], 0]), 0); k.add('dark', U, at(drum(0.1, 0.105), [u[0] + s * 0.03, u[1], 0]), 0); k.add('brass', U, at(drum(0.045, 0.118), [u[0] + s * 0.03, u[1], 0]), 0); bolts(k, U, [u[0] + s * 0.106, u[1], 0], 0.125, 8, 0.013);
+    for (const z of [-0.066, 0.066]) k.add('dark', U, at(box(0.05, (u[1] - e[1]) / 2, 0.03, 0.01), [mix(u[0], e[0], 0.5) + s * 0.02, mix(u[1], e[1], 0.5), z]), 0);
+    ram(k, U, [u[0] + s * 0.085, u[1] - 0.09, 0], [e[0] + s * 0.075, e[1] + 0.02, 0], 0.038); ram(k, U, [u[0] - s * 0.03, u[1] - 0.1, 0], [e[0] - s * 0.03, e[1] + 0.02, 0], 0.032);
+    k.add('steel', E, at(drum(0.115, 0.115), [e[0] + s * 0.02, e[1], 0]), 0); k.add('brass', E, at(drum(0.048, 0.128), [e[0] + s * 0.02, e[1], 0]), 0);
   }
-  k.mod('headA', 5000, 0.0044);
-  // Low dome with one recessed lamp behind a barred porthole
-  k.h('plate', minus(blend(0.03, ell(0.15, 0.125, 0.14), at(cyl(0.105, 0.115, 0.05), [0, -0.015, 0.1], PI / 2)), at(cyl(0.082, 0.082, 0.07), [0, -0.015, 0.16], PI / 2)), [0, -0.02, 0]);
-  k.h('steel', at(tor(0.092, 0.017), [0, 0, 0], PI / 2), [0, -0.035, 0.152]); k.h('dark', cyl(0.083, 0.083, 0.02), [0, -0.035, 0.105], PI / 2); k.h('glow', ell(0.056, 0.056, 0.03), [0, -0.035, 0.122]);
-  for (const x of [-0.034, 0.034]) k.h('steel', cap([x, -0.084, 0], [x, 0.084, 0], 0.0075), [0, -0.035, 0.162]); for (let i = 0; i < 8; i++) { const a = i * PI / 4 + 0.4; k.h('brass', ell(0.009), [Math.sin(a) * 0.112, -0.035 + Math.cos(a) * 0.112, 0.145]); }
-  k.h('plate2', both(shell(ell(0.15, 0.125, 0.14), 0.012), at(box(0.02, 0.2, 0.3, 0.003), [0, 0.12, -0.04])), [0, -0.02, 0]);
-  k.mod('pack', 6000); const bz = c[2] - D * 1.6;
-  k.add('plate2', 'chest', at(box(0.15, 0.13, 0.06, 0.02), [0, hy, bz])); for (let i = 0; i < 5; i++) k.add('dark', 'chest', at(box(0.1, 0.007, 0.012, 0.002), [0, hy - 0.07 + i * 0.03, bz - 0.06]));
-  for (const s of LR) { stack(k, [s * 0.13, hy + 0.08, bz + 0.01], 0.36, 0.031, -0.18); hose(k, 'chest', [[s * 0.1, hy - 0.08, bz - 0.04], [s * 0.26, hy - 0.16, bz + 0.05], [s * 0.24, hy - 0.2, c[2] + 0.02]], 0.017); }
+  k.mod('plate', 21000, 0.0056);
+  // The beetle back: overlapping lames over one huge shell, parted down the middle
+  const shellP = blend(0.06, at(ell(0.47, 0.34, 0.42), [0, cy, cz]), at(ell(0.38, 0.27, 0.3), [0, cy + 0.03, cz - 0.17])), open = [at(box(0.7, 0.4, 0.5, 0.02), [0, cy - 0.47, 0.36], -0.22), at(box(0.7, 0.3, 0.6, 0.02), [0, cy - 0.46, 0])];
+  const cowl = at(box(0.275, 0.13, 0.3, 0.06), [0, cy - 0.1, 0.42]), trunk = at(box(0.7, 0.6, 0.7, 0), [0, cy + 0.42, 0]), seam = at(box(0.012, 0.6, 0.42, 0.002), [0, cy + 0.3, -0.5]);
+  // Lames step down toward the tail, each tucked under the one ahead of it
+  const lames: Array<[number, number, number]> = [[0.62, 0.15, 0.078], [0.16, 0.0, 0.062], [0.01, -0.15, 0.046], [-0.14, -0.3, 0.032], [-0.29, -0.8, 0.018]];
+  const surf = (ang: number, z: number, t: number): V3 => { let d = 0; for (let i = 0; i < 60; i++) d += (t - shellP.f(Math.sin(ang) * d, cy + Math.cos(ang) * d, z)) * 0.6; return [Math.sin(ang) * d, cy + Math.cos(ang) * d, z]; };
+  const slab = (z0: number, z1: number) => at(box(0.7, 0.7, (z0 - z1) / 2, 0.003), [0, cy, (z0 + z1) / 2]);
+  for (const [z0, z1, t] of lames) {
+    k.add('plate', 'chest', minus(both(both(shell(shellP, t), trunk), slab(z0, z1)), cowl, seam, ...open), 0);
+    if (z1 < -0.5) continue;
+    k.add('plate2', 'chest', minus(both(both(shell(shellP, t + 0.009), trunk), slab(z1 + 0.034, z1 - 0.004)), cowl, seam, ...open), 0);
+    for (const s of LR) for (const g of [0.16, 0.46, 0.76, 1.06]) k.add('brass', 'chest', at(ell(0.0125), surf(s * g, z1 + 0.055, t + 0.001)), 0);
+  }
+  // Rim, hooded brow over the cowl, painted warning bars and a round service hatch
+  k.add('steel', 'chest', minus(both(shell(shellP, 0.092), at(box(0.7, 0.03, 0.7, 0.008), [0, cy - 0.155, 0])), cowl, ...open.map((o) => at(o, [0, -0.06, 0]))), 0);
+  k.add('steel', 'chest', minus(both(shell(shellP, 0.1), at(box(0.315, 0.17, 0.3, 0.075), [0, cy - 0.1, 0.42])), cowl), 0);
+  k.add('dark', 'chest', both(shell(shellP, 0.0815), any(...[-3, -2, -1, 0, 1, 2, 3].map((i) => at(box(0.017, 0.042, 0.3, 0.002), [i * 0.075, cy + 0.125, 0.4], 0, 0, -0.5)))), 0);
+  k.add('steel', 'chest', both(shell(shellP, 0.086), any(at(box(0.3, 0.005, 0.3, 0.001), [0, cy + 0.175, 0.4]))), 0);
+  for (const s of LR) { const o = surf(s * 1.12, 0.24, 0.07); k.add('plate2', 'chest', at(cyl(0.062, 0.062, 0.02, 0.006), o, 0.7, 0, s * -1.0), 0); k.add('dark', 'chest', at(tor(0.045, 0.006), [o[0] + s * 0.013, o[1] + 0.01, o[2] + 0.013], 0.7, 0, s * -1.0), 0); }
+  // Front of the hull: a sloped plate with a cooling grille, set back under the shell
+  k.add('plate', 'chest', at(minus(box(0.215, 0.085, 0.03, 0.016), ...[-2, -1, 0, 1, 2].map((i) => at(box(0.15, 0.007, 0.05, 0.002), [0, i * 0.026, 0.02]))), [0, c[1] - 0.11, 0.245], 0.2), 0);
+  for (const x of [-0.185, 0.185]) for (const y of [-0.05, 0.05]) k.add('brass', 'chest', at(ell(0.013), [x, c[1] - 0.11 + y, 0.283 - y * 0.2]), 0);
+  k.add('plate', 'pelvis', at(minus(box(0.11, 0.085, 0.022, 0.012), at(box(0.06, 0.012, 0.04, 0.002), [0, -0.02, 0.01])), [0, p[1] - 0.02, 0.155], -0.12), 0);
+  for (const s of LR) {
+    const K = side(s), T = `thigh${K}` as SculptBone, Q = `shin${K}` as SculptBone, E = `forearm${K}` as SculptBone, H = `hand${K}` as SculptBone, cl = `clavicle${K}` as SculptBone;
+    const t = k.w(T), q = k.w(Q), f = k.w(`foot${K}` as SculptBone), u = k.w(`upperArm${K}` as SculptBone), e = k.w(E), h = k.w(H), x = t[0] + s * 0.035;
+    k.add('plate', T, at(box(0.075, 0.09, 0.026, 0.016), [x + s * 0.005, mix(t[1], q[1], 0.42), 0.092], -0.1), 0); k.add('plate2', T, at(box(0.077, 0.012, 0.028, 0.004), [x + s * 0.005, mix(t[1], q[1], 0.42) - 0.045, 0.097], -0.1), 0);
+    k.add('plate', Q, minus(at(lathe([[0, -0.115], [0.135, -0.115], [0.115, 0.03], [0.1, 0.09], [0, 0.09]], 1.05), [x, mix(q[1], f[1], 0.5), 0.012]), at(box(0.055, 0.2, 0.1, 0.01), [x, mix(q[1], f[1], 0.5), -0.13])), 0); k.add('plate2', Q, at(tor(0.136, 0.014), [x, mix(q[1], f[1], 0.5) - 0.1, 0.012]), 0);
+    // Slab shoulder guards, square and offset, never rounded like pauldrons
+    k.add('plate', cl, at(minus(box(0.115, 0.045, 0.19, 0.022), at(box(0.09, 0.05, 0.16, 0.012), [0, -0.035, 0])), [u[0] + s * 0.075, u[1] + 0.175, 0], 0, 0, s * -0.3), 0); k.add('plate2', cl, at(box(0.018, 0.075, 0.185, 0.008), [u[0] + s * 0.18, u[1] + 0.085, 0], 0, 0, s * 0.08), 0); for (const z of [-0.14, 0, 0.14]) k.add('brass', cl, at(ell(0.014), [u[0] + s * 0.2, u[1] + 0.09, z]), 0);
+    for (let i = -2; i < 3; i++) k.add('dark', cl, at(box(0.006, 0.055, 0.017, 0.002), [u[0] + s * 0.2, u[1] + 0.085, i * 0.07 + 0.035], 0.6, 0, s * 0.08), 0);
+    // Forearms swell toward the tool, like a digger's bucket arm
+    const m = mix(e[1], h[1], 0.52), l = (e[1] - h[1]) / 2, X = h[0] + s * 0.012;
+    const about = (S: number, o: V3) => (mat: SculptSlot, bone: SculptBone, q: Prim, _k = 0) => k.add(mat, bone, at(at(q, [-o[0], -o[1], -o[2]]), o, 0, 0, 0, S), 0);
+    const fore = about(1.24, [X, m, 0]), tool = about(1.36, [X, h[1] + 0.02, 0]);
+    fore('plate', E, at(minus(blend(0.02, box(0.088, l * 0.72, 0.098, 0.03), at(box(0.112, l * 0.42, 0.122, 0.032), [0, -l * 0.36, 0])), at(box(0.2, l * 0.3, 0.03, 0.01), [s * 0.12, l * 0.3, 0])), [X, m, 0]), 0);
+    fore('plate2', E, at(box(0.117, 0.017, 0.127, 0.02), [X, m - l * 0.12, 0]), 0); fore('steel', E, at(cyl(0.1, 0.1, 0.03, 0.008), [X, h[1] + 0.012, 0]), 0); for (let i = 0; i < 8; i++) { const a = i * PI / 4; fore('brass', E, at(ell(0.012), [X + Math.sin(a) * 0.1, h[1] + 0.012, Math.cos(a) * 0.1]), 0); }
+    ram(k, E, [X + s * 0.13, e[1] - 0.02, 0], [X + s * 0.15, h[1] + 0.05, 0], 0.032); hose(k, E, [[X, e[1] - 0.02, -0.1], [X, m, -0.16], [X, h[1] + 0.02, -0.1]], 0.016);
+    if (s > 0) {
+      // Digging claw: two broad hooked blades closing on a short thumb
+      tool('steel', H, at(blend(0.01, cyl(0.075, 0.085, 0.035, 0.01), at(box(0.1, 0.035, 0.05, 0.012), [0, -0.03, 0])), [X, h[1] - 0.045, 0]), 0);
+      for (const z of [-1, 1]) { tool('steel', H, at(both(tube([[0, -0.05, z * 0.05], [0, -0.16, z * 0.125], [0, -0.29, z * 0.11], [0, -0.39, z * 0.025]], 0.055, 0.008, 18), box(0.05, 0.5, 0.3, 0.004), 0.004), [X + s * 0.02, h[1], 0]), 0); tool('dark', H, at(drum(0.034, 0.066), [X + s * 0.02, h[1] - 0.07, z * 0.06]), 0); for (let i = 0; i < 3; i++) tool('steel', H, at(lathe([[0, 0], [0.018, 0], [0, 0.045]]), [X + s * 0.02, h[1] - 0.17 - i * 0.06, z * [0.098, 0.098, 0.09][i]], z * -PI / 2), 0); }
+      tool('steel', H, tube([[X - 0.06, h[1] - 0.05, 0], [X - 0.13, h[1] - 0.14, 0], [X - 0.075, h[1] - 0.27, 0]], 0.036, 0.007), 0);
+    } else {
+      // Rock cutter: a toothed drum spinning between two forks
+      const dy = h[1] - 0.2; tool('steel', H, at(box(0.115, 0.03, 0.055, 0.01), [X, h[1] - 0.045, 0]), 0); for (const w of [-1, 1]) { tool('plate2', H, at(box(0.016, 0.1, 0.045, 0.01), [X + w * 0.12, h[1] - 0.12, 0]), 0); tool('brass', H, at(drum(0.034, 0.024), [X + w * 0.125, dy, 0]), 0); }
+      tool('dark', H, at(drum(0.105, 0.098), [X, dy, 0]), 0); for (let r = 0; r < 4; r++) for (let i = 0; i < 9; i++) { const a = (i / 9) * PI * 2 + r * 0.24; tool('steel', H, at(lathe([[0, -0.01], [0.02, 0], [0.004, 0.052], [0, 0.052]]), [X - 0.072 + r * 0.048, dy + Math.cos(a) * 0.1, Math.sin(a) * 0.1], a), 0); }
+    }
+  }
+  // Sensor block: a flat slab slung low under the shell, one big lamp among several small ones, with mandibles
+  k.mod('headA', 9000, 0.0046); const hy = c[1] + 0.09, hz = 0.34, hs = 1.34, hb = (): Array<[SculptBone, number]> => [['chest', 0.7], ['head', 0.3]];
+  const H = (mat: SculptSlot, q: Prim, o: V3 = [0, 0, 0], rx = 0, ry = 0, rz = 0) => k.add(mat, hb, at(at(q, o, rx, ry, rz), [0, hy, hz], 0, 0, 0, hs), 0);
+  H('dark', box(0.115, 0.055, 0.09, 0.02), [0, 0, -0.06]); H('plate', minus(blend(0.02, box(0.175, 0.062, 0.075, 0.026), at(box(0.12, 0.03, 0.05, 0.016), [0, 0.055, -0.02])), at(box(0.15, 0.034, 0.06, 0.014), [0, -0.006, 0.07])), [0, 0, 0.035]);
+  H('dark', box(0.148, 0.032, 0.02, 0.008), [0, -0.006, 0.075]); for (const [x, y, r] of [[-0.07, -0.006, 0.034], [0.012, 0.004, 0.016], [0.06, 0.006, 0.016], [0.106, 0.004, 0.016], [0.036, -0.02, 0.009], [0.084, -0.02, 0.009]]) { H('steel', at(tor(r * 1.12, r * 0.24), [0, 0, 0], PI / 2), [x, y, 0.1]); H('glow', ell(r, r, r * 0.55), [x, y, 0.098]); }
+  H('plate2', box(0.182, 0.011, 0.08, 0.004), [0, 0.043, 0.035]);
+  for (const s of LR) { H('steel', drum(0.036, 0.024), [s * 0.165, -0.045, 0.06]); H('steel', tube([[s * 0.17, -0.045, 0.06], [s * 0.21, -0.1, 0.16], [s * 0.13, -0.13, 0.25], [s * 0.035, -0.125, 0.265]], 0.034, 0.007, 18)); for (let i = 0; i < 3; i++) H('steel', cap([s * (0.17 - i * 0.03), -0.115 - i * 0.005, 0.2 + i * 0.022], [s * (0.13 - i * 0.03), -0.115 - i * 0.005, 0.175 + i * 0.022], 0.013, 0.003)); hose(k, 'chest', [[s * 0.1, hy - 0.03, hz - 0.03], [s * 0.2, hy - 0.11, hz - 0.03], [s * 0.24, c[1] - 0.05, 0.16]], 0.018); }
+  // Engine bay, exhausts, cable winch and work lights
+  k.mod('pack', 11000, 0.005); const bz = cz - 0.44; k.add('dark', 'chest', at(box(0.17, 0.11, 0.05, 0.02), [0, cy - 0.06, bz])); for (let i = 0; i < 6; i++) k.add('steel', 'chest', at(box(0.14, 0.008, 0.012, 0.002), [0, cy - 0.14 + i * 0.032, bz - 0.052]));
+  for (const s of LR) { stack(k, [s * 0.2, cy + 0.17, cz - 0.27], 0.3, 0.042, -0.25); hose(k, 'chest', [[s * 0.15, cy - 0.12, bz], [s * 0.31, cy - 0.2, cz - 0.27], [s * 0.26, c[1] - 0.03, -0.05]], 0.024); }
+  k.add('steel', 'pelvis', at(drum(0.06, 0.09), [0, p[1] + 0.0, -0.19])); for (const w of [-0.09, 0.09]) k.add('plate2', 'pelvis', at(drum(0.082, 0.01), [w, p[1] + 0.0, -0.19])); for (let i = -4; i < 5; i++) k.add('dark', 'pelvis', at(tor(0.064, 0.009), [i * 0.018, p[1] + 0.0, -0.19], 0, 0, PI / 2));
+  k.add('plate2', 'chest', at(box(0.1, 0.034, 0.03, 0.01), [-0.25, cy + 0.35, cz + 0.14], -0.1, 0, 0.35)); for (const i of [-1, 0, 1]) k.add('glow', 'chest', at(cyl(0.022, 0.022, 0.012), [-0.25 + i * 0.058, cy + 0.35 + i * 0.021, cz + 0.172], PI / 2 - 0.1)); k.add('steel', 'chest', any(cap([0.2, cy + 0.28, cz], [0.215, cy + 0.6, cz - 0.05], 0.008, 0.005), at(ell(0.013), [0.215, cy + 0.6, cz - 0.05])));
   return k;
 }
 

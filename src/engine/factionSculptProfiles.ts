@@ -1328,7 +1328,7 @@ export function resolveFighterSculptConfig(
   // Apply Abhuman proportion overrides (when not overridden by a Brute chassis)
   if (!isBrute && abhuman) {
     if (abhuman === 'ogryn') {
-      p.heightScale = 1.32;
+      p.heightScale = 1.24;
       widthScale = 1.38;
       p.legRatio = 0.94;
       p.torsoRatio = 1.14;

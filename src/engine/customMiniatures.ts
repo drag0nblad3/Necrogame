@@ -164,9 +164,14 @@ function buildSculptedBeastBrute(
   if (!hull) return null;
   const kind = { squid: 'hover_squid', khim: 'quadruped', skut: 'insectoid' } as const;
   const rig = createEmptyCustomRig(kind[beast], true);
+  // Overall size against a 1.0 ganger; everything below is laid out at sculpt size
+  const size = { squid: 0.88, khim: 1, skut: 0.85 }[beast];
+  const frame = new THREE.Group();
+  frame.scale.setScalar(size);
+  bodyPivot.add(frame);
   const root = new THREE.Group();
   root.add(hull);
-  bodyPivot.add(root);
+  frame.add(root);
   rig.hoverBody = root;
   const joint = (part: string, at: [number, number, number], parent: THREE.Object3D, mirror = false) => {
     const pivot = new THREE.Group();
@@ -195,7 +200,7 @@ function buildSculptedBeastBrute(
       const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 8, 40), getGlowMat(0x9a6cff, 0x6d3fe0, 1.6, 0.75));
       ring.rotation.x = Math.PI / 2;
       ring.position.y = y;
-      bodyPivot.add(ring);
+      frame.add(ring);
       rig.hoverRings.push(ring);
     }
   } else if (beast === 'khim') {
@@ -223,7 +228,7 @@ function buildSculptedBeastBrute(
     weaponMountRight: mount(mx, my, mz),
     weaponMountLeft: mount(-mx, my, mz),
     customRig: rig,
-    topHeight: { squid: 1.72, khim: 1.25, skut: 1.05 }[beast],
+    topHeight: { squid: 1.72, khim: 1.25, skut: 1.05 }[beast] * size,
   };
 }
 

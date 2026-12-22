@@ -400,10 +400,13 @@ export function buildBakedRig(
   };
 
   // Role stature carries over from the roster rules; only the house build comes from the sculpt
+  // (senior ranks only stand a little taller: on the tabletop a leader's presence is mostly in the pose and gear)
+  const stature = cfg.proportions.heightScale / cfg.profile.proportions.heightScale;
+  const rank = stature > 1 ? 1 + (stature - 1) * 0.35 : stature;
   const heightScale = brute
     ? lay.build.height * (fighter.chaosSpawn ? 0.94 : 1)
     : id === house
-    ? (lay.build.height * cfg.proportions.heightScale) / cfg.profile.proportions.heightScale
+    ? lay.build.height * rank
     : cfg.proportions.heightScale;
   const config: ResolvedFighterSculptConfig = {
     ...cfg,
