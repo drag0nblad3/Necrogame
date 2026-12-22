@@ -512,6 +512,7 @@ export function toSkirmishFighter(
     telemetryActive: false,
     unbreakableMirrorActive: false,
     warpStrengthActive: false,
+    timeWarpActive: false,
     chronoSlowed: false,
     bioBoosterUsed: false,
     ablativeUsed: false,
@@ -1288,7 +1289,7 @@ export function getReachableTiles(
   const hipBonus = !isCrawl && hasSkill(fighter, 'hip_shooting') ? 1 : 0;
   const sprintBonus = !isCrawl && hasSkill(fighter, 'sprint') ? 1 : 0;
   const stimBonus = !isCrawl && fighter.stimmed ? 1 : 0;
-  const quickenBonus = !isCrawl && fighter.quickenedActive ? 2 : 0;
+  const quickenBonus = !isCrawl && (fighter.quickenedActive || fighter.timeWarpActive) ? 2 : 0;
   const levitateBonus = !isCrawl && fighter.levitatingActive ? 2 : 0;
   const slaughterBonus = !isCrawl ? Math.min(3, fighter.slaughterbornStacks || 0) : 0;
   const gravGlideBonus = !isCrawl && hasWargear(fighter, 'grav_chute') && fighter.elevation > 0 ? 1 : 0;
@@ -3402,6 +3403,7 @@ export function advanceTurnIfNeeded(state: SkirmishState): SkirmishState {
       telemetryActive: false,
       unbreakableMirrorActive: false,
       warpStrengthActive: false,
+      timeWarpActive: false,
       chronoSlowed: false,
       overseerUsedThisRound: false,
       spireKillApUsed: false,
@@ -6714,9 +6716,20 @@ function resolveShootCore(
       ) {
         resistedPin = true;
         traitNotes.push('Brute Resilience (Pin Immune)');
-      } else if (target.stimmed || hasWargear(target, 'frenzon_collar') || target.warpStrengthActive) {
+      } else if (
+        target.stimmed ||
+        hasWargear(target, 'frenzon_collar') ||
+        target.warpStrengthActive ||
+        target.timeWarpActive
+      ) {
         resistedPin = true;
-        traitNotes.push(target.warpStrengthActive ? 'Warp Strength (Pin Immune)' : 'Frenzon/Stimmed (Pin Immune)');
+        traitNotes.push(
+          target.warpStrengthActive
+            ? 'Warp Strength (Pin Immune)'
+            : target.timeWarpActive
+            ? 'Time Warp (Pin Immune)'
+            : 'Frenzon/Stimmed (Pin Immune)'
+        );
       } else if (hasBionic(target, 'lobo_chip') && d6() >= 5) {
         resistedPin = true;
         traitNotes.push('Lobo-Chip resisted Pin!');
@@ -8090,7 +8103,7 @@ function resolveMeleeExchange(
   const rainOfBlowsBonus = hasSkill(attacker, 'rain_of_blows') ? 1 : 0;
   const headbuttBonus = hasSkill(attacker, 'headbutt') ? 1 : 0;
   const arachniArmBonus = attacker.bruteVariantId === 'arachni_rig' ? 1 : 0;
-  const quickenAtkBonus = attacker.quickenedActive ? 1 : 0;
+  const quickenAtkBonus = attacker.quickenedActive || attacker.timeWarpActive ? 1 : 0;
   const warpStrAtkBonus = attacker.warpStrengthActive ? 1 : 0;
   const combatMasterBonus = hasSkill(attacker, 'combat_master') ? 1 : 0;
   const stimAtkBonus = attacker.stimmed ? 1 : 0;
@@ -9762,7 +9775,7 @@ export function executeWyrdPower(
       );
     }
 
-    // 3) Self Buffs (psychic_shroud, dark_shield, iron_arm, quickening, arachnosis, hammerhand, fire_shield, levitation, overcharge_weapon, scrambler_field, telemetry_link, unbreakable_mirror, warp_strength, precognition, psychic_assault_aura)
+    // 3) Self Buffs (psychic_shroud, dark_shield, iron_arm, quickening, arachnosis, hammerhand, fire_shield, levitation, overcharge_weapon, scrambler_field, telemetry_link, unbreakable_mirror, warp_strength, time_warp, precognition, psychic_assault_aura)
     const fighters = state.fighters.map((f) => {
       if (f.id !== casterId) return f;
       return {
@@ -9780,6 +9793,7 @@ export function executeWyrdPower(
         telemetryActive: powerId === 'telemetry_link' ? true : f.telemetryActive,
         unbreakableMirrorActive: powerId === 'unbreakable_mirror' ? true : f.unbreakableMirrorActive,
         warpStrengthActive: powerId === 'warp_strength' ? true : f.warpStrengthActive,
+        timeWarpActive: powerId === 'time_warp' ? true : f.timeWarpActive,
         aimed: powerId === 'telemetry_link' ? true : f.aimed,
         actionsRemaining: remaining,
         activated: remaining <= 0,
@@ -9799,6 +9813,7 @@ export function executeWyrdPower(
       telemetry_link: { color: 0x38bdf8, sub: '+2 HIT · IGNORES COVER/DARK' },
       unbreakable_mirror: { color: 0x818cf8, sub: 'BLOCKS 1ST HIT · +2 SAVE' },
       warp_strength: { color: 0xdc2626, sub: '+2 S · +1 ATK · PIN IMMUNE' },
+      time_warp: { color: 0x38bdf8, sub: '+2 MOVE · +1 ATK · PIN IMMUNE' },
       precognition: { color: 0x60a5fa, sub: '+2 SAVE · -2 HIT · AIMED' },
       psychic_shroud: { color: 0x818cf8, sub: choirCount > 0 ? `CHOIR +${choirCount} · -2 HIT` : '-2 TO BE HIT' },
     };

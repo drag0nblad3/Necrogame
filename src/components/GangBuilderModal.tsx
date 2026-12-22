@@ -460,7 +460,8 @@ export function GangBuilderModal({
     updateFighter(selectedFighter.id, (f) => {
       if (f.weapons.includes(weaponId)) {
         if (f.weapons.length <= 1) return f; // Must keep at least 1 weapon
-        return { ...f, weapons: f.weapons.filter((id) => id !== weaponId) };
+        // Remove a single copy: a fighter can carry a matched pair
+        return { ...f, weapons: f.weapons.filter((_, i) => i !== f.weapons.indexOf(weaponId)) };
       }
       if (f.weapons.length >= 3) {
         return { ...f, weapons: [weaponId, ...f.weapons.slice(0, 2)] };
@@ -2083,12 +2084,12 @@ export function GangBuilderModal({
                           <span className="text-[#7c8c9e]">Equipped from other lists:</span>
                           {selectedFighter.weapons
                             .filter((wid) => getItemMarketSource(draft.houseId, 'weapon', wid) !== equipSource)
-                            .map((wid) => {
+                            .map((wid, wIdx) => {
                               const w = WEAPON_CATALOG[wid];
                               const src = getItemMarketSource(draft.houseId, 'weapon', wid);
                               if (!w || src === 'restricted') return null;
                               return (
-                                <LongPressRule key={wid} reminder={getWeaponReminder(w)}>
+                                <LongPressRule key={`${wid}_${wIdx}`} reminder={getWeaponReminder(w)}>
                                   <button
                                     onClick={() => handleToggleWeapon(wid)}
                                     className="px-1.5 py-0.5 rounded bg-[#1d2733] border border-[#334155] text-white hover:border-[#f87171] flex items-center gap-1"

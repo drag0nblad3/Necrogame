@@ -1025,6 +1025,7 @@ export interface SkirmishFighter {
   telemetryActive?: boolean;
   unbreakableMirrorActive?: boolean;
   warpStrengthActive?: boolean;
+  timeWarpActive?: boolean;
   chronoSlowed?: boolean;
   bioBoosterUsed?: boolean;
   ablativeUsed?: boolean;

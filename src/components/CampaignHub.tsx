@@ -155,6 +155,7 @@ import {
   unequipWeaponToStash,
   workTurfPostBattleAction,
 } from '../game/campaignLogic';
+import { getHumanOpponentsInTurnOrder } from '../game/battleOpponents';
 import {
   loadAiDifficultyPref,
   saveAiDifficultyPref,
@@ -299,8 +300,8 @@ export function CampaignHub({
       : officerSlots.readyOfficers[0]?.id;
   const activePlayerIdx = campaign.activePlayerIndex ?? 0;
   const otherHumanPlayers = useMemo(
-    () => players.filter((p) => p.id !== activePlayer.id),
-    [players, activePlayer.id]
+    () => getHumanOpponentsInTurnOrder(campaign),
+    [campaign]
   );
 
   const modeDef = CAMPAIGN_MODES[campaign.campaignMode || 'dominion'];
@@ -531,7 +532,8 @@ export function CampaignHub({
     if (humanOwner) return humanOwner.id;
     // If territory is unclaimed or active player's own, use explicit Hot-Seat opponent selector
     if (hotseatOpponentOverride === 'ai') return null;
-    if (hotseatOpponentOverride !== 'auto') return hotseatOpponentOverride;
+    // Ignore a remembered pick once that player is the one attacking
+    if (otherHumanPlayers.some((p) => p.id === hotseatOpponentOverride)) return hotseatOpponentOverride;
     // Default in hot-seat: face the next human player in turn order!
     return otherHumanPlayers[0]?.id ?? null;
   };
@@ -1561,7 +1563,7 @@ export function CampaignHub({
                     {/* Hot-Seat Opponent Selector when territory isn't owned by another human */}
                     {hotSeat && !ownedByOtherHuman && (
                       <select
-                        value={hotseatOpponentOverride}
+                        value={chosenDefenderId ?? 'ai'}
                         onChange={(e) => setHotseatOpponentOverride(e.target.value)}
                         className="w-full h-9 px-2.5 rounded-lg bg-[#0e1114] border border-[#2a3440] text-xs text-white focus:outline-none focus:border-[#e89b2d]"
                       >
@@ -1988,12 +1990,12 @@ export function CampaignHub({
                       )}
                     </div>
                     <div className="divide-y divide-[#1d2530] rounded-xl bg-[#0f141a] border border-[#232c36]">
-                      {selectedFighter.weapons.map((wid) => {
+                      {selectedFighter.weapons.map((wid, wIdx) => {
                         const w = WEAPON_CATALOG[wid];
                         if (!w) return null;
                         return (
                           <LongPressRule
-                            key={wid}
+                            key={`${wid}_${wIdx}`}
                             as="div"
                             reminder={getWeaponReminder(w, selectedFighter.attachments)}
                             className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs cursor-help"
