@@ -60,6 +60,7 @@ function DieTile({
   rolling: boolean;
   displayVal: number;
 }) {
+  const firepowerHits = die.symbol === 'rf3' ? 3 : die.symbol === 'rf2' ? 2 : 0;
   const toneStyles = rolling
     ? 'bg-[#161d27] border-[#3b4a5e] text-[#cbd5e1]'
     : die.outcome === 'crit'
@@ -110,10 +111,10 @@ function DieTile({
           )
         ) : die.kind === 'ammo' && die.symbol === 'ammo' ? (
           <AlertTriangle className="w-4 h-4 text-[#fb923c]" />
-        ) : die.kind === 'firepower' && die.symbol === 'rf2' ? (
+        ) : die.kind === 'firepower' && firepowerHits > 0 ? (
           <div className="flex flex-col items-center leading-none">
             <Zap className="w-3.5 h-3.5 text-[#fcd34d]" />
-            <span className="font-mono-tabular text-[9px] font-bold">2x</span>
+            <span className="font-mono-tabular text-[9px] font-bold">{firepowerHits}x</span>
           </div>
         ) : die.symbol === 'auto' ? (
           <span className="font-mono-tabular text-[10px] font-bold tracking-tight">AUTO</span>
@@ -142,8 +143,8 @@ function DieTile({
               : 'FW'
             : die.kind === 'ammo' && die.symbol === 'ammo'
             ? 'JAM'
-            : die.kind === 'firepower' && die.symbol === 'rf2'
-            ? '2 HITS'
+            : die.kind === 'firepower' && firepowerHits > 0
+            ? `${firepowerHits} HITS`
             : die.note || String(die.value)}
         </span>
       )}

@@ -334,11 +334,10 @@ export function CampaignHub({
       ? selectedOfficerId
       : officerSlots.readyOfficers[0]?.id;
   const rareTrader = findRareTrader(activePlayer, effectiveOfficerId);
-  const rareTradeBonus = getRareTradeModifiers(
-    activePlayer,
-    rareTrader?.trader ?? null,
-    campaign.campaignMode || 'dominion'
-  ).reduce((sum, m) => sum + m.bonus, 0);
+  const rareTradeBonus = getRareTradeModifiers(campaign, activePlayer, rareTrader?.trader ?? null).reduce(
+    (sum, m) => sum + m.bonus,
+    0
+  );
   const activePlayerIdx = campaign.activePlayerIndex ?? 0;
   const otherHumanPlayers = useMemo(
     () => getHumanOpponentsInTurnOrder(campaign),
@@ -1794,9 +1793,9 @@ export function CampaignHub({
                             <span className="font-display font-bold text-xs sm:text-sm text-white truncate">
                               {f.name}
                             </span>
-                            {f.inRecovery && (
+                            {(f.criticalInjury || f.inRecovery) && (
                               <span className="text-[10px] font-medium text-[#f87171] whitespace-nowrap">
-                                Recovery
+                                {f.criticalInjury ? 'Critical' : 'Recovery'}
                               </span>
                             )}
                             {readyXp && (

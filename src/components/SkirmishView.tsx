@@ -915,6 +915,8 @@ export function SkirmishView({
       selectedFighter &&
       selectedFighter.condition === 'standing' &&
       selectedFighter.actionsRemaining >= 1 &&
+      !selectedFighter.onFire &&
+      !selectedFighter.webbed &&
       !fighterEngaged &&
       !selectedFighter.hipShotReady
   );
@@ -4662,7 +4664,7 @@ export function SkirmishView({
                             : 'Injured'}
                         </LongPressRule>
                         {selectedFighter.aimed && (
-                          <span className="text-[#38bdf8] font-semibold ml-1.5">· AIMED +1</span>
+                          <span className="text-[#38bdf8] font-semibold ml-1.5">· AIMED</span>
                         )}
                         {selectedFighter.onFire && (
                           <LongPressRule
@@ -5670,7 +5672,7 @@ export function SkirmishView({
                       {canRetreatNow && (
                         <button
                           onClick={handleRetreat}
-                          title={`Retreat (1 AP): Pass Initiative ${selectedFighter.stats.i}+ to disengage cleanly; fail suffers a free reaction strike`}
+                          title={`Retreat (1 AP): Pass Initiative ${selectedFighter.stats.i}+ to get away D6". Each enemy who passes Initiative strikes first. If you fail, you stay put`}
                           className="min-h-[34px] px-2.5 rounded-md bg-[#7c2d12] hover:bg-[#9a3412] border border-[#fb923c] text-[#ffedd5] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
                           <CornerUpLeft className="w-3.5 h-3.5" />
@@ -5898,7 +5900,7 @@ export function SkirmishView({
                     : 1;
                   let hint: string | null = null;
                   if (selectedFighter.webbed) {
-                    hint = 'Webbed: Entangled in silk cocoon — spend 1 AP to Struggle Free (+2 with Web Solvent), or face End-Phase escape/suffocation.';
+                    hint = 'Webbed: cannot act. At the end of the round roll an Injury die: 1–2 breaks free, 6 is Out of Action. A friend who Assists adds a die.';
                   } else if (selectedFighter.insane) {
                     hint = 'Insane: Roll D6 Madness to determine this activation (1–2 Flee, 3–4 Attack Nearest, 5–6 Act Normally).';
                   } else if (selectedFighter.blind) {
@@ -5940,6 +5942,19 @@ export function SkirmishView({
                     hint = isSmallScreen
                       ? 'White bar = Full Cover from that side · Half shield = Half Cover · Dashed = second Move'
                       : 'White bar = Full Cover from that side · Half shield = Half Cover · Cyan = Ground, Green = Lv1, Gold = Lv2 · Dashed = second Move · Can leap 1-tile gantry gaps (I check).';
+                  } else if (
+                    state.actionMode === 'shoot' &&
+                    validShootTargets.length === 0 &&
+                    canTurnNow &&
+                    effectiveSelectedWeapon &&
+                    state.fighters.some(
+                      (f) =>
+                        f.team !== selectedFighter.team &&
+                        f.condition !== 'out_of_action' &&
+                        evaluateShot(state, selectedFighter, f, effectiveSelectedWeapon).outOfArc
+                    )
+                  ) {
+                    hint = 'Nobody to shoot in front of this fighter, but there are enemies behind. Use Turn (1 AP) to face them.';
                   } else if (state.actionMode === 'shoot' && validShootTargets.length === 0 && breachableDoors.length === 0) {
                     hint = `No clear targets in ${state.pitchBlack ? 'Pitch Black 6" / ' : ''}${effectiveSelectedWeapon ? effectiveSelectedWeapon.longRange * 2 : 0}" LOS — tap an enemy to inspect blocker.`;
                   }
@@ -6002,7 +6017,7 @@ export function SkirmishView({
                           className="col-span-3 min-h-[44px] rounded-lg bg-[#0891b2] hover:bg-[#06b6d4] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
                         >
                           <Zap className="w-4 h-4" />
-                          <span>Struggle Free (1 AP)</span>
+                          <span>Struggle (ends turn)</span>
                         </button>
                       ) : selectedFighter.insane ? (
                         <button
@@ -6084,7 +6099,7 @@ export function SkirmishView({
                                 ? 'Crawl up to half-Move (1 AP)'
                                 : 'Move (1 AP)'
                             }
-                            className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                            className={`min-h-[44px] rounded-lg text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors ${
                               state.actionMode === 'move'
                                 ? 'bg-[#38bdf8] text-[#0e1114]'
                                 : 'bg-[#1c2530] hover:bg-[#253140] text-white disabled:opacity-40'
@@ -6097,7 +6112,7 @@ export function SkirmishView({
                           {canReloadSelected ? (
                             <button
                               onClick={handleReload}
-                              className="min-h-[44px] rounded-lg bg-[#b45309] hover:bg-[#d97706] text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors"
+                              className="min-h-[44px] rounded-lg bg-[#b45309] hover:bg-[#d97706] text-white text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors"
                             >
                               <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                               <span>Reload · 1</span>
@@ -6113,7 +6128,7 @@ export function SkirmishView({
                                   ? 'Unwieldy Heavy weapon requires 2 AP (unless wearing Suspensors)'
                                   : `Shoot (${shootAp} AP) · ${currentWeaponShootTargets.length} targets in LOS (2)`
                               }
-                              className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                              className={`min-h-[44px] rounded-lg text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors ${
                                 state.actionMode === 'shoot'
                                   ? 'bg-[#dc2626] text-white'
                                   : canShootNow && currentWeaponShootTargets.length > 0
@@ -6145,7 +6160,7 @@ export function SkirmishView({
                             onClick={handleAim}
                             disabled={selectedFighter.condition !== 'standing' || selectedFighter.aimed || fighterEngaged}
                             title="Aim (1 AP): +1 to Hit on next ranged shot this activation (4)"
-                            className={`min-h-[44px] rounded-lg bg-[#1c2530] hover:bg-[#253140] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                            className={`min-h-[44px] rounded-lg bg-[#1c2530] hover:bg-[#253140] disabled:opacity-40 text-white text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors ${
                               tutorialHighlight === 'aim' ? 'ring-2 ring-[#e89b2d]' : ''
                             }`}
                           >
@@ -6157,7 +6172,7 @@ export function SkirmishView({
                             <button
                               onClick={() => setMode('fight')}
                               title="Fight engaged enemy in melee (1 AP) (3)"
-                              className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                              className={`min-h-[44px] rounded-lg text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors ${
                                 state.actionMode === 'fight'
                                   ? 'bg-[#dc2626] text-white'
                                   : 'bg-[#7f1d1d] hover:bg-[#991b1b] text-white'
@@ -6175,7 +6190,7 @@ export function SkirmishView({
                                   ? 'Charge is a Double Action requiring 2 AP'
                                   : `Charge (2 AP Double) · ${availableChargeTargets.length} reachable (3)`
                               }
-                              className={`min-h-[44px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition-colors ${
+                              className={`min-h-[44px] rounded-lg text-[11px] sm:text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors ${
                                 state.actionMode === 'charge'
                                   ? 'bg-[#e89b2d] text-[#0e1114]'
                                   : canChargeNow && availableChargeTargets.length > 0
@@ -6210,7 +6225,7 @@ export function SkirmishView({
                         className={`${
                           selectedFighter.webbed ? 'col-span-2'
                             : ''
-                        } min-h-[44px] rounded-lg bg-[#182028] border border-[#2d3846] hover:bg-[#24303e] text-[#cbd5e1] text-xs font-medium flex items-center justify-center gap-1 transition-colors ${
+                        } min-h-[44px] rounded-lg bg-[#182028] border border-[#2d3846] hover:bg-[#24303e] text-[#cbd5e1] text-[11px] sm:text-xs font-medium flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-colors ${
                           tutorialHighlight === 'end' ? 'ring-2 ring-[#e89b2d]' : ''
                         }`}
                       >
@@ -6379,11 +6394,6 @@ export function SkirmishView({
                         <span className="text-xs font-semibold text-[#94a3b8]">
                           Battle Honours
                         </span>
-                        {isCampaignBattle && (
-                          <span className="text-[11px] font-mono-tabular text-[#7c8c9e]">
-                            Battle MVP +1 Bonus XP
-                          </span>
-                        )}
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         {battleAwards.map((award) => (
