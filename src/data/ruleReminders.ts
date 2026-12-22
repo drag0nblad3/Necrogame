@@ -579,6 +579,11 @@ const STATUS_REMINDERS: Record<string, RuleReminderContent> = {
     title: 'Warp Strength',
     summary: 'Dark surge grants +2 Strength, +1 Melee Attack, and Pinning immunity until next round.',
   },
+  time_warp: {
+    kind: 'Chronomancy Wyrd Buff',
+    title: 'Time Warp',
+    summary: 'Accelerated local time grants +2 Move tiles, +1 Melee Attack, and Pinning immunity until next round.',
+  },
   chrono_slowed: {
     kind: 'Chronomancy Debuff',
     title: 'Chrono-Slowed',
@@ -755,6 +760,7 @@ export function getFighterInspectionReminder(
   if (fighter.telemetryActive) statusTags.push('Telemetry');
   if (fighter.unbreakableMirrorActive) statusTags.push('Mirror');
   if (fighter.warpStrengthActive) statusTags.push('Warp Str');
+  if (fighter.timeWarpActive) statusTags.push('Time Warp');
   if (fighter.chronoSlowed) statusTags.push('Chrono-Slow');
   if (fighter.disarmed) statusTags.push('Disarmed');
   if (fighter.carryingLoot) statusTags.push('Carrying Loot');

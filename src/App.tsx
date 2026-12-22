@@ -18,6 +18,7 @@ import { BOOK_MISSIONS } from './data/missions';
 import { getHouseRuleReminder } from './data/ruleReminders';
 import { ARENAS } from './data/territories';
 import { NecromundaEngine } from './engine/NecromundaEngine';
+import { getAiEnemyParams, getHumanEnemyParams, resolveHumanDefender } from './game/battleOpponents';
 import {
   createNewCampaign,
   getActiveCampaignPlayer,
@@ -223,7 +224,6 @@ export default function App() {
       sectorName: territory.name,
     });
 
-    const players = getCampaignPlayers(campaign);
     const activePlayer = getActiveCampaignPlayer(campaign);
 
     // Inject 1-battle hired Dramatis Personae mercenary into player deployment roster
@@ -245,151 +245,42 @@ export default function App() {
         : undefined;
 
     // Determine defender: another human player (Hot-Seat PvP) OR an AI rival
-    const defenderHuman = options?.defenderPlayerId
-      ? players.find((p) => p.id === options.defenderPlayerId && p.id !== activePlayer.id)
-      : players.find((p) => p.id === territory.ownerId && p.id !== activePlayer.id);
+    const defenderHuman = resolveHumanDefender(
+      campaign,
+      territory.ownerId,
+      options?.defenderPlayerId
+    );
+    const rival =
+      campaign.rivals.find((r) => r.id === territory.ownerId) ||
+      campaign.rivals[Math.floor(Math.random() * campaign.rivals.length)];
+    if (!defenderHuman && !rival) return;
 
     const activeGuildId =
       activePlayer.guildAlliance && !activePlayer.guildAlliance.brokePact
         ? activePlayer.guildAlliance.guildId
         : null;
 
-    if (defenderHuman) {
-      const deployedDefenderRoster = defenderHuman.hiredDramatis
-        ? [...defenderHuman.roster, createDramatisFighter(defenderHuman.hiredDramatis)]
-        : defenderHuman.roster;
-      const defenderGuildId =
-        defenderHuman.guildAlliance && !defenderHuman.guildAlliance.brokePact
-          ? defenderHuman.guildAlliance.guildId
-          : null;
-
-      const skirmish = createSkirmishState({
-        arena,
-        playMode: 'hotseat',
-        playerGangId: activePlayer.id,
-        enemyGangId: defenderHuman.id,
-        playerRoster: deployedPlayerRoster,
-        enemyRoster: deployedDefenderRoster,
-        playerHouseId: activePlayer.houseId,
-        enemyHouseId: defenderHuman.houseId,
-        playerGangName: activePlayer.name,
-        enemyGangName: defenderHuman.name,
-        territoryId: territory.id,
-        territoryName: territory.name,
-        playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
-        enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, defenderHuman.id),
-        pitchBlack:
-          briefing.badzoneCondition === 'pitch_black' ||
-          territory.missionId === 'sneak_attack' ||
-          territory.id === 'sump_crossing',
-        badzoneCondition: briefing.badzoneCondition,
-        badzoneEventsEnabled: briefing.badzoneEventsEnabled,
-        playerSubPlotId: briefing.subPlotId,
-        playerHouseCards: draftedTactics,
-        selectedCrewIds,
-        stealthMode: false,
-        playerGuildAlliance: activeGuildId,
-        enemyGuildAlliance: defenderGuildId,
-        playerChaosPatron: activePlayer.chaosPatron ?? null,
-        enemyChaosPatron: defenderHuman.chaosPatron ?? null,
-        playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
-        enemyDarkRitualActive: Boolean(defenderHuman.darkRitualActive),
-        playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
-        enemyVenatorLegacy: defenderHuman.venatorLegacy ?? null,
-        playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
-        enemyOutcastArchetype: defenderHuman.outcastArchetype ?? null,
-        campaignMode: campaign.campaignMode || 'dominion',
-        playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
-        enemyDomeRunner: defenderHuman.hangersOn?.includes('dome_runner'),
-        playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
-        enemyAmmoJack: defenderHuman.hangersOn?.includes('ammo_jack'),
-        playerSlopper: activePlayer.hangersOn?.includes('slopper'),
-        enemySlopper: defenderHuman.hangersOn?.includes('slopper'),
-        playerAncestry: activePlayer.squatAncestry,
-        enemyAncestry: defenderHuman.squatAncestry,
-        playerBloodFeast: activePlayer.bloodFeastReady,
-        enemyBloodFeast: defenderHuman.bloodFeastReady,
-        activeRivalries: (campaign.rivalries || []).filter((r) => r.status === 'active'),
-      });
-      setIsCampaignBattle(true);
-      setActiveSkirmish(skirmish);
-      setScreen('skirmish');
-      return;
-    }
-
-    const rival =
-      campaign.rivals.find((r) => r.id === territory.ownerId) ||
-      campaign.rivals[Math.floor(Math.random() * campaign.rivals.length)];
-
-    if (!rival) {
-      const fallbackHuman = players.find((p) => p.id !== activePlayer.id);
-      if (!fallbackHuman) return;
-      const skirmish = createSkirmishState({
-        arena,
-        playMode: 'hotseat',
-        playerGangId: activePlayer.id,
-        enemyGangId: fallbackHuman.id,
-        playerRoster: deployedPlayerRoster,
-        enemyRoster: fallbackHuman.roster,
-        playerHouseId: activePlayer.houseId,
-        enemyHouseId: fallbackHuman.houseId,
-        playerGangName: activePlayer.name,
-        enemyGangName: fallbackHuman.name,
-        territoryId: territory.id,
-        territoryName: territory.name,
-        playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
-        enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, fallbackHuman.id),
-        pitchBlack:
-          briefing.badzoneCondition === 'pitch_black' ||
-          territory.missionId === 'sneak_attack' ||
-          territory.id === 'sump_crossing',
-        badzoneCondition: briefing.badzoneCondition,
-        badzoneEventsEnabled: briefing.badzoneEventsEnabled,
-        playerSubPlotId: briefing.subPlotId,
-        playerHouseCards: draftedTactics,
-        selectedCrewIds,
-        stealthMode: false,
-        playerGuildAlliance: activeGuildId,
-        playerChaosPatron: activePlayer.chaosPatron ?? null,
-        playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
-        playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
-        playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
-        enemyOutcastArchetype: fallbackHuman.outcastArchetype ?? null,
-        campaignMode: campaign.campaignMode || 'dominion',
-        playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
-        enemyDomeRunner: fallbackHuman.hangersOn?.includes('dome_runner'),
-        playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
-        enemyAmmoJack: fallbackHuman.hangersOn?.includes('ammo_jack'),
-        playerSlopper: activePlayer.hangersOn?.includes('slopper'),
-        enemySlopper: fallbackHuman.hangersOn?.includes('slopper'),
-        playerAncestry: activePlayer.squatAncestry,
-        enemyAncestry: fallbackHuman.squatAncestry,
-        playerBloodFeast: activePlayer.bloodFeastReady,
-        enemyBloodFeast: fallbackHuman.bloodFeastReady,
-        activeRivalries: (campaign.rivalries || []).filter((r) => r.status === 'active'),
-      });
-      setIsCampaignBattle(true);
-      setActiveSkirmish(skirmish);
-      setScreen('skirmish');
-      return;
-    }
-
     const skirmish = createSkirmishState({
       arena,
-      playMode: 'solo',
-      aiDifficulty: options?.aiDifficulty || loadAiDifficultyPref(),
+      ...(defenderHuman
+        ? {
+            playMode: 'hotseat' as const,
+            stealthMode: false,
+            ...getHumanEnemyParams(campaign, defenderHuman),
+          }
+        : {
+            playMode: 'solo' as const,
+            aiDifficulty: options?.aiDifficulty || loadAiDifficultyPref(),
+            stealthMode: briefing.stealthMode,
+            ...getAiEnemyParams(campaign, rival),
+          }),
       playerGangId: activePlayer.id,
-      enemyGangId: rival.id,
       playerRoster: deployedPlayerRoster,
-      enemyRoster: rival.fighters,
       playerHouseId: activePlayer.houseId,
-      enemyHouseId: rival.houseId,
       playerGangName: activePlayer.name,
-      enemyGangName: rival.name,
       territoryId: territory.id,
       territoryName: territory.name,
       playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
-      enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, rival.id),
       pitchBlack:
         briefing.badzoneCondition === 'pitch_black' ||
         territory.missionId === 'sneak_attack' ||
@@ -399,16 +290,11 @@ export default function App() {
       playerSubPlotId: briefing.subPlotId,
       playerHouseCards: draftedTactics,
       selectedCrewIds,
-      stealthMode: briefing.stealthMode,
       playerGuildAlliance: activeGuildId,
       playerChaosPatron: activePlayer.chaosPatron ?? null,
       playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
       playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
       playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
-      enemyOutcastArchetype:
-        rival.houseId === 'outcasts'
-          ? rival.fighters.find((f) => f.role === 'Leader')?.outcastArchetype || 'survivor'
-          : null,
       campaignMode: campaign.campaignMode || 'dominion',
       playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
       playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
@@ -438,11 +324,17 @@ export default function App() {
     const captorHuman = players.find((p) => p.id === record.capturedById);
     const captorRival = campaign.rivals.find((r) => r.id === record.capturedById);
 
-    const enemyRoster = captorHuman
-      ? captorHuman.roster
-      : captorRival
-      ? captorRival.fighters
-      : createStarterRoster(record.capturedByHouseId);
+    const enemyParams = captorHuman
+      ? getHumanEnemyParams(campaign, captorHuman)
+      : getAiEnemyParams(
+          campaign,
+          captorRival || {
+            id: record.capturedById,
+            name: record.capturedByName,
+            houseId: record.capturedByHouseId,
+            fighters: createStarterRoster(record.capturedByHouseId),
+          }
+        );
 
     const deployedPlayerRoster = activePlayer.hiredDramatis
       ? [...activePlayer.roster, createDramatisFighter(activePlayer.hiredDramatis)]
@@ -454,19 +346,15 @@ export default function App() {
 
     const skirmish = createSkirmishState({
       arena,
+      ...enemyParams,
       playMode: captorHuman ? 'hotseat' : 'solo',
       aiDifficulty: loadAiDifficultyPref(),
       playerGangId: activePlayer.id,
-      enemyGangId: record.capturedById,
       playerRoster: deployedPlayerRoster,
-      enemyRoster,
       playerHouseId: activePlayer.houseId,
-      enemyHouseId: record.capturedByHouseId,
       playerGangName: activePlayer.name,
-      enemyGangName: record.capturedByName,
       territoryName: `Rescue ${record.fighter.name}`,
       playerTerritoryBoons: getGangOwnedTerritoryIds(campaign, activePlayer.id),
-      enemyTerritoryBoons: getGangOwnedTerritoryIds(campaign, record.capturedById),
       rescueFighterId: record.fighter.id,
       rescueFighter: record.fighter,
       pitchBlack: true,
@@ -477,18 +365,12 @@ export default function App() {
       playerDarkRitualActive: Boolean(activePlayer.darkRitualActive),
       playerVenatorLegacy: activePlayer.venatorLegacy ?? null,
       playerOutcastArchetype: activePlayer.outcastArchetype ?? null,
-      enemyOutcastArchetype: captorHuman?.outcastArchetype ?? null,
       campaignMode: campaign.campaignMode || 'dominion',
       playerDomeRunner: activePlayer.hangersOn?.includes('dome_runner'),
-      enemyDomeRunner: captorHuman?.hangersOn?.includes('dome_runner'),
       playerAmmoJack: activePlayer.hangersOn?.includes('ammo_jack'),
-      enemyAmmoJack: captorHuman?.hangersOn?.includes('ammo_jack'),
       playerSlopper: activePlayer.hangersOn?.includes('slopper'),
-      enemySlopper: captorHuman?.hangersOn?.includes('slopper'),
       playerAncestry: activePlayer.squatAncestry,
-      enemyAncestry: captorHuman?.squatAncestry,
       playerBloodFeast: activePlayer.bloodFeastReady,
-      enemyBloodFeast: captorHuman?.bloodFeastReady,
       activeRivalries: (campaign.rivalries || []).filter((r) => r.status === 'active'),
     });
 
@@ -789,11 +671,12 @@ export default function App() {
 
       {pendingBriefing && campaign && (() => {
         const activePlayer = getActiveCampaignPlayer(campaign);
-        const players = getCampaignPlayers(campaign);
         const terr = pendingBriefing.territory;
-        const defenderHuman = pendingBriefing.options?.defenderPlayerId
-          ? players.find((p) => p.id === pendingBriefing.options?.defenderPlayerId && p.id !== activePlayer.id)
-          : players.find((p) => p.id === terr.ownerId && p.id !== activePlayer.id);
+        const defenderHuman = resolveHumanDefender(
+          campaign,
+          terr.ownerId,
+          pendingBriefing.options?.defenderPlayerId
+        );
         const rival =
           campaign.rivals.find((r) => r.id === terr.ownerId) || campaign.rivals[0];
         const enemyHouseId = defenderHuman?.houseId || rival?.houseId || 'orlock';

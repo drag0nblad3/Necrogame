@@ -2295,7 +2295,8 @@ export function unequipWeaponToStash(
       f.id === fighterId
         ? {
             ...f,
-            weapons: f.weapons.filter((w) => w !== weaponId),
+            // Remove a single copy: a fighter can carry a matched pair
+            weapons: f.weapons.filter((_, i) => i !== f.weapons.indexOf(weaponId)),
             cost: Math.max(20, f.cost - wCost),
           }
         : f
@@ -3069,7 +3070,7 @@ export function hireHangerOnOrMerc(campaign: CampaignState, hangerId: HangerOnId
         ? ['power_fist', 'chainaxe']
         : isBounty
         ? ['boltgun', 'power_sword']
-        : ['autogun', 'stub_gun'],
+        : ['autopistol', 'autopistol'],
       isPitSlave ? 'Pit Slave Gladiator' : isBounty ? 'Bounty Hunter' : 'Hive Scum',
       isPitSlave ? 'mesh_armor' : undefined
     );

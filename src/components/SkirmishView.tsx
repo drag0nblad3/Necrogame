@@ -4616,6 +4616,14 @@ export function SkirmishView({
                             · WARP STR
                           </LongPressRule>
                         )}
+                        {selectedFighter.timeWarpActive && (
+                          <LongPressRule
+                            reminder={getStatusReminder('time_warp')}
+                            className="text-[#38bdf8] font-semibold ml-1.5 cursor-help"
+                          >
+                            · TIME WARP
+                          </LongPressRule>
+                        )}
                         {selectedFighter.chronoSlowed && (
                           <LongPressRule
                             reminder={getStatusReminder('chrono_slowed')}
@@ -5125,7 +5133,10 @@ export function SkirmishView({
                 {/* Row 2: Weapon Selector, Compact Firing/Melee Mode Toggles & Contextual Quick Targets */}
                 {isPlayerControl && selectedFighter && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                    {selectedFighter.weapons.map((w) => {
+                    {selectedFighter.weapons.map((w, wIdx) => {
+                      // A matched pair (e.g. dual autopistols) shares one button
+                      if (selectedFighter.weapons.findIndex((o) => o.id === w.id) !== wIdx) return null;
+                      const copies = selectedFighter.weapons.filter((o) => o.id === w.id).length;
                       const active = w.id === selectedFighter.selectedWeaponId;
                       const activeMode = getWeaponMode(selectedFighter, w.id);
                       const effW = getEffectiveWeapon(selectedFighter, w);
@@ -5163,7 +5174,7 @@ export function SkirmishView({
                                   : 'bg-[#161c24] border-[#252f3b] text-[#94a3b8] hover:text-white'
                               }`}
                             >
-                              <span>{w.name}</span>
+                              <span>{copies > 1 ? `${w.name} ×${copies}` : w.name}</span>
                               {spent ? (
                                 <span className="text-[#f87171] font-mono-tabular ml-1">· SPENT</span>
                               ) : jammed ? (
@@ -5228,7 +5239,8 @@ export function SkirmishView({
                         title="Choose active melee weapon or Split Attacks across 2 weapons (+1A Dual-Wield)"
                       >
                         <Swords className="w-3 h-3 text-[#c084fc] mx-1 shrink-0" />
-                        {fighterMeleeWeapons.slice(0, 3).map((mw) => {
+                        {fighterMeleeWeapons.slice(0, 3).map((mw, mwIdx) => {
+                          if (fighterMeleeWeapons.findIndex((o) => o.id === mw.id) !== mwIdx) return null;
                           const isSelectedMelee = activeMeleeWeapon?.id === mw.id;
                           return (
                             <button
