@@ -6,8 +6,8 @@ import {
   SpyrerRigId,
 } from '../data/equipmentLists';
 import { createFighter, createStarterRoster, getDefaultGangName, HOUSE_LIST, HOUSES } from '../data/houses';
-import { canRoleEquipWeapon } from '../data/rules';
-import { SKILL_CATALOG } from '../data/skills';
+import { canRoleEquipWeapon, getRecruitLimitReason } from '../data/rules';
+import { getAvailableSkillsForHouse, getSkillXpCost, SKILL_CATALOG } from '../data/skills';
 import { createInitialTerritories } from '../data/territories';
 import {
   BIONICS_CATALOG,
@@ -19,8 +19,16 @@ import {
   WARGEAR_CATALOG,
   WEAPON_ATTACHMENTS,
 } from '../data/wargear';
-import { ARMOR_CATALOG, WEAPON_CATALOG } from '../data/weapons';
+import { ARMOR_CATALOG, getWeaponSlots, hasWeaponSpace, MAX_WEAPON_SLOTS, WEAPON_CATALOG } from '../data/weapons';
 import { computeBattleAwards, getFighterStats } from './battleAwards';
+import { getIntelligence, getWillpower } from './characteristics';
+import {
+  applyInjuryStats,
+  applyLastingInjury,
+  hasOldBattleWound,
+  rollD66LastingInjury,
+  rollMinorLastingInjury,
+} from './lastingInjuries';
 import {
   ABHUMAN_LINEAGES,
   ALLIANCE_CATEGORY_META,
@@ -48,6 +56,7 @@ import {
 } from '../data/geneSmithing';
 import {
   AbhumanLineageId,
+  AdvanceStat,
   BattleAward,
   BionicId,
   BruteVariantId,
@@ -79,6 +88,7 @@ import {
   RivalGang,
   SavedGang,
   SkillId,
+  SkillTreeId,
   SkirmishState,
   SquatAncestryId,
   Territory,
@@ -89,213 +99,6 @@ import {
 import { cloneRosterForBattle, upsertSavedGang } from './customGangs';
 
 const STORAGE_KEY = 'underhive_dominion_campaign_v1';
-
-interface D66InjuryEntry {
-  min: number;
-  max: number;
-  injury: LastingInjury;
-}
-
-export const D66_LASTING_INJURY_TABLE: D66InjuryEntry[] = [
-  {
-    min: 11,
-    max: 11,
-    injury: {
-      id: 'lesson_learned',
-      name: 'Lesson Learned',
-      d66Range: '11',
-      effect: 'Survived and learned from the ordeal (+2 XP, full recovery).',
-      xpBonus: 2,
-    },
-  },
-  {
-    min: 12,
-    max: 26,
-    injury: {
-      id: 'out_cold',
-      name: 'Out Cold',
-      d66Range: '12–26',
-      effect: 'Full recovery — no lasting harm.',
-    },
-  },
-  {
-    min: 31,
-    max: 42,
-    injury: {
-      id: 'convalescence',
-      name: 'Convalescence',
-      d66Range: '31–42',
-      effect: 'Battered & bruised — misses next skirmish in Recovery.',
-      inRecovery: true,
-    },
-  },
-  {
-    min: 43,
-    max: 45,
-    injury: {
-      id: 'old_battle_wound',
-      name: 'Old Battle Wound',
-      d66Range: '43–45',
-      effect: 'Nagging trauma — enters Recovery before next battle.',
-      inRecovery: true,
-    },
-  },
-  {
-    min: 46,
-    max: 46,
-    injury: {
-      id: 'impressive_scars',
-      name: 'Impressive Scars',
-      d66Range: '46',
-      effect: 'Survived a brutal blow (+1 Cool bonus, full recovery).',
-      statPenalty: { cl: -1 },
-    },
-  },
-  {
-    min: 51,
-    max: 51,
-    injury: {
-      id: 'partially_deafened',
-      name: 'Partially Deafened',
-      d66Range: '51',
-      effect: 'Ringing ears — -1 Leadership penalty & enters Recovery.',
-      statPenalty: { ld: 1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 52,
-    max: 52,
-    injury: {
-      id: 'humiliated',
-      name: 'Humiliated',
-      d66Range: '52',
-      effect: 'Shaken pride — -1 Cool penalty & enters Recovery.',
-      statPenalty: { cl: 1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 53,
-    max: 53,
-    injury: {
-      id: 'eye_injury',
-      name: 'Eye Injury',
-      d66Range: '53',
-      effect: 'Damaged optic — -1 Ballistic Skill & enters Recovery.',
-      statPenalty: { bs: 1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 54,
-    max: 54,
-    injury: {
-      id: 'hand_injury',
-      name: 'Hand Injury',
-      d66Range: '54',
-      effect: 'Mangled grip — -1 Weapon Skill & enters Recovery.',
-      statPenalty: { ws: 1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 55,
-    max: 55,
-    injury: {
-      id: 'hobbled',
-      name: 'Hobbled',
-      d66Range: '55',
-      effect: 'Shattered knee — -1 Movement & enters Recovery.',
-      statPenalty: { m: -1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 56,
-    max: 56,
-    injury: {
-      id: 'spinal_injury',
-      name: 'Spinal Injury',
-      d66Range: '56',
-      effect: 'Cracked vertebrae — -1 Strength & enters Recovery.',
-      statPenalty: { s: -1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 61,
-    max: 61,
-    injury: {
-      id: 'enfeebled',
-      name: 'Enfeebled',
-      d66Range: '61',
-      effect: 'Weakened frame — -1 Toughness & enters Recovery.',
-      statPenalty: { t: -1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 62,
-    max: 62,
-    injury: {
-      id: 'head_injury',
-      name: 'Head Injury',
-      d66Range: '62',
-      effect: 'Severe concussion — -1 Initiative & enters Recovery.',
-      statPenalty: { i: 1 },
-      inRecovery: true,
-    },
-  },
-  {
-    min: 63,
-    max: 63,
-    injury: {
-      id: 'bitter_enmity',
-      name: 'Bitter Enmity',
-      d66Range: '63',
-      effect: 'Swore vengeance against the rival gang (+1 Cool, full recovery).',
-      statPenalty: { cl: -1 },
-      bitterEnmity: true,
-    },
-  },
-  {
-    min: 64,
-    max: 65,
-    injury: {
-      id: 'critical_injury',
-      name: 'Critical Injury',
-      d66Range: '64–65',
-      effect: 'Life-threatening trauma — pay Medical Escort to stabilize or fighter will succumb!',
-      inRecovery: true,
-      criticalInjury: true,
-    },
-  },
-  {
-    min: 66,
-    max: 66,
-    injury: {
-      id: 'memorable_death',
-      name: 'Memorable Death',
-      d66Range: '66',
-      effect: 'Slain outright in the underhive — gear salvaged to Gang Stash.',
-      memorableDeath: true,
-    },
-  },
-];
-
-function rollD66LastingInjury(): LastingInjury {
-  const tens = Math.floor(Math.random() * 6) + 1;
-  const ones = Math.floor(Math.random() * 6) + 1;
-  const roll = tens * 10 + ones;
-  const entry =
-    D66_LASTING_INJURY_TABLE.find((e) => roll >= e.min && roll <= e.max) ||
-    D66_LASTING_INJURY_TABLE[1];
-  return {
-    ...entry.injury,
-    d66Roll: roll,
-  };
-}
 
 export function computeGangRating(roster: Fighter[]): number {
   return roster.reduce((sum, f) => sum + f.cost + f.advances * 20, 0);
@@ -333,6 +136,7 @@ export function getCampaignPlayers(campaign: CampaignState): CampaignPlayerGang[
       houseFavoursUsedCycle: campaign.houseFavoursUsedCycle ?? 0,
       dataCrystals: campaign.dataCrystals ?? 0,
       postBattleActionsUsed: campaign.postBattleActionsUsed || {},
+      savvyTraderUsed: campaign.savvyTraderUsed ?? false,
     },
   ];
 }
@@ -365,7 +169,7 @@ function syncActivePlayerToRoot(campaign: CampaignState): CampaignState {
     stashWeapons: active.stashWeapons || [],
     capturedFighters: active.capturedFighters || [],
     enemyCaptives: active.enemyCaptives || [],
-    rareTradeRoll: active.rareTradeRoll ?? campaign.rareTradeRoll ?? 9,
+    rareTradeRoll: active.rareTradeRoll ?? campaign.rareTradeRoll ?? NO_RARE_TRADE_SCORE,
     hangersOn: active.hangersOn || campaign.hangersOn || [],
     campaignMode: campaign.campaignMode || 'dominion',
     underhellsThreat: campaign.underhellsThreat ?? (campaign.campaignMode === 'underhells' ? 1 : 0),
@@ -384,6 +188,7 @@ function syncActivePlayerToRoot(campaign: CampaignState): CampaignState {
     houseFavoursUsedCycle: active.houseFavoursUsedCycle ?? 0,
     dataCrystals: active.dataCrystals ?? 0,
     postBattleActionsUsed: active.postBattleActionsUsed || {},
+    savvyTraderUsed: active.savvyTraderUsed ?? false,
   };
 }
 
@@ -475,13 +280,6 @@ export function getTradingPostDiscount(campaign: CampaignState, gangId: string):
   if (gang?.guildAlliance && !gang.guildAlliance.brokePact && gang.guildAlliance.guildId === 'coin_guild') {
     disc = Math.min(0.35, disc + 0.15);
   }
-  if (
-    gang?.roster.some(
-      (f) => !f.inRecovery && (f.skills.includes('savvy_trader') || hasGeneSmithUpgrade(f, 'guild_taught_savant'))
-    )
-  ) {
-    disc = Math.min(0.35, disc + 0.15);
-  }
   if (gang?.hangersOn?.includes('bullet_merchant')) {
     disc = Math.min(0.35, disc + 0.1);
   }
@@ -489,6 +287,22 @@ export function getTradingPostDiscount(campaign: CampaignState, gangId: string):
     disc = Math.min(0.35, disc + 0.05);
   }
   return disc;
+}
+
+const SAVVY_TRADER_CREDITS = 20;
+
+function findSavvyTrader(gang: CampaignPlayerGang): Fighter | undefined {
+  return gang.roster.find(
+    (f) => !f.inRecovery && (f.skills.includes('savvy_trader') || hasGeneSmithUpgrade(f, 'guild_taught_savant'))
+  );
+}
+
+/** Pays for one item, which uses up Savvy Trader's discount until after the next battle. */
+function payForItem(gang: CampaignPlayerGang, price: number): Pick<CampaignPlayerGang, 'credits' | 'savvyTraderUsed'> {
+  return {
+    credits: gang.credits - price,
+    savvyTraderUsed: gang.savvyTraderUsed || Boolean(price > 0 && findSavvyTrader(gang)),
+  };
 }
 
 export function computeItemPriceBreakdown(
@@ -531,19 +345,6 @@ export function computeItemPriceBreakdown(
       label: 'Mercator Gelt (Coin Guild)',
       effect: '-15%',
       detail: 'Active Guild Alliance grants merchant-tier discounts.',
-    });
-  }
-
-  const savvyFighter = gang?.roster.find(
-    (f) => !f.inRecovery && (f.skills.includes('savvy_trader') || hasGeneSmithUpgrade(f, 'guild_taught_savant'))
-  );
-  if (savvyFighter) {
-    const isSavant = !savvyFighter.skills.includes('savvy_trader');
-    rawPoolPct += 0.15;
-    reasons.push({
-      label: isSavant ? `Guild-Taught Savant (${savvyFighter.name})` : `Savvy Trader (${savvyFighter.name})`,
-      effect: '-15%',
-      detail: 'Standing fighter haggles down equipment purchase costs.',
     });
   }
 
@@ -681,6 +482,18 @@ export function computeItemPriceBreakdown(
     });
   }
 
+  // Savvy Trader: 20 credits off one item between battles
+  const savvyFighter = gang && !gang.savvyTraderUsed ? findSavvyTrader(gang) : undefined;
+  if (savvyFighter && price > 5) {
+    price = Math.max(5, price - SAVVY_TRADER_CREDITS);
+    const isSavant = !savvyFighter.skills.includes('savvy_trader');
+    reasons.push({
+      label: isSavant ? `Guild-Taught Savant (${savvyFighter.name})` : `Savvy Trader (${savvyFighter.name})`,
+      effect: `-${SAVVY_TRADER_CREDITS} Cr`,
+      detail: 'Haggles 20 credits off the first item bought after each battle.',
+    });
+  }
+
   const finalCost = Math.min(baseCost, Math.max(5, price));
   const totalSaved = Math.max(0, baseCost - finalCost);
   const percentOff = baseCost > 0 && totalSaved > 0 ? Math.round((totalSaved / baseCost) * 100) : 0;
@@ -749,7 +562,7 @@ export function computeChemPriceBreakdown(
 export function computeMedicalPriceBreakdown(
   campaign: CampaignState,
   gangId: string,
-  baseCost = 30
+  baseCost: number
 ): PriceBreakdown {
   const gang = getCampaignPlayers(campaign).find((p) => p.id === gangId);
   const owned = getGangOwnedTerritoryIds(campaign, gangId);
@@ -760,7 +573,7 @@ export function computeMedicalPriceBreakdown(
     reasons.push({
       label: 'Rogue Doc Clinic (Territory)',
       effect: 'Free',
-      detail: 'Controlled clinic treats recovering fighters at no cost.',
+      detail: 'Controlled clinic treats injured fighters at no cost.',
     });
   }
   if (gang?.hangersOn?.includes('rogue_doc')) {
@@ -774,7 +587,7 @@ export function computeMedicalPriceBreakdown(
     reasons.push({
       label: 'Water Guild Alliance',
       effect: 'Free',
-      detail: 'Allied guild med-bay waives Rogue Doc treatment fees.',
+      detail: 'Allied guild med-bay waives the Doc’s fees.',
     });
   }
   if (activeGuild === 'house_koiron') {
@@ -801,19 +614,17 @@ export function computeMedicalPriceBreakdown(
     reasons.push({
       label: 'Chem Pit Territory',
       effect: '-15 Cr',
-      detail: 'Local stimms and chems halve street Doc fees.',
+      detail: 'Local stimms and chems lower the Doc’s fee.',
     });
   }
 
   const medFighter = gang?.roster.find(
-    (f) => !f.inRecovery && (f.skills.includes('medicae') || f.wargear?.includes('medicae_kit'))
+    (f) => !f.inRecovery && f.wargear?.includes('medicae_kit')
   );
   if (medFighter) {
     flatOff += 15;
     reasons.push({
-      label: medFighter.skills.includes('medicae')
-        ? `Medicae Skill (${medFighter.name})`
-        : `Medicae Kit (${medFighter.name})`,
+      label: `Medicae Kit (${medFighter.name})`,
       effect: '-15 Cr',
       detail: 'Field triage cuts medical treatment costs by 15 Cr.',
     });
@@ -831,8 +642,9 @@ export function computeMedicalPriceBreakdown(
   };
 }
 
-export function getRogueDocCost(campaign: CampaignState, gangId: string): number {
-  return computeMedicalPriceBreakdown(campaign, gangId).finalCost;
+/** A Camp Doc, a clinic or a patron can put a recovering fighter back on their feet. Otherwise they rest. */
+export function hasFreeTreatment(campaign: CampaignState, gangId: string): boolean {
+  return computeMedicalPriceBreakdown(campaign, gangId, 100).finalCost === 0;
 }
 
 export function getJuveDiscount(campaign: CampaignState, gangId: string): number {
@@ -967,35 +779,50 @@ export function computeRecruitPriceBreakdown(
   };
 }
 
-export function computeRareTradeRoll(gang: CampaignPlayerGang, campaignMode: CampaignMode = 'dominion'): number {
-  const officers = gang.roster.filter((f) => f.role === 'Leader' || f.role === 'Champion').length;
-  const roll = Math.floor(Math.random() * 6) + 1 + Math.floor(Math.random() * 6) + 1;
-  const outlawBonus = gang.alignment === 'outlaw' ? 2 : 0;
-  const coinGuildBonus =
-    gang.guildAlliance && !gang.guildAlliance.brokePact && gang.guildAlliance.guildId === 'coin_guild' ? 2 : 0;
-  const coldTradersBonus =
-    gang.guildAlliance && !gang.guildAlliance.brokePact && gang.guildAlliance.guildId === 'cold_traders' ? 3 : 0;
-  const agitatorBonus = gang.hangersOn?.includes('agitator') ? 1 : 0;
-  const scabberBonus = gang.hangersOn?.includes('scabber') ? 2 : 0;
-  const whisperBonus = gang.hangersOn?.includes('whisper_merchant') ? 1 : 0;
-  const watcherBonus = gang.hangersOn?.includes('hive_watcher') ? 1 : 0;
-  const connectedBonus = gang.roster.filter((f) => !f.inRecovery && f.skills.includes('connected')).length * 2;
-  const lawMisruleBonus = campaignMode === 'law_and_misrule' ? 1 : 0;
-  return (
-    roll +
-    gang.reputation +
-    officers +
-    outlawBonus +
-    coinGuildBonus +
-    coldTradersBonus +
-    agitatorBonus +
-    scabberBonus +
-    whisperBonus +
-    watcherBonus +
-    connectedBonus +
-    lawMisruleBonus
-  );
+/** Score before anyone goes trading: enough for Common gear only. */
+export const NO_RARE_TRADE_SCORE = 9;
+
+export interface RareTradeModifier {
+  label: string;
+  bonus: number;
 }
+
+/** Bonuses to the 2D6 rare trade roll. */
+export function getRareTradeModifiers(
+  gang: CampaignPlayerGang,
+  trader: Fighter | null,
+  campaignMode: CampaignMode = 'dominion'
+): RareTradeModifier[] {
+  const guild = gang.guildAlliance && !gang.guildAlliance.brokePact ? gang.guildAlliance.guildId : null;
+  const usedActions = gang.postBattleActionsUsed || {};
+  const otherTraders = Object.keys(usedActions).filter(
+    (key) => key !== trader?.id && usedActions[key].startsWith(RARE_TRADE_LABEL)
+  ).length;
+  const mods: RareTradeModifier[] = [
+    { label: 'Reputation over 10', bonus: gang.reputation > 10 ? 1 : 0 },
+    { label: 'Other fighters trading', bonus: otherTraders },
+    { label: 'Savvy Trader', bonus: trader?.skills.includes('savvy_trader') ? 1 : 0 },
+    { label: 'Coin Guild', bonus: guild === 'coin_guild' ? 1 : 0 },
+    { label: 'Cold Traders', bonus: guild === 'cold_traders' ? 1 : 0 },
+    { label: 'Scabber', bonus: gang.hangersOn?.includes('scabber') ? 1 : 0 },
+    { label: 'Agitator', bonus: gang.hangersOn?.includes('agitator') ? 1 : 0 },
+    { label: 'Law & Misrule', bonus: campaignMode === 'law_and_misrule' ? 1 : 0 },
+  ];
+  return mods.filter((m) => m.bonus > 0);
+}
+
+const RARE_TRADE_LABEL = 'Seek Rare Trade';
+
+export function computeRareTradeRoll(
+  gang: CampaignPlayerGang,
+  trader: Fighter | null,
+  campaignMode: CampaignMode = 'dominion'
+): number {
+  const bonus = getRareTradeModifiers(gang, trader, campaignMode).reduce((sum, m) => sum + m.bonus, 0);
+  return rollDie(6) + rollDie(6) + bonus;
+}
+
+const rollDie = (sides: number) => Math.floor(Math.random() * sides) + 1;
 
 function updatePlayerGang(
   campaign: CampaignState,
@@ -1013,6 +840,9 @@ export function setActiveCampaignPlayer(campaign: CampaignState, playerIndex: nu
   saveCampaign(next);
   return next;
 }
+
+/** A new gang is built from 1,000 credits. Whatever is left over goes into the campaign. */
+export const FOUNDING_CREDITS = 1000;
 
 export interface CampaignPlayerSetup {
   houseId: HouseId;
@@ -1066,13 +896,13 @@ export function createNewCampaign(
       id: idx === 0 ? 'player' : `player_${idx + 1}`,
       name: setup.gangName?.trim() || getDefaultGangName(setup.houseId),
       houseId: setup.houseId,
-      credits: 165,
-      reputation: 3,
+      credits: Math.max(0, FOUNDING_CREDITS - roster.reduce((sum, f) => sum + f.cost, 0)),
+      reputation: 1,
       battlesFought: 0,
       battlesWon: 0,
       roster,
       stashWeapons: [],
-      rareTradeRoll: campaignMode === 'law_and_misrule' ? 10 : 9,
+      rareTradeRoll: NO_RARE_TRADE_SCORE,
       hangersOn: [],
       alignment: setup.houseId === 'chaos_helot' || setup.houseId === 'outcasts' ? 'outlaw' : 'law_abiding',
       meatStash: 0,
@@ -1197,6 +1027,11 @@ export function clearSavedCampaign() {
   }
 }
 
+/** A Captured fighter still slips away on a 4+ if their gang won, or a 6 if it lost. Webbed fighters take -2. */
+function escapesCapture(ownGangWon: boolean, webbed: boolean, captorBonus: number): boolean {
+  return rollDie(6) - (webbed ? 2 : 0) - captorBonus >= (ownGangWon ? 4 : 6);
+}
+
 // Helper to resolve post-battle XP, Injuries, and Income for a single human gang
 function resolveSingleHumanGangPostBattle(params: {
   gang: CampaignPlayerGang;
@@ -1233,10 +1068,11 @@ function resolveSingleHumanGangPostBattle(params: {
     (sf) => sf.team !== team && sf.condition === 'out_of_action'
   ).length;
   const totalOoaCount = skirmish.fighters.filter((sf) => sf.condition === 'out_of_action').length;
-  const survivingFixers = skirmish.fighters.filter(
+  const fixers = skirmish.fighters.filter(
     (sf) => sf.team === team && sf.condition !== 'out_of_action' && sf.skills.includes('fixer')
   ).length;
-  const fixerCredits = survivingFixers * 25;
+  let fixerCredits = 0;
+  for (let i = 0; i < fixers; i++) fixerCredits += rollDie(3) * 10;
   const cadaverCredits = hasCadaverMerchant ? totalOoaCount * 15 : 0;
   const whisperCredits = hasWhisperMerchant ? 15 : 0;
   const watcherCredits = hasHiveWatcher ? 15 : 0;
@@ -1284,7 +1120,7 @@ function resolveSingleHumanGangPostBattle(params: {
     (sf) =>
       sf.team === team &&
       sf.condition !== 'out_of_action' &&
-      (sf.skills.includes('medicae') || sf.wargear?.includes('medicae_kit'))
+      sf.wargear?.includes('medicae_kit')
   );
 
   if (nextGuildAlliance && !nextGuildAlliance.brokePact) {
@@ -1430,16 +1266,23 @@ function resolveSingleHumanGangPostBattle(params: {
     }
   }
 
-  // Victory Enemy Capture: chance to take an enemy OOA non-Leader fighter captive to sell to Guilders!
-  if (won && nextEnemyCaptives.length < 3) {
-    const enemyOoaCandidates = skirmish.fighters.filter(
-      (sf) => sf.team !== team && sf.condition === 'out_of_action' && sf.role !== 'Leader'
+  // Enemies taken Out of Action roll on the same Lasting Injury table: Captured is 2 results in 36.
+  // A fighter who left the board alive rolls nothing.
+  if (nextEnemyCaptives.length < 3) {
+    const captorBonus = gang.houseId === 'enforcers' || nextGuildAlliance?.guildId === 'slave_guild' ? 1 : 0;
+    const taken = skirmish.fighters.find(
+      (sf) =>
+        sf.team !== team &&
+        sf.condition === 'out_of_action' &&
+        !sf.fled &&
+        rollD66LastingInjury().captured &&
+        !escapesCapture(!won, Boolean(sf.webbed), captorBonus)
     );
-    const playerCaptureChance = gang.houseId === 'enforcers' ? 0.55 : 0.35;
-    if (enemyOoaCandidates.length > 0 && Math.random() < playerCaptureChance) {
-      const taken = enemyOoaCandidates[Math.floor(Math.random() * enemyOoaCandidates.length)];
+    if (taken) {
       const baseRoleCost =
-        taken.role === 'Champion' || taken.role === 'Brute'
+        taken.role === 'Leader'
+          ? 130
+          : taken.role === 'Champion' || taken.role === 'Brute'
           ? 110
           : taken.role === 'Specialist'
           ? 80
@@ -1475,14 +1318,35 @@ function resolveSingleHumanGangPostBattle(params: {
     }
   }
 
-  // Palanite Enforcers Restraint Protocols boost enemy capture chance by +20%
-  const captureChance = opponentHouseId === 'enforcers' ? 0.48 : 0.28;
+  // Palanite Enforcers are harder to slip away from
+  const captorBonus = opponentHouseId === 'enforcers' ? 1 : 0;
+
+  // Old Battle Wound: a 1 on a D6 after any battle puts the fighter back into Recovery
+  const rollOldBattleWound = (f: Fighter): Fighter =>
+    hasOldBattleWound(f) && rollDie(6) === 1 ? { ...f, inRecovery: true } : f;
 
   const updatedRoster: Fighter[] = [];
   let leaderDied = false;
   for (const fighter of gang.roster) {
     if (fighter.inRecovery) {
-      // Critical Injury fighters stay in Recovery until Medical Escort is paid!
+      // A Critical Injury that never reached the Doc is fatal (a gang of three or fewer keeps the fighter hanging on)
+      if (fighter.criticalInjury && gang.roster.length > 3) {
+        nextStashWeapons.push(...fighter.weapons);
+        if (fighter.role === 'Leader') leaderDied = true;
+        fighterReports.push({
+          fighterId: fighter.id,
+          name: fighter.name,
+          xpGained: 0,
+          kills: 0,
+          injuryRolled: {
+            id: 'untreated_critical_injury',
+            name: 'Died of Critical Injury',
+            effect: 'Nobody took them to the Doc in time.',
+          },
+          died: true,
+        });
+        continue;
+      }
       if (fighter.criticalInjury) {
         fighterReports.push({
           fighterId: fighter.id,
@@ -1502,7 +1366,7 @@ function resolveSingleHumanGangPostBattle(params: {
         kills: 0,
         recoveredFromPrior: true,
       });
-      updatedRoster.push({ ...fighter, inRecovery: false });
+      updatedRoster.push(rollOldBattleWound({ ...fighter, inRecovery: false }));
       continue;
     }
 
@@ -1510,7 +1374,7 @@ function resolveSingleHumanGangPostBattle(params: {
       (sf) => sf.team === team && sf.sourceFighterId === fighter.id
     );
     if (!battleUnit) {
-      updatedRoster.push(fighter);
+      updatedRoster.push(rollOldBattleWound(fighter));
       continue;
     }
 
@@ -1546,24 +1410,28 @@ function resolveSingleHumanGangPostBattle(params: {
     };
 
     const survivingBonus = battleUnit.condition !== 'out_of_action' ? allianceSurvivingXpBonus : 0;
-    let xpGained = 1 + battleUnit.xpEarnedThisBattle + (won ? 1 : 0) + (earnedMvp ? 1 : 0) + survivingBonus;
+    let xpGained = 1 + battleUnit.xpEarnedThisBattle + survivingBonus;
     let injuryRolled: LastingInjury | undefined;
-    let nextStats = { ...fighter.stats };
-    let nextInRecovery = false;
+    let injured: Fighter = fighter;
     let nextCriticalInjury = false;
     let nextMedicalCost: number | undefined = undefined;
-    const nextInjuries = [...fighter.injuries];
 
-    if (battleUnit.condition === 'out_of_action') {
-      // Chance of enemy capturing a non-Leader OOA fighter on defeat (max 2 captured at once)
-      if (
-        !won &&
-        !capturedRecord &&
-        fighter.role !== 'Leader' &&
-        nextCapturedList.length < 2 &&
-        gang.roster.length > 3 &&
-        Math.random() < captureChance
-      ) {
+    // Running off the board is not a wound: no Lasting Injury and no capture
+    if (battleUnit.condition === 'out_of_action' && !battleUnit.fled) {
+      let rolled = rollD66LastingInjury();
+
+      if (rolled.captured) {
+        const heldElsewhere = capturedRecord || nextCapturedList.length >= 2 || gang.roster.length <= 3;
+        if (heldElsewhere || escapesCapture(won, Boolean(battleUnit.webbed), captorBonus)) {
+          rolled = {
+            ...rolled,
+            id: 'out_cold',
+            name: 'Escaped Capture',
+            effect: 'The enemy tried to drag them away, but they slipped free unharmed.',
+          };
+        }
+      }
+      if (rolled.captured && rolled.id === 'captured') {
         capturedRecord = {
           fighter: {
             ...fighter,
@@ -1592,8 +1460,6 @@ function resolveSingleHumanGangPostBattle(params: {
         continue; // Removed from active roster until rescued or ransomed
       }
 
-      const rolled = rollD66LastingInjury();
-
       // Memorable Death (D66 66): only kills if roster has >= 3 remaining fighters (prevents empty-gang soft-lock)
       if (rolled.memorableDeath && gang.roster.length > 3) {
         nextStashWeapons.push(...fighter.weapons);
@@ -1609,56 +1475,55 @@ function resolveSingleHumanGangPostBattle(params: {
         continue; // Removed permanently from roster; gear salvaged to Stash!
       }
 
-      // Critical Injury (D66 64-65): requires Medical Escort payment (discounted by Doc/Clinic)
+      // Critical Injury (D66 61-65): requires Medical Escort payment (discounted by Doc/Clinic)
       if (rolled.criticalInjury) {
-        const rawEscortCost = (Math.floor(Math.random() * 6) + 1 + Math.floor(Math.random() * 6) + 1) * 10;
-        const escortCost = hasFreeDoc || allianceFreeHeal ? 0 : Math.min(80, Math.max(20, rawEscortCost));
+        const escortCost = hasFreeDoc || allianceFreeHeal ? 0 : (rollDie(6) + rollDie(6)) * 10;
         if (escortCost === 0) {
           injuryRolled = {
             ...rolled,
             criticalInjury: false,
             inRecovery: true,
-            effect: 'Stabilized immediately at Gang Clinic / Rogue Doc — recovering for 1 battle.',
+            effect: 'Stabilized at once by the gang’s own Doc. Misses the next battle.',
           };
-          nextInRecovery = true;
+          injured = { ...injured, inRecovery: true };
         } else {
           nextCriticalInjury = true;
           nextMedicalCost = escortCost;
-          nextInRecovery = true;
+          injured = { ...injured, inRecovery: true };
           injuryRolled = {
             ...rolled,
             recoveryCost: escortCost,
-            effect: `Critical Trauma (D66 ${rolled.d66Roll}) — pay ${escortCost} Cr Medical Escort in Med-Bay to stabilize!`,
+            effect: `Dying (D66 ${rolled.d66Roll}). Pay ${escortCost} Cr for a Medical Escort to the Doc before the next battle, or they are lost.`,
           };
         }
       } else {
-        injuryRolled =
-          hasFreeDoc && rolled.inRecovery
-            ? { ...rolled, inRecovery: false, effect: `${rolled.effect} (Patched up at Clinic!)` }
-            : rolled;
-        if (injuryRolled.inRecovery) nextInRecovery = true;
-      }
-
-      if (injuryRolled.xpBonus) {
-        xpGained += injuryRolled.xpBonus;
-      }
-      if (injuryRolled.statPenalty) {
-        if (injuryRolled.statPenalty.ws) nextStats.ws = Math.min(6, nextStats.ws + injuryRolled.statPenalty.ws);
-        if (injuryRolled.statPenalty.bs) nextStats.bs = Math.min(6, nextStats.bs + injuryRolled.statPenalty.bs);
-        if (injuryRolled.statPenalty.cl) nextStats.cl = Math.min(10, Math.max(3, nextStats.cl + injuryRolled.statPenalty.cl));
-        if (injuryRolled.statPenalty.ld) nextStats.ld = Math.min(10, Math.max(3, nextStats.ld + injuryRolled.statPenalty.ld));
-        if (injuryRolled.statPenalty.i) nextStats.i = Math.min(6, Math.max(2, nextStats.i + injuryRolled.statPenalty.i));
-        if (injuryRolled.statPenalty.m) nextStats.m = Math.max(2, nextStats.m + injuryRolled.statPenalty.m);
-        if (injuryRolled.statPenalty.s) nextStats.s = Math.max(2, nextStats.s + injuryRolled.statPenalty.s);
-        if (injuryRolled.statPenalty.t) nextStats.t = Math.max(2, nextStats.t + injuryRolled.statPenalty.t);
-      }
-      if (injuryRolled.id !== 'out_cold' && injuryRolled.id !== 'lesson_learned') {
-        nextInjuries.push(injuryRolled);
+        const results = rolled.multipleInjuries
+          ? Array.from({ length: rollDie(3) }, () => rollMinorLastingInjury())
+          : [rolled];
+        for (const result of results) {
+          if (result.id === 'lesson_learned') xpGained += rollDie(3);
+          injured = applyLastingInjury(injured, result);
+        }
+        injuryRolled = rolled.multipleInjuries
+          ? {
+              ...rolled,
+              inRecovery: injured.inRecovery,
+              effect: results.map((r) => `${r.name}: ${r.effect}`).join(' '),
+            }
+          : rolled;
+        if (hasFreeDoc && injured.inRecovery) {
+          injured = { ...injured, inRecovery: false };
+          injuryRolled = {
+            ...injuryRolled,
+            inRecovery: false,
+            effect: `${injuryRolled.effect} (Patched up by the gang’s own Doc: ready for the next battle.)`,
+          };
+        }
       }
     }
 
-    if (allianceFreeHeal && nextInRecovery && !nextCriticalInjury) {
-      nextInRecovery = false;
+    if (allianceFreeHeal && injured.inRecovery && !nextCriticalInjury) {
+      injured = { ...injured, inRecovery: false };
       allianceFreeHeal = false;
       if (injuryRolled) {
         injuryRolled = { ...injuryRolled, inRecovery: false, effect: `${injuryRolled.effect} (Alliance Field-Med Aid)` };
@@ -1683,26 +1548,24 @@ function resolveSingleHumanGangPostBattle(params: {
         ? fighter.attachments.filter((a) => !depletedIds.includes(a))
         : fighter.attachments;
 
-    updatedRoster.push({
-      ...fighter,
+    const recovered: Fighter = {
+      ...injured,
       xp: fighter.xp + xpGained + subPlotLeaderBonus,
       kills: fighter.kills + battleUnit.killsThisBattle,
-      stats: nextStats,
-      injuries: nextInjuries,
-      inRecovery: nextInRecovery,
       criticalInjury: nextCriticalInjury || undefined,
       criticalMedicalCost: nextMedicalCost,
       attachments: remainingAttachments,
       chemElixir: undefined, // Single-battle Escher elixirs expire after the skirmish
       careerStats: nextCareer,
-    });
+    };
+    updatedRoster.push(nextCriticalInjury ? recovered : rollOldBattleWound(recovered));
   }
 
   if (rescuedFighter) {
     updatedRoster.push(rescuedFighter);
   }
 
-  // Automatic Leader Succession if Leader died on a D66 66 Memorable Death!
+  // Automatic Leader Succession if the Leader died
   if (leaderDied && !updatedRoster.some((f) => f.role === 'Leader') && updatedRoster.length > 0) {
     const roleRank = (r: FighterRole) =>
       r === 'Champion' ? 4 : r === 'Specialist' ? 3 : r === 'Ganger' ? 2 : 1;
@@ -1754,7 +1617,8 @@ function resolveSingleHumanGangPostBattle(params: {
   };
   const updatedGang: CampaignPlayerGang = {
     ...nextGangDraft,
-    rareTradeRoll: computeRareTradeRoll(nextGangDraft, campaignMode),
+    rareTradeRoll: NO_RARE_TRADE_SCORE, // rare gear needs a fresh Trade action
+    savvyTraderUsed: false,
   };
 
   return {
@@ -2133,7 +1997,7 @@ export function buyWeaponForFighter(
     weaponId,
     active.alignment || 'law_abiding'
   );
-  if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
+  if ((active.rareTradeRoll ?? NO_RARE_TRADE_SCORE) < reqTrade) return campaign;
 
   const price = computeItemPriceBreakdown(campaign, active.id, weapon.cost, {
     source,
@@ -2146,24 +2010,24 @@ export function buyWeaponForFighter(
   if (!canRoleEquipWeapon(active.houseId, targetFighter.role, weapon).allowed) return campaign;
 
   const next = updatePlayerGang(campaign, active.id, (g) => {
-    let displacedWeapon: string | null = null;
+    const displacedWeapons: string[] = [];
     const roster = g.roster.map((f) => {
       if (f.id !== fighterId || f.weapons.includes(weaponId)) return f;
       const nextWeapons = [weaponId, ...f.weapons];
-      if (nextWeapons.length > 3) {
-        displacedWeapon = nextWeapons.pop() || null;
+      while (nextWeapons.length > 1 && getWeaponSlots(nextWeapons) > MAX_WEAPON_SLOTS) {
+        displacedWeapons.push(nextWeapons.pop()!);
       }
       return {
         ...f,
         weapons: nextWeapons,
-        cost: f.cost + weapon.cost - (displacedWeapon ? WEAPON_CATALOG[displacedWeapon]?.cost ?? 0 : 0),
+        cost: f.cost + weapon.cost - displacedWeapons.reduce((sum, id) => sum + (WEAPON_CATALOG[id]?.cost ?? 0), 0),
       };
     });
     return {
       ...g,
-      credits: g.credits - price,
+      ...payForItem(g, price),
       roster,
-      stashWeapons: displacedWeapon ? [...(g.stashWeapons || []), displacedWeapon] : g.stashWeapons || [],
+      stashWeapons: [...(g.stashWeapons || []), ...displacedWeapons],
     };
   });
 
@@ -2189,7 +2053,7 @@ export function buyArmorForFighter(
     armorId,
     active.alignment || 'law_abiding'
   );
-  if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
+  if ((active.rareTradeRoll ?? NO_RARE_TRADE_SCORE) < reqTrade) return campaign;
 
   const price = computeItemPriceBreakdown(campaign, active.id, armor.cost, {
     source,
@@ -2208,7 +2072,7 @@ export function buyArmorForFighter(
         cost: f.cost + armor.cost,
       };
     });
-    return { ...g, credits: g.credits - price, roster };
+    return { ...g, ...payForItem(g, price), roster };
   });
 
   saveCampaign(next);
@@ -2318,7 +2182,7 @@ export function equipWeaponFromStash(
   const weaponId = stash[stashIndex];
   const weapon = weaponId ? WEAPON_CATALOG[weaponId] : undefined;
   const fighter = active.roster.find((f) => f.id === fighterId);
-  if (!weapon || !fighter || fighter.weapons.length >= 3) return campaign;
+  if (!weapon || !fighter || !hasWeaponSpace(fighter.weapons, weaponId)) return campaign;
   if (fighter.weapons.includes(weaponId)) return campaign;
   if (!canRoleEquipWeapon(active.houseId, fighter.role, weapon).allowed) return campaign;
   const stashSrc = getItemMarketSource(active.houseId, 'weapon', weaponId);
@@ -2385,6 +2249,8 @@ export function recruitNewFighter(
 
   const variantDef = fighterVariantId ? FIGHTER_VARIANTS[fighterVariantId] : null;
   const effectiveRole: FighterRole = variantDef ? variantDef.role : role;
+
+  if (getRecruitLimitReason(active.houseId, active.roster, effectiveRole, active.reputation)) return campaign;
 
   if (effectiveRole === 'Brute') {
     const currentBrutes = active.roster.filter((f) => f.role === 'Brute').length;
@@ -2537,33 +2403,99 @@ export function recruitNewFighter(
   return next;
 }
 
+interface AdvanceRule {
+  /** XP for the first improvement. Each repeat of the same characteristic costs `step` more. */
+  cost: number;
+  step: number;
+}
+
+/** Movement is stored in 2" tiles, so one step here is two 1" Advances (5 + 7 XP) bought together. */
+const ADVANCE_RULES: Record<AdvanceStat, AdvanceRule> = {
+  wil: { cost: 3, step: 2 },
+  int: { cost: 3, step: 2 },
+  ld: { cost: 4, step: 2 },
+  cl: { cost: 4, step: 2 },
+  i: { cost: 5, step: 2 },
+  ws: { cost: 6, step: 2 },
+  bs: { cost: 6, step: 2 },
+  s: { cost: 8, step: 2 },
+  t: { cost: 8, step: 2 },
+  m: { cost: 12, step: 8 },
+  w: { cost: 12, step: 2 },
+  a: { cost: 12, step: 2 },
+};
+
+export const ADVANCE_ORDER: AdvanceStat[] = ['ws', 'bs', 's', 't', 'w', 'a', 'i', 'm', 'ld', 'cl', 'wil', 'int'];
+
+/** Characteristics where a lower number is better. */
+const ROLL_TARGET_STATS = new Set<AdvanceStat>(['ws', 'bs', 'i', 'ld', 'cl', 'wil', 'int']);
+
+const ADVANCE_LIMITS: Record<AdvanceStat, number> = {
+  ws: 2, bs: 2, i: 2, ld: 3, cl: 3, wil: 3, int: 3, s: 5, t: 5, w: 4, a: 5, m: 5,
+};
+
+export function getAdvanceXpCost(fighter: Fighter, stat: AdvanceStat): number {
+  const rule = ADVANCE_RULES[stat];
+  return rule.cost + rule.step * (fighter.statAdvances?.[stat] ?? 0);
+}
+
+function getAdvanceValue(fighter: Fighter, stat: AdvanceStat): number {
+  if (stat === 'wil') return getWillpower(fighter);
+  if (stat === 'int') return getIntelligence(fighter);
+  return fighter.stats[stat];
+}
+
+export function isAdvanceMaxed(fighter: Fighter, stat: AdvanceStat): boolean {
+  const value = getAdvanceValue(fighter, stat);
+  return ROLL_TARGET_STATS.has(stat) ? value <= ADVANCE_LIMITS[stat] : value >= ADVANCE_LIMITS[stat];
+}
+
+/** Cheapest characteristic or skill the fighter could still buy, to flag who is ready to level up. */
+export function canAffordAdvance(fighter: Fighter): boolean {
+  return (
+    ADVANCE_ORDER.some((stat) => !isAdvanceMaxed(fighter, stat) && fighter.xp >= getAdvanceXpCost(fighter, stat))
+  );
+}
+
 export function spendXpAdvancement(
   campaign: CampaignState,
   fighterId: string,
-  stat: 'bs' | 'ws' | 'w' | 'm' | 't'
+  stat: AdvanceStat
 ): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
-  const xpCost = 6;
+  const fighter = active.roster.find((f) => f.id === fighterId);
+  if (!fighter || isAdvanceMaxed(fighter, stat)) return campaign;
+  const xpCost = getAdvanceXpCost(fighter, stat);
+  if (fighter.xp < xpCost) return campaign;
+
+  const change = ROLL_TARGET_STATS.has(stat) ? -1 : 1;
+  const improved: Fighter = {
+    ...fighter,
+    xp: fighter.xp - xpCost,
+    advances: fighter.advances + 1,
+    statAdvances: { ...fighter.statAdvances, [stat]: (fighter.statAdvances?.[stat] ?? 0) + 1 },
+    stats: { ...fighter.stats, [stat]: getAdvanceValue(fighter, stat) + change },
+  };
 
   const next = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    roster: g.roster.map((f) => {
-      if (f.id !== fighterId || f.xp < xpCost) return f;
-      const s = { ...f.stats };
-      if (stat === 'bs') s.bs = Math.max(2, s.bs - 1);
-      if (stat === 'ws') s.ws = Math.max(2, s.ws - 1);
-      if (stat === 'w') s.w = Math.min(4, s.w + 1);
-      if (stat === 'm') s.m = Math.min(5, s.m + 1);
-      if (stat === 't') s.t = Math.min(5, s.t + 1);
-      return {
-        ...f,
-        xp: f.xp - xpCost,
-        advances: f.advances + 1,
-        stats: s,
-      };
-    }),
+    roster: g.roster.map((f) => (f.id === fighterId ? improved : f)),
   }));
 
+  saveCampaign(next);
+  return next;
+}
+
+function learnSkill(campaign: CampaignState, fighterId: string, skillId: SkillId, xpCost: number): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  const next = updatePlayerGang(campaign, active.id, (g) => ({
+    ...g,
+    roster: g.roster.map((f) =>
+      f.id === fighterId
+        ? { ...f, xp: f.xp - xpCost, advances: f.advances + 1, skills: [...f.skills, skillId] }
+        : f
+    ),
+  }));
   saveCampaign(next);
   return next;
 }
@@ -2574,75 +2506,65 @@ export function buySkillWithXp(
   skillId: SkillId
 ): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
-  const xpCost = 6;
   const fighter = active.roster.find((f) => f.id === fighterId);
-  if (!fighter || fighter.xp < xpCost || fighter.skills.includes(skillId) || !(skillId in SKILL_CATALOG)) {
-    return campaign;
-  }
-
-  const next = updatePlayerGang(campaign, active.id, (g) => ({
-    ...g,
-    roster: g.roster.map((f) =>
-      f.id === fighterId
-        ? {
-            ...f,
-            xp: f.xp - xpCost,
-            advances: f.advances + 1,
-            skills: [...f.skills, skillId],
-          }
-        : f
-    ),
-  }));
-
-  saveCampaign(next);
-  return next;
+  const skill = SKILL_CATALOG[skillId];
+  if (!fighter || !skill || fighter.skills.includes(skillId)) return campaign;
+  const xpCost = getSkillXpCost(active.houseId, fighter.role, skill.tree, 'chosen');
+  if (fighter.xp < xpCost) return campaign;
+  return learnSkill(campaign, fighterId, skillId, xpCost);
 }
 
-export function healFighterAtDoc(campaign: CampaignState, fighterId: string): CampaignState {
+/** Learns a random skill from one set, for 3 XP less than choosing it. */
+export function buyRandomSkillWithXp(
+  campaign: CampaignState,
+  fighterId: string,
+  tree: SkillTreeId
+): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
   const fighter = active.roster.find((f) => f.id === fighterId);
   if (!fighter) return campaign;
-  const docCost = getRogueDocCost(campaign, active.id);
-  if (active.credits < docCost) return campaign;
+  const xpCost = getSkillXpCost(active.houseId, fighter.role, tree, 'random');
+  const pool = getAvailableSkillsForHouse(active.houseId).filter(
+    (s) => s.tree === tree && !fighter.skills.includes(s.id)
+  );
+  if (fighter.xp < xpCost || pool.length === 0) return campaign;
+  return learnSkill(campaign, fighterId, pool[Math.floor(Math.random() * pool.length)].id, xpCost);
+}
 
-  // Back-alley Doc Malpractice: 1-in-6 chance when paying a street Doc (free Camp Rogue Doc / Clinic is safe)
-  const malpractice = docCost > 0 && Math.random() < 1 / 6;
-  const scar: LastingInjury = {
-    id: 'doc_malpractice',
-    name: 'Botched Stitch',
-    effect: 'Doc Malpractice: -1 Cool from shady back-alley surgery.',
-    statPenalty: { cl: 1 },
-  };
+/** Puts recovering fighters back on their feet, for gangs with their own Doc, clinic or medical patron. */
+export function healAllInjuredFighters(campaign: CampaignState): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  return treatRecovery(
+    campaign,
+    active.roster.filter((f) => f.inRecovery && !f.criticalInjury).map((f) => f.id)
+  );
+}
+
+export function healFighterAtDoc(campaign: CampaignState, fighterId: string): CampaignState {
+  return treatRecovery(campaign, [fighterId]);
+}
+
+function treatRecovery(campaign: CampaignState, fighterIds: string[]): CampaignState {
+  const active = getActiveCampaignPlayer(campaign);
+  if (!hasFreeTreatment(campaign, active.id)) return campaign;
+  const treated = active.roster.filter((f) => fighterIds.includes(f.id) && f.inRecovery && !f.criticalInjury);
+  if (treated.length === 0) return campaign;
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    credits: g.credits - docCost,
-    roster: g.roster.map((f) => {
-      if (f.id !== fighterId) return f;
-      if (!malpractice) return { ...f, inRecovery: false };
-      return {
-        ...f,
-        inRecovery: false,
-        stats: { ...f.stats, cl: Math.min(9, f.stats.cl + 1) },
-        injuries: [...f.injuries, scar],
-      };
-    }),
+    roster: g.roster.map((f) => (treated.some((t) => t.id === f.id) ? { ...f, inRecovery: false } : f)),
   }));
-
-  const next: CampaignState = malpractice
-    ? {
-        ...updated,
-        history: [
-          {
-            cycle: campaign.cycle,
-            summary: `DOC MALPRACTICE! Shady sawbones botched ${fighter.name}'s surgery (+Botched Stitch, -1 Cool). Hire a Camp Rogue Doc to avoid risk.`,
-            outcome: 'loss' as const,
-          },
-          ...campaign.history,
-        ].slice(0, 24),
-      }
-    : updated;
-
+  const next: CampaignState = {
+    ...updated,
+    history: [
+      {
+        cycle: campaign.cycle,
+        summary: `The gang’s own Doc cleared ${treated.map((f) => f.name).join(', ')} for battle.`,
+        outcome: 'event' as const,
+      },
+      ...campaign.history,
+    ].slice(0, 24),
+  };
   saveCampaign(next);
   return next;
 }
@@ -2664,72 +2586,6 @@ export function renameFighter(
   }));
   saveCampaign(updated);
   return updated;
-}
-
-export function healAllInjuredFighters(campaign: CampaignState): CampaignState {
-  const active = getActiveCampaignPlayer(campaign);
-  const injured = active.roster.filter((f) => f.inRecovery);
-  if (injured.length === 0) return campaign;
-
-  const docCost = getRogueDocCost(campaign, active.id);
-  let remainingCredits = active.credits;
-  const healedNames: string[] = [];
-  const malpracticeNames: string[] = [];
-
-  const healedIds = new Set<string>();
-  const malpracticeIds = new Set<string>();
-  for (const f of injured) {
-    if (remainingCredits < docCost) break;
-    remainingCredits -= docCost;
-    healedIds.add(f.id);
-    healedNames.push(f.name);
-    if (docCost > 0 && Math.random() < 1 / 6) {
-      malpracticeIds.add(f.id);
-      malpracticeNames.push(f.name);
-    }
-  }
-  if (healedIds.size === 0) return campaign;
-
-  const scar: LastingInjury = {
-    id: 'doc_malpractice',
-    name: 'Botched Stitch',
-    effect: 'Doc Malpractice: -1 Cool from shady back-alley surgery.',
-    statPenalty: { cl: 1 },
-  };
-
-  const totalSpent = healedIds.size * docCost;
-  const updated = updatePlayerGang(campaign, active.id, (g) => ({
-    ...g,
-    credits: g.credits - totalSpent,
-    roster: g.roster.map((f) => {
-      if (!healedIds.has(f.id)) return f;
-      if (!malpracticeIds.has(f.id)) return { ...f, inRecovery: false };
-      return {
-        ...f,
-        inRecovery: false,
-        stats: { ...f.stats, cl: Math.min(9, f.stats.cl + 1) },
-        injuries: [...f.injuries, scar],
-      };
-    }),
-  }));
-
-  const next: CampaignState = {
-    ...updated,
-    history: [
-      {
-        cycle: campaign.cycle,
-        summary:
-          malpracticeNames.length > 0
-            ? `Rogue Doc patched ${healedNames.length} fighter${healedNames.length > 1 ? 's' : ''} (${totalSpent} Cr) — botched stitches on ${malpracticeNames.join(', ')}.`
-            : `Rogue Doc cleared ${healedNames.length} fighter${healedNames.length > 1 ? 's' : ''} for battle (${totalSpent} Cr).`,
-        outcome: malpracticeNames.length > 0 ? ('loss' as const) : ('event' as const),
-      },
-      ...campaign.history,
-    ].slice(0, 24),
-  };
-
-  saveCampaign(next);
-  return next;
 }
 
 export function claimDowntimeMilestone(campaign: CampaignState): CampaignState {
@@ -2825,36 +2681,75 @@ export function payMedicalEscortForFighter(
   if (!fighter) return campaign;
   const officer = resolveOfficerForPostBattleAction(active, officerId);
   if (!officer) return campaign;
-  const escortBase = fighter.criticalMedicalCost ?? 30;
+  const escortBase = fighter.criticalMedicalCost ?? 70;
   const cost = computeMedicalPriceBreakdown(campaign, active.id, escortBase).finalCost;
   if (active.credits < cost) return campaign;
 
-  const updated = updatePlayerGang(campaign, active.id, (g) => ({
-    ...g,
-    credits: g.credits - cost,
-    postBattleActionsUsed: {
-      ...(g.postBattleActionsUsed || {}),
-      [officer.id]: `Medical Escort (${fighter.name})`,
-    },
-    roster: g.roster.map((f) =>
-      f.id === fighterId
-        ? { ...f, criticalInjury: false, criticalMedicalCost: undefined, inRecovery: false }
-        : f
-    ),
-  }));
+  // The Doc rolls a D6: 1 the fighter dies, 2-5 they live with another Lasting Injury, 6 a full recovery.
+  // A gang's own Doc never loses the patient.
+  const docRoll = cost === 0 ? 6 : rollDie(6);
+  const dies = docRoll === 1 && active.roster.length > 2;
+  const extraInjury = docRoll >= 2 && docRoll <= 5 ? rollMinorLastingInjury() : null;
+  const extraXp = extraInjury?.id === 'lesson_learned' ? rollDie(3) : 0;
+
+  const updated = updatePlayerGang(campaign, active.id, (g) => {
+    const paid: CampaignPlayerGang = {
+      ...g,
+      credits: g.credits - cost,
+      postBattleActionsUsed: {
+        ...(g.postBattleActionsUsed || {}),
+        [officer.id]: `Medical Escort (${fighter.name})`,
+      },
+    };
+    if (dies) return removeDeadFighter(paid, fighter);
+    return {
+      ...paid,
+      roster: g.roster.map((f) => {
+        if (f.id !== fighterId) return f;
+        const stable: Fighter = {
+          ...f,
+          xp: f.xp + extraXp,
+          criticalInjury: false,
+          criticalMedicalCost: undefined,
+          inRecovery: true,
+        };
+        return extraInjury ? applyLastingInjury(stable, extraInjury) : stable;
+      }),
+    };
+  });
+  const result = dies
+    ? `but the Doc rolled a 1 and ${fighter.name} died on the table.`
+    : extraInjury
+    ? `(D6: ${docRoll}). ${fighter.name} lives, with ${extraInjury.name}, and misses the next battle.`
+    : `(D6: ${docRoll}). ${fighter.name} lives and misses the next battle.`;
   const next: CampaignState = {
     ...updated,
     history: [
       {
         cycle: campaign.cycle,
-        summary: `${officer.name} led a Medical Escort (${cost} Cr) to stabilize ${fighter.name} from Critical Injury!`,
-        outcome: 'event' as const,
+        summary: `${officer.name} took ${fighter.name} to the Doc for ${cost} Cr ${result}`,
+        outcome: dies ? ('loss' as const) : ('event' as const),
       },
       ...campaign.history,
     ].slice(0, 24),
   };
   saveCampaign(next);
   return next;
+}
+
+/** Takes a dead fighter off the roster, salvages their weapons and finds a new Leader if needed. */
+function removeDeadFighter(gang: CampaignPlayerGang, dead: Fighter): CampaignPlayerGang {
+  const remaining = gang.roster.filter((f) => f.id !== dead.id);
+  if (dead.role === 'Leader' && !remaining.some((f) => f.role === 'Leader') && remaining.length > 0) {
+    const successor = [...remaining].sort((a, b) => b.xp - a.xp)[0];
+    const idx = remaining.findIndex((f) => f.id === successor.id);
+    remaining[idx] = { ...successor, role: 'Leader' };
+  }
+  return {
+    ...gang,
+    roster: remaining,
+    stashWeapons: [...(gang.stashWeapons || []), ...dead.weapons],
+  };
 }
 
 export function letCriticalFighterSuccumb(
@@ -2865,21 +2760,7 @@ export function letCriticalFighterSuccumb(
   const fighter = active.roster.find((f) => f.id === fighterId && f.criticalInjury);
   if (!fighter || active.roster.length <= 2) return campaign;
 
-  const updated = updatePlayerGang(campaign, active.id, (g) => {
-    const remaining = g.roster.filter((f) => f.id !== fighterId);
-    if (fighter.role === 'Leader' && !remaining.some((f) => f.role === 'Leader') && remaining.length > 0) {
-      const successor = [...remaining].sort((a, b) => b.xp - a.xp)[0];
-      const idx = remaining.findIndex((f) => f.id === successor.id);
-      if (idx >= 0) {
-        remaining[idx] = { ...successor, role: 'Leader' };
-      }
-    }
-    return {
-      ...g,
-      roster: remaining,
-      stashWeapons: [...(g.stashWeapons || []), ...fighter.weapons],
-    };
-  });
+  const updated = updatePlayerGang(campaign, active.id, (g) => removeDeadFighter(g, fighter));
   const next: CampaignState = {
     ...updated,
     history: [
@@ -2932,24 +2813,41 @@ export function sellCaptiveToGuilders(
   return next;
 }
 
+/** A fighter with Connected may trade once on top of their own Post-Battle Action. */
+function connectedTradeKey(fighterId: string): string {
+  return `${fighterId}:connected`;
+}
+
+export function findRareTrader(gang: CampaignPlayerGang, officerId?: string): { trader: Fighter; actionKey: string } | null {
+  const used = gang.postBattleActionsUsed || {};
+  const connected = gang.roster.filter(
+    (f) =>
+      f.skills.includes('connected') && !f.inRecovery && !f.criticalInjury && !used[connectedTradeKey(f.id)]
+  );
+  const extra = connected.find((f) => f.id === officerId) || connected[0];
+  if (extra) return { trader: extra, actionKey: connectedTradeKey(extra.id) };
+  const officer = resolveOfficerForPostBattleAction(gang, officerId);
+  return officer ? { trader: officer, actionKey: officer.id } : null;
+}
+
 export function rollRareTradeAction(
   campaign: CampaignState,
   officerId?: string
 ): CampaignState {
   const active = getActiveCampaignPlayer(campaign);
-  const officer = resolveOfficerForPostBattleAction(active, officerId);
-  if (!officer) return campaign;
-  const scoutCost = 10;
-  if (active.credits < scoutCost) return campaign;
-  const roll = computeRareTradeRoll(active, campaign.campaignMode || 'dominion');
+  const found = findRareTrader(active, officerId);
+  if (!found) return campaign;
+  const { trader: officer, actionKey } = found;
+  const roll = computeRareTradeRoll(active, officer, campaign.campaignMode || 'dominion');
+  // A second trader never makes the first one's find disappear
+  const best = Math.max(roll, active.rareTradeRoll ?? NO_RARE_TRADE_SCORE);
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    credits: g.credits - scoutCost,
-    rareTradeRoll: roll,
+    rareTradeRoll: best,
     postBattleActionsUsed: {
       ...(g.postBattleActionsUsed || {}),
-      [officer.id]: `Seek Rare Trade (${roll})`,
+      [actionKey]: `${RARE_TRADE_LABEL} (${roll})`,
     },
   }));
 
@@ -2958,7 +2856,7 @@ export function rollRareTradeAction(
     history: [
       {
         cycle: campaign.cycle,
-        summary: `${officer.name} sought Rare Trade at the Market (Roll ${roll} — unlocks Rare gear up to ${roll}).`,
+        summary: `${officer.name} sought Rare Trade at the Market (2D6 with bonuses: ${roll}). ${best >= 10 ? 'Rare gear is on offer until the next battle.' : 'Rare gear needs 10 or more.'}`,
         outcome: 'event' as const,
       },
       ...campaign.history,
@@ -3023,7 +2921,7 @@ export function buyWargearForFighter(
     wargearId,
     active.alignment || 'law_abiding'
   );
-  if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
+  if ((active.rareTradeRoll ?? NO_RARE_TRADE_SCORE) < reqTrade) return campaign;
   if (fighter.wargear?.includes(wargearId)) return campaign;
   const price = computeItemPriceBreakdown(campaign, active.id, item.cost, {
     source,
@@ -3034,7 +2932,7 @@ export function buyWargearForFighter(
 
   const next = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    credits: g.credits - price,
+    ...payForItem(g, price),
     roster: g.roster.map((f) => {
       if (f.id !== fighterId) return f;
       const nextStats = { ...f.stats };
@@ -3290,7 +3188,7 @@ export function toggleGangAlignment(campaign: CampaignState): CampaignState {
       credits: g.credits - pardonCost,
       alignment: goingOutlaw ? 'outlaw' : 'law_abiding',
     };
-    return { ...nextGang, rareTradeRoll: computeRareTradeRoll(nextGang, campaign.campaignMode || 'dominion') };
+    return nextGang;
   });
 
   const next: CampaignState = {
@@ -3333,7 +3231,7 @@ export function buyExoticBeastForFighter(
 
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    credits: g.credits - price,
+    ...payForItem(g, price),
     roster: g.roster.map((f) => {
       if (f.id !== fighterId) return f;
       const oldBeastCost = f.exoticBeast ? EXOTIC_BEASTS[f.exoticBeast]?.cost ?? 0 : 0;
@@ -3380,7 +3278,7 @@ export function buyAttachmentForFighter(
     attachmentId,
     active.alignment || 'law_abiding'
   );
-  if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
+  if ((active.rareTradeRoll ?? NO_RARE_TRADE_SCORE) < reqTrade) return campaign;
   const price = computeItemPriceBreakdown(campaign, active.id, att.cost, {
     source,
     category: 'attachment',
@@ -3390,7 +3288,7 @@ export function buyAttachmentForFighter(
 
   const next = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    credits: g.credits - price,
+    ...payForItem(g, price),
     roster: g.roster.map((f) =>
       f.id === fighterId
         ? {
@@ -3424,7 +3322,7 @@ export function installBionicForFighter(
     bionicId,
     active.alignment || 'law_abiding'
   );
-  if ((active.rareTradeRoll ?? 9) < reqTrade) return campaign;
+  if ((active.rareTradeRoll ?? NO_RARE_TRADE_SCORE) < reqTrade) return campaign;
   if (fighter.bionics?.includes(bionicId)) return campaign;
   const price = computeItemPriceBreakdown(campaign, active.id, bionic.cost, {
     source,
@@ -3436,7 +3334,7 @@ export function installBionicForFighter(
   let curedInjuryName: string | null = null;
   const updated = updatePlayerGang(campaign, active.id, (g) => ({
     ...g,
-    credits: g.credits - price,
+    ...payForItem(g, price),
     roster: g.roster.map((f) => {
       if (f.id !== fighterId) return f;
       const nextStats = { ...f.stats };
@@ -3452,41 +3350,13 @@ export function installBionicForFighter(
       }
       if (cureIdx < 0 && nextInjuries.length > 0) {
         cureIdx = nextInjuries.findIndex(
-          (inj) => inj.id !== 'out_cold' && inj.id !== 'impressive_scars'
+          (inj) => !['out_cold', 'impressive_scars', 'horrid_scars', 'bitter_enmity'].includes(inj.id)
         );
-      }
-      if (cureIdx < 0 && nextInjuries.length > 0) {
-        cureIdx = nextInjuries.findIndex((inj) => inj.id !== 'out_cold');
       }
       if (cureIdx >= 0) {
         const cured = nextInjuries[cureIdx];
         curedInjuryName = cured.name;
-        if (cured.statPenalty) {
-          if (cured.statPenalty.ws) {
-            nextStats.ws = Math.min(6, Math.max(2, nextStats.ws - cured.statPenalty.ws));
-          }
-          if (cured.statPenalty.bs) {
-            nextStats.bs = Math.min(6, Math.max(2, nextStats.bs - cured.statPenalty.bs));
-          }
-          if (cured.statPenalty.cl) {
-            nextStats.cl = Math.min(10, Math.max(3, nextStats.cl - cured.statPenalty.cl));
-          }
-          if (cured.statPenalty.ld) {
-            nextStats.ld = Math.min(10, Math.max(3, nextStats.ld - cured.statPenalty.ld));
-          }
-          if (cured.statPenalty.i) {
-            nextStats.i = Math.min(6, Math.max(2, nextStats.i - cured.statPenalty.i));
-          }
-          if (cured.statPenalty.m) {
-            nextStats.m = Math.min(5, Math.max(2, nextStats.m - cured.statPenalty.m));
-          }
-          if (cured.statPenalty.s) {
-            nextStats.s = Math.min(6, Math.max(1, nextStats.s - cured.statPenalty.s));
-          }
-          if (cured.statPenalty.t) {
-            nextStats.t = Math.min(6, Math.max(1, nextStats.t - cured.statPenalty.t));
-          }
-        }
+        Object.assign(nextStats, applyInjuryStats({ ...f, stats: nextStats }, cured, true));
         nextInjuries.splice(cureIdx, 1);
       }
 
@@ -3660,7 +3530,7 @@ export function forgeGuildAlliance(
         brokePact: false,
       },
     };
-    return { ...nextGang, rareTradeRoll: computeRareTradeRoll(nextGang, campaign.campaignMode || 'dominion') };
+    return nextGang;
   });
 
   const catLabel = ALLIANCE_CATEGORY_META[def.category]?.label || 'Faction';
