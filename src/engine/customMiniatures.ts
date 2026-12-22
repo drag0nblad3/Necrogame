@@ -7,6 +7,8 @@ import {
   SkirmishFighter,
   WargearId,
 } from '../types/game';
+import { buildBakedBeastPart } from './bakedSculpts';
+import type { ModelDetailTier } from './sculptedGeometry';
 
 export type CustomRigKind =
   | 'hover_squid'
@@ -151,17 +153,99 @@ export function isTrueNonHumanoidBrute(
   );
 }
 
+/** The sculpted versions, hung on the same joints the animation code drives. Null when they are not loaded. */
+function buildSculptedBeastBrute(
+  variant: 'piscean_spektor' | 'khimerix' | 'arthromite_duneskuttler',
+  bodyPivot: THREE.Group,
+  tier: ModelDetailTier
+): ReturnType<typeof buildNonHumanoidBruteBody> | null {
+  const beast = variant === 'piscean_spektor' ? 'squid' : variant === 'khimerix' ? 'khim' : 'skut';
+  const hull = buildBakedBeastPart(beast, beast === 'squid' ? 'squid_hull' : `${beast}_body`, tier);
+  if (!hull) return null;
+  const kind = { squid: 'hover_squid', khim: 'quadruped', skut: 'insectoid' } as const;
+  const rig = createEmptyCustomRig(kind[beast], true);
+  // Overall size against a 1.0 ganger; everything below is laid out at sculpt size
+  const size = { squid: 0.88, khim: 1, skut: 0.85 }[beast];
+  const frame = new THREE.Group();
+  frame.scale.setScalar(size);
+  bodyPivot.add(frame);
+  const root = new THREE.Group();
+  root.add(hull);
+  frame.add(root);
+  rig.hoverBody = root;
+  const joint = (part: string, at: [number, number, number], parent: THREE.Object3D, mirror = false) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(...at);
+    pivot.add(buildBakedBeastPart(beast, part, tier, mirror)!);
+    parent.add(pivot);
+    return pivot;
+  };
+  const mount = (x: number, y: number, z: number) => {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    root.add(g);
+    return g;
+  };
+
+  if (beast === 'squid') {
+    rig.baseHoverY = 0.86;
+    rig.headNode = joint('squid_head', [0, 0.12, 0.26], root);
+    for (let t = 0; t < 6; t++) {
+      const ang = (t / 6) * Math.PI * 2 + Math.PI / 6;
+      const tentacle = joint('squid_tentacle', [Math.cos(ang) * 0.21, -0.18, Math.sin(ang) * 0.21], root);
+      tentacle.rotation.y = -ang + Math.PI / 2;
+      rig.tentacles.push(tentacle);
+    }
+    for (const [radius, tube, y] of [[0.36, 0.009, 0.16], [0.24, 0.007, 0.24]]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 8, 40), getGlowMat(0x9a6cff, 0x6d3fe0, 1.6, 0.75));
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = y;
+      frame.add(ring);
+      rig.hoverRings.push(ring);
+    }
+  } else if (beast === 'khim') {
+    rig.baseHoverY = 0.56;
+    rig.headNode = joint('khim_head', [0, 0.18, 0.48], root);
+    for (const [x, y, z] of [[-0.2, 0.02, 0.26], [0.2, 0.02, 0.26], [-0.18, 0.02, -0.28], [0.18, 0.02, -0.28]]) {
+      rig.legs.push(joint(z > 0 ? 'khim_legF' : 'khim_legR', [x, y, z], root, x < 0));
+    }
+    rig.tailSegments.push(joint('khim_tail', [0, 0.08, -0.4], root));
+  } else {
+    rig.baseHoverY = 0.48;
+    rig.headNode = joint('skut_head', [0, 0.06, 0.42], root);
+    for (const s of [-1, 1]) {
+      rig.mandibles.push(joint('skut_mandible', [s * 0.1, -0.02, 0.12], rig.headNode, s < 0));
+      for (const [i, z] of [0.22, -0.04, -0.3].entries()) {
+        const leg = joint('skut_leg', [s * 0.24, 0, z], root, s < 0);
+        leg.children[0].rotation.y = s * [-0.45, 0, 0.45][i];
+        rig.legs.push(leg);
+      }
+    }
+  }
+  root.position.y = rig.baseHoverY;
+  const [mx, my, mz] = { squid: [0.32, -0.02, 0.22], khim: [0.3, -0.12, 0.35], skut: [0.28, 0.02, 0.34] }[beast];
+  return {
+    weaponMountRight: mount(mx, my, mz),
+    weaponMountLeft: mount(-mx, my, mz),
+    customRig: rig,
+    topHeight: { squid: 1.72, khim: 1.25, skut: 1.05 }[beast] * size,
+  };
+}
+
 export function buildNonHumanoidBruteBody(params: {
   bruteVariant: 'piscean_spektor' | 'khimerix' | 'arthromite_duneskuttler';
   bodyPivot: THREE.Group;
   mats: CustomMiniMaterialSet;
+  detailTier: ModelDetailTier;
 }): {
   weaponMountRight: THREE.Group;
   weaponMountLeft: THREE.Group;
   customRig: CustomRigAnimData;
   topHeight: number;
 } {
-  const { bruteVariant, bodyPivot, mats } = params;
+  const { bruteVariant, bodyPivot, mats, detailTier } = params;
+  const sculpted = buildSculptedBeastBrute(bruteVariant, bodyPivot, detailTier);
+  if (sculpted) return sculpted;
   const { armorMat, darkSteelMat, steelMat, trimMat, skinMat, boneMat, clothMat } = mats;
 
   const weaponMountRight = new THREE.Group();

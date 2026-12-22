@@ -1015,6 +1015,8 @@ export interface IndividualVarianceProfile {
 }
 
 export interface ResolvedFighterSculptConfig {
+  /** Set when a fighter uses a complete bespoke sculpt instead of the shared faction kit. */
+  sculptId?: 'kiln_warden';
   houseId: HouseId;
   role: FighterRole;
   bruteVariant: BruteVariantId | null;
@@ -1326,7 +1328,7 @@ export function resolveFighterSculptConfig(
   // Apply Abhuman proportion overrides (when not overridden by a Brute chassis)
   if (!isBrute && abhuman) {
     if (abhuman === 'ogryn') {
-      p.heightScale = 1.32;
+      p.heightScale = 1.24;
       widthScale = 1.38;
       p.legRatio = 0.94;
       p.torsoRatio = 1.14;
@@ -1744,7 +1746,7 @@ export function resolveFighterSculptConfig(
   const chestOrnament: ChestOrnamentStyle = isJuve
     ? 'clean'
     : isLeader
-    ? 'skull_medallion'
+    ? (['twin_bars', 'vent_grille', 'clean'] as const)[Math.floor(chestRoll * 3)]
     : isChamp
     ? 'badge'
     : isSpecialist
@@ -1889,7 +1891,22 @@ export function resolveFighterSculptConfig(
     headVariant = pool[(seed >>> 5) % pool.length];
   }
 
+  // Goliath Leaders use the bespoke Kiln Warden model unless a head is picked in the Sculpt Lab
+  const useKilnWarden = houseId === 'goliath' && isLeader && !overrides?.headVariant;
+  if (useKilnWarden) {
+    p.chestWidth *= 0.9;
+    p.shoulderSpan *= 0.92;
+    p.armThickness *= 0.9;
+    p.legThickness *= 1.04;
+    p.headScale *= 1.06;
+    armorHex = 0x3f7468;
+    trimHex = 0xcdbb98;
+    clothHex = 0x3a3432;
+    accentHex = 0xffa53a;
+  }
+
   return {
+    sculptId: useKilnWarden ? 'kiln_warden' : undefined,
     houseId,
     role: fighter.role,
     bruteVariant,
@@ -1908,15 +1925,15 @@ export function resolveFighterSculptConfig(
     clothHex,
     trimHex,
     accentHex,
-    hasBanner,
+    hasBanner: hasBanner && !useKilnWarden,
     hasPennant,
-    hasCape,
+    hasCape: hasCape && !useKilnWarden,
     hasLongcoat,
     hasRagSkirt,
     hasApron,
     hasTabard,
     hasHipSash,
-    bionicLeftArm: hasBionicArm,
+    bionicLeftArm: hasBionicArm && !useKilnWarden,
     bionicRightLeg: hasBionicLeg,
     battleScarLevel,
     trophyTier,

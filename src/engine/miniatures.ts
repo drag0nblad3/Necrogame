@@ -4,7 +4,8 @@ import { getBiomeProfile } from '../data/biomes';
 import { HOUSES } from '../data/houses';
 import { inferFighterSpyrerRig, SpyrerRigId } from '../data/equipmentLists';
 import { getDefaultBruteForHouse } from '../data/expansionContent';
-import { BruteVariantId, HouseId, SectorBiomeId, SkirmishFighter, Weapon } from '../types/game';
+import { BruteVariantId,
+  ExoticBeastId, HouseId, SectorBiomeId, SkirmishFighter, Weapon } from '../types/game';
 import {
   BodyArchetype,
   CraniumArchetype,
@@ -36,6 +37,7 @@ import {
   ModularEquipmentFlags,
   UniversalHeadVariantId,
 } from './factionSculptProfiles';
+import { buildBakedBeastPart, buildBakedProp, buildBakedStowedBlade, hasSpawnSculpt } from './bakedSculpts';
 import { buildUniversalSkinnedRig } from './skinnedMiniatures';
 
 export { buildWeaponMesh };
@@ -392,6 +394,8 @@ export interface MiniaturePoseRig {
   houseId: HouseId;
   role: SkirmishFighter['role'];
   spyrerRig: SpyrerRigId | null;
+  /** A walking machine whose arms are its tools: stands square and carries nothing in its hands. */
+  machine?: boolean;
   clothRig?: MiniatureClothRig;
   idleTempo?: number;
   headTiltAttitude?: number;
@@ -1981,6 +1985,8 @@ function applyDynamicPose(
       : ['tactical_step', 'lunge', 'kneeling', 'sprint', 'planted', 'tactical_step', 'lunge', 'sprint'];
     footing = generalFootings[footingHash % generalFootings.length];
   }
+  // Machines never kneel, sprint or perch on rubble
+  if (rig.machine) footing = 'planted';
 
   // Mirror lead leg cleanly on right-lead stances (e.g. duelist en-garde, reverse reaper, sighted pistol)
   const rightLead = rHipX < lHipX - 0.12;
@@ -2926,6 +2932,27 @@ function applyDynamicPose(
     }
   }
 
+  if (rig.machine) {
+    // Square, splayed mechanical stance: the hull stays level and the legs bend evenly
+    const bend = 0.26;
+    leftHipPivot.rotation.set(-bend, 0, -0.17);
+    rightHipPivot.rotation.set(-bend, 0, 0.17);
+    leftKneePivot.rotation.set(bend * 2, 0, 0);
+    rightKneePivot.rotation.set(bend * 2, 0, 0);
+    leftAnklePivot.rotation.set(-bend, 0, 0.17);
+    rightAnklePivot.rotation.set(-bend, 0, -0.17);
+    hipsGroup.position.y = 0.02 + (thighL + shinL) * Math.cos(bend) * Math.cos(0.17) + bootH;
+    hipsGroup.rotation.y = 0;
+    // Tool arms held low, wide and forward, one leading so the pose is not a mirror image
+    const lead = poseSeed % 2 === 0 ? 0.22 : -0.22;
+    spineGroup.rotation.set(baseHunch, lead * 0.5, 0);
+    headPivot.rotation.set(0, lead * 0.4, 0);
+    setArmPosture(rightShoulderPivot, rightElbowPivot, 1, -0.3 - lead, 0, 0.36, -0.85 - lead * 0.6, 0);
+    setArmPosture(leftShoulderPivot, leftElbowPivot, -1, -0.3 + lead, 0, 0.36, -0.85 + lead * 0.6, 0);
+    rightWristPivot.rotation.set(0.12, 0, 0);
+    leftWristPivot.rotation.set(0.12, 0, 0);
+  }
+
   // Snapshot Idle combat-ready pose angles + base weapon quaternions
   const standingWalkHipsY = Math.max(hipsGroup.position.y, 0.02 + thighL * 0.96 + shinL * 0.94 + bootH - 0.035);
   const idleSnap = {
@@ -2965,7 +2992,7 @@ function applyDynamicPose(
   // Pre-solve exact mathematically straight-forward (+Z, level downrange) Aim & Shoot pose for every ranged/heavy fighter!
   // Keeps dynamic varied tabletop carry in Idle while locking barrels DEAD STRAIGHT FORWARD when Aiming or Firing!
   let aimJoints: NonNullable<MiniaturePoseRig['baseJoints']>['aimJoints'] = undefined;
-  if (!isMelee && !isPolearm) {
+  if (!isMelee && !isPolearm && !rig.machine) {
     // 1. Blade hips & torso cleanly into marksman / heavy-brace / sighted-pistol firing stance
     if (isHeavy) {
       hipsGroup.rotation.y = 0.22;
@@ -3925,18 +3952,20 @@ export function animateMiniatureRig(
     // opposing pelvic/thoracic counter-twist, CoM flight bounce, and lively arm/weapon drive!
     if (rig.tacticalStepGroup) rig.tacticalStepGroup.visible = false;
     const speedScale = Math.min(1.24, 0.84 + strideSpeedNorm * 0.30);
-    const hipScale = (hasFlowingCloth ? 0.82 : 1.0) * speedScale;
-    const kneeScale = (hasFlowingCloth ? 0.86 : 1.0) * speedScale;
+    // Machines trudge: short level strides on flat feet, with the arms held out rather than pumping
+    const machine = Boolean(rig.machine);
+    const hipScale = (machine ? 0.6 : hasFlowingCloth ? 0.82 : 1.0) * speedScale;
+    const kneeScale = (machine ? 0.62 : hasFlowingCloth ? 0.86 : 1.0) * speedScale;
 
     evalSprintLeg(walkPhase, hipScale, kneeScale);
     const lHipTarget = _sprintLegOut.hipX;
     const lKneeTarget = _sprintLegOut.kneeX;
-    const lAnkleTarget = _sprintLegOut.ankleX;
+    const lAnkleTarget = machine ? -(lHipTarget + lKneeTarget) : _sprintLegOut.ankleX;
 
     evalSprintLeg(walkPhase + Math.PI, hipScale, kneeScale);
     const rHipTarget = _sprintLegOut.hipX;
     const rKneeTarget = _sprintLegOut.kneeX;
-    const rAnkleTarget = _sprintLegOut.ankleX;
+    const rAnkleTarget = machine ? -(rHipTarget + rKneeTarget) : _sprintLegOut.ankleX;
 
     // Phase-locked biomechanical drivers from actual stride progression uL in [0, 1)
     const TWO_PI = Math.PI * 2;
@@ -3953,14 +3982,14 @@ export function animateMiniatureRig(
     // Expressive athletic pelvis: lowered sprint CoM, flight bounce, lateral weight shift, forward tilt, yaw & hip drop
     const comBounce = (-0.018 + comWave * 0.044) * speedScale;
     const hipSwayX = stanceSide * 0.028 * speedScale;
-    const hipPitchTarget = 0.08 + 0.032 * speedScale + comWave * 0.022;
+    const hipPitchTarget = machine ? 0 : 0.08 + 0.032 * speedScale + comWave * 0.022;
     // Left hip is +X: advancing Left hip forward (+Z) is NEGATIVE Y yaw
     const hipYawWalk = base.hipYaw * 0.20 - strideDiff * 0.19 * speedScale + hipYawOff;
     const hipRollZ = stanceSide * 0.092 * speedScale;
 
     // Connected upper body: purposeful forward sprint lean + strong opposing thoracic counter-twist + shoulder counter-roll!
     const spinePitchTarget =
-      base.spinePitch + 0.22 + 0.075 * speedScale - comWave * 0.032 + spinePitchOff;
+      base.spinePitch + (machine ? 0.03 : 0.22 + 0.075 * speedScale) - comWave * 0.032 + spinePitchOff;
     const spineYawTarget =
       base.spineYaw * 0.25 +
       strideDiff * (base.isTwoHanded ? 0.145 : 0.24) * speedScale +
@@ -3991,15 +4020,15 @@ export function animateMiniatureRig(
       // Contralateral bent-elbow sprinter arm drive: Left arm swings BACK when Left leg drives FORWARD!
       const armSwingL = strideDiff;
       const armSwingR = -strideDiff;
-      const lShTarget = -0.14 + armSwingL * 0.62 * speedScale + lShX;
-      const rShTarget = -0.18 + armSwingR * 0.52 * speedScale + rShX;
+      const lShTarget = (machine ? base.lShoulderX + armSwingL * 0.16 : -0.14 + armSwingL * 0.62 * speedScale) + lShX;
+      const rShTarget = (machine ? base.rShoulderX + armSwingR * 0.16 : -0.18 + armSwingR * 0.52 * speedScale) + rShX;
       // Elbows pump tighter on forward upswing, open slightly on rear drive
-      const lElbPump = -0.88 - Math.max(0, -armSwingL) * 0.42 + Math.max(0, armSwingL) * 0.22 + lElbX;
-      const rElbPump = -0.84 - Math.max(0, -armSwingR) * 0.36 + Math.max(0, armSwingR) * 0.18 + rElbX;
+      const lElbPump = (machine ? base.lElbowX : -0.88 - Math.max(0, -armSwingL) * 0.42 + Math.max(0, armSwingL) * 0.22) + lElbX;
+      const rElbPump = (machine ? base.rElbowX : -0.84 - Math.max(0, -armSwingR) * 0.36 + Math.max(0, armSwingR) * 0.18) + rElbX;
       const lShYTarget = base.lShoulderY * 0.45 + Math.max(0, -armSwingL) * 0.22 + lShY;
       const rShYTarget = base.rShoulderY * 0.45 - Math.max(0, -armSwingR) * 0.22 + rShY;
-      const lShZTarget = Math.max(0.08, base.lShoulderZ * 0.65) + lShZ;
-      const rShZTarget = Math.min(-0.08, base.rShoulderZ * 0.65) + rShZ;
+      const lShZTarget = (machine ? base.lShoulderZ : Math.max(0.08, base.lShoulderZ * 0.65)) + lShZ;
+      const rShZTarget = (machine ? base.rShoulderZ : Math.min(-0.08, base.rShoulderZ * 0.65)) + rShZ;
 
       rig.leftShoulderPivot.rotation.x += (lShTarget - rig.leftShoulderPivot.rotation.x) * strideBlend;
       rig.leftShoulderPivot.rotation.y += (lShYTarget - rig.leftShoulderPivot.rotation.y) * strideBlend;
@@ -5717,6 +5746,18 @@ function mountFighterWeaponsAndPose(
   const isCleanMetal = isSpyrer || fighter.houseId === 'enforcers';
   const twoHanded = isTwoHandedWeapon(primary, hasShield);
 
+  if (rig.machine) {
+    // Its arms are its tools; any gun it is given rides on the hull, pointing forward
+    const gun = [primary, ...others].find((w) => w && w.category !== 'Melee' && w.category !== 'Grenade');
+    if (gun) {
+      const mounted = buildWeaponMesh(gun, handle.accentHex, [], isCleanMetal);
+      mounted.position.set(0.1, 0.46, 0.4);
+      rig.backSlingMount.add(mounted);
+    }
+    applyDynamicPose(rig, handle.weaponMountRight, handle.weaponMountLeft, primary, false, false);
+    return;
+  }
+
   if (primary) {
     handle.weaponMountRight.add(
       buildWeaponMesh(primary, handle.accentHex, fighter.attachments, isCleanMetal)
@@ -5776,6 +5817,22 @@ function mountFighterWeaponsAndPose(
       !backUsed
     ) {
       const slung = buildWeaponMesh(w, handle.accentHex, [], isCleanMetal);
+      backUsed = true;
+      if (slung.userData.sculpted) {
+        // Lie the weapon flat against the back: guns muzzle down, hafted weapons head up
+        slung.scale.setScalar(0.84);
+        if (w.category === 'Melee') {
+          slung.rotation.z = 0.5;
+          slung.position.set(0.06, -0.12, 0);
+        } else {
+          slung.quaternion
+            .setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.55)
+            .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, Math.PI / 2)));
+          slung.position.set(-0.05, 0.14, 0);
+        }
+        rig.backSlingMount.add(slung);
+        continue;
+      }
       slung.scale.setScalar(0.84);
       slung.position.set(0.02, -0.04, -0.04);
       slung.rotation.set(Math.PI * 0.44, 0.18, 0.56);
@@ -5788,8 +5845,17 @@ function mountFighterWeaponsAndPose(
       const slingBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.03, 0.022), buckleBrassMat);
       slingBuckle.position.set(-0.04, 0.07, 0.024);
       rig.backSlingMount.add(slung, slingStrap, slingBuckle);
-      backUsed = true;
     } else if (w.category === 'Pistol' && !holsterUsed) {
+      holsterUsed = true;
+      const holster = buildBakedProp('holster', handle.accentHex);
+      if (holster) {
+        const pistol = buildWeaponMesh(w, handle.accentHex, [], isCleanMetal);
+        pistol.scale.setScalar(0.76);
+        pistol.position.set(0.02, 0.0, 0.02);
+        pistol.rotation.set(Math.PI * 0.5, 0, 0);
+        rig.hipHolsterMount.add(holster, pistol);
+        continue;
+      }
       const holsterBody = new THREE.Mesh(
         new THREE.BoxGeometry(0.064, 0.16, 0.09),
         leatherStrapMat
@@ -5806,8 +5872,16 @@ function mountFighterWeaponsAndPose(
       stowedPistol.position.set(0.02, 0.0, 0.02);
       stowedPistol.rotation.set(Math.PI * 0.48, 0, -0.14);
       rig.hipHolsterMount.add(holsterBody, holsterFlap, snap, stowedPistol);
-      holsterUsed = true;
     } else if (w.category === 'Melee' && !sheathUsed) {
+      sheathUsed = true;
+      const sheathed = buildBakedStowedBlade(w, handle.accentHex, isCleanMetal);
+      if (sheathed) {
+        sheathed.scale.setScalar(0.78);
+        sheathed.position.set(-0.02, 0.02, 0.04);
+        sheathed.rotation.set(Math.PI - 0.5, 0, 0.12);
+        rig.hipSheathMount.add(sheathed);
+        continue;
+      }
       const scabbard = new THREE.Mesh(
         new THREE.BoxGeometry(0.04, 0.34, 0.07),
         leatherStrapMat
@@ -5822,7 +5896,6 @@ function mountFighterWeaponsAndPose(
       stowedBlade.position.set(-0.02, 0.02, 0.04);
       stowedBlade.rotation.set(Math.PI - 0.72, 0, 0.12);
       rig.hipSheathMount.add(scabbard, chape, stowedBlade);
-      sheathUsed = true;
     }
   }
 
@@ -6252,7 +6325,9 @@ export function createFighterMiniature(
     profile.avgWidth * (rigStyle?.widthMult ?? 1.0) * roleWidth * traits.widthMult;
 
   const baseRadius =
-    isBruteRole || abhuman === 'ogryn'
+    bruteVariant === 'ambot' || bruteVariant === 'exo_driller'
+      ? 0.64
+      : isBruteRole || abhuman === 'ogryn'
       ? 0.56
       : isLeader
       ? 0.48
@@ -7192,10 +7267,11 @@ varying float vMiniWorldY;`
       bruteVariant: nonHumanoidBrute,
       bodyPivot,
       mats: customMiniMats,
+      detailTier,
     });
 
     if (fighter.exoticBeast) {
-      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex);
+      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex, detailTier);
       petMesh.position.set(0.64, 0.08, -0.24);
       group.add(petMesh);
     }
@@ -7380,22 +7456,23 @@ varying float vMiniWorldY;`
     flangeR.position.set(0.085, 0.118, 0);
     tacticalStepGroup.add(plinth, pipe, flangeL, flangeR);
   } else {
-    // Sunken armored munitions crate / I-beam girder step
-    const crateBlock = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.175, 0.18), darkSteelMat);
-    crateBlock.position.y = 0.0875;
+    // Stacked broken masonry step
+    const crateBlock = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.15, 0.11, 6), darkSteelMat);
+    crateBlock.position.y = 0.055;
     crateBlock.castShadow = true;
     crateBlock.receiveShadow = true;
-    const lidRim = new THREE.Mesh(new THREE.BoxGeometry(0.195, 0.03, 0.195), steelMat);
-    lidRim.position.y = 0.165;
+    const lidRim = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.112, 0.075, 5), darkSteelMat);
+    lidRim.rotation.y = 0.6;
+    lidRim.position.set(0.01, 0.1425, -0.008);
     lidRim.castShadow = true;
-    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.182, 0.2), trimMat);
-    strap.position.y = 0.091;
+    const strap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.03, 0), darkSteelMat);
+    strap.position.set(0.06, 0.02, -0.12);
     tacticalStepGroup.add(crateBlock, lidRim, strap);
   }
   bodyPivot.add(tacticalStepGroup);
 
   // --- UNIFIED 23-BONE HEROIC HIGH-POLY SKINNEDMESH MINIATURE ROLLOUT (ALL 15 FACTIONS + HUMANOID BRUTES) ---
-  if (!options?.forceLegacy && !fighter.chaosSpawn) {
+  if (!options?.forceLegacy && (!fighter.chaosSpawn || hasSpawnSculpt())) {
     group.remove(bodyPivot);
     const skinned = buildUniversalSkinnedRig(fighter, detailTier, {
       headVariant: options?.headVariant,
@@ -7466,6 +7543,7 @@ varying float vMiniWorldY;`
       houseId: fighter.houseId,
       role: fighter.role,
       spyrerRig,
+      machine: bruteVariant === 'ambot' && skinned.skinnedMeshes[0].name === 'SculptSkinned',
       clothRig: skClothRig,
       idleTempo: skinned.config.variance.idleTempo,
       headTiltAttitude: skinned.config.variance.headTiltAttitude,
@@ -7489,7 +7567,7 @@ varying float vMiniWorldY;`
     // animateMiniatureRig layers subtle chest/neck/clavicle breathing dynamically!
 
     if (fighter.exoticBeast) {
-      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, skinned.config.accentHex);
+      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, skinned.config.accentHex, detailTier);
       petMesh.position.set(0.58, 0.08, -0.22);
       group.add(petMesh);
     }
@@ -12757,7 +12835,7 @@ varying float vMiniWorldY;`
 
   // --- HIGH-POLY 3D EXOTIC BEAST COMPANION ---
   if (fighter.exoticBeast) {
-    const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex);
+    const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex, detailTier);
     petMesh.position.set(0.58, 0.08, -0.22);
     group.add(petMesh);
   }
@@ -12931,7 +13009,9 @@ export function refreshMiniatureEquipment(handle: MiniatureHandle, fighter: Skir
 // ---------------------------------------------------------------------------
 // HIGH-POLY EXOTIC BEAST COMPANION MINIATURES
 // ---------------------------------------------------------------------------
-function buildExoticBeastMesh(petId: string, accentHex: number): THREE.Group {
+function buildExoticBeastMesh(petId: ExoticBeastId, accentHex: number, detailTier: ModelDetailTier): THREE.Group {
+  const sculpt = buildBakedBeastPart(petId, petId, detailTier);
+  if (sculpt) return new THREE.Group().add(sculpt);
   const expanded = buildExpandedExoticBeastMesh(petId, accentHex);
   if (expanded) return expanded;
   const g = new THREE.Group();

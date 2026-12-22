@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Weapon } from '../types/game';
+import { buildBakedProp, buildBakedWeapon } from './bakedSculpts';
 import { getSurfaceTextureBank } from './textures';
 
 /**
@@ -367,6 +368,36 @@ export function buildWeaponMesh(
       g.add(gravRing);
     }
   };
+
+  // --- SCULPTED WEAPONS (the generated versions below only run if the sculpts did not load) ---
+  const sculpted = weapon && buildBakedWeapon(weapon, accentHex, cleanMetal);
+  if (sculpted) {
+    g.add(sculpted);
+    root.userData.sculpted = true;
+    if (weapon.category !== 'Melee' && weapon.category !== 'Grenade') {
+      sculpted.geometry.computeBoundingBox();
+      const top = sculpted.geometry.boundingBox!.max;
+      const heavy = weapon.category === 'Heavy';
+      // Fittings are placed in unscaled gun space, then thickened exactly like the sculpt they sit on
+      // (GUN and HEAVY in tools/sculpt/weapons.ts)
+      const before = g.children.length;
+      addAttachmentScope(heavy ? 0.155 : 0.116, heavy ? 0.02 : 0.06, top.z - 0.02, heavy ? 0.11 : 0.08);
+      if (hasRadRounds || hasHotshot || hasInferno || hasExecutioner) {
+        const mag = new THREE.Mesh(getBevelBox(0.034, 0.05, 0.05, 0.006), magMat);
+        mag.position.set(0, 0.02, 0.1);
+        g.add(mag);
+      }
+      if (g.children.length > before) {
+        const fittings = new THREE.Group();
+        fittings.add(...g.children.slice(before));
+        const [axis, sx, sy] = heavy ? [0.085, 1.85, 1.75] : [0.062, 2, 1.85];
+        fittings.scale.set(sx, sy, 1);
+        fittings.position.y = axis * (1 - sy);
+        g.add(fittings);
+      }
+    }
+    return root;
+  }
 
   // --- 0. GRENADES, FLARES & MELTA BOMBS ---
   if (weapon?.category === 'Grenade') {
@@ -1981,6 +2012,12 @@ export function buildAssaultShieldMesh(accentHex: number, isSpyrer = false): THR
       g.add(spoke);
     }
     g.add(emitter, disc, rim, innerRim);
+    return g;
+  }
+
+  const sculpted = buildBakedProp('shield', accentHex);
+  if (sculpted) {
+    g.add(sculpted);
     return g;
   }
 

@@ -166,7 +166,7 @@ export interface SkinnedSculptAnchors {
   };
 }
 
-function matTRS(
+export function matTRS(
   px: number,
   py: number,
   pz: number,
@@ -391,7 +391,7 @@ export function appendHeroicSculptedBoot(
  * Orient a small surface-anchored prop (buckle, pouch, grenade, canteen, spike, holster, ornament)
  * strictly flush on an exact BodySurfaceSample along its outward normal!
  */
-function matOnSurface(
+export function matOnSurface(
   sample: BodySurfaceSample,
   normalOffset: number,
   sx = 1,
@@ -1096,11 +1096,11 @@ export function appendHighPolyCoreArmorAndGear(
       house === 'genestealer' ||
       house === 'escher')
   ) {
-    const gorgetBucket = isLeaderRole || house === 'escher' || house === 'spyrers' ? buckets.trim : buckets.armor;
+    const gorgetBucket = buckets.armor;
     gorgetBucket.push(
       buildConformalArmorShell(torso, {
         tMin: 0.77,
-        tMax: isLeaderRole ? 0.905 : 0.875,
+        tMax: isLeaderRole ? 0.865 : 0.85,
         thetaMin: isLeaderRole ? Math.PI * 0.02 : Math.PI * 0.08,
         thetaMax: isLeaderRole ? Math.PI * 0.98 : Math.PI * 0.92,
         tSegs: segs(4),
@@ -2437,12 +2437,12 @@ export function appendFlowingClothAndRoleBanners(
     const capeTopHalfW = a.chestHalfW * (isChampHalfCape ? 0.94 : isLeaderCloth ? 1.26 : 1.18);
     const capeBotHalfW = a.chestHalfW * (
       isChampHalfCape
-        ? 1.48
+        ? 1.2
         : isLeaderCloth
-        ? 2.18
+        ? 1.62
         : forceCowlCloak && !cfg.hasCape
         ? 1.65
-        : 1.94
+        : 1.5
     );
     const capeDropH =
       (a.pelvisPt.y + a.torsoH * 0.36) *
@@ -2480,9 +2480,9 @@ export function appendFlowingClothAndRoleBanners(
           // Wrap tightly around shoulders at top (overlapping directly into cowl mantle!) then cascade behind heels!
           const shoulderWrapZ = (1 - v) * (1 - s * s) * -0.018 + (1 - v) * s * s * 0.068;
           const packArchZ = -Math.sin(Math.min(1, v / 0.38) * Math.PI * 0.5) * (cfg.equipment.backPack ? 0.068 : 0.022);
-          const rearFlareZ = -(isLeaderCloth ? 0.185 : 0.155) * Math.pow(v, 1.25);
+          const rearFlareZ = -(isLeaderCloth ? 0.085 : 0.07) * Math.pow(v, 1.6);
           // 5 sculpted vertical drape pleats deepening toward hem!
-          const pleat = Math.sin(u * Math.PI * 5) * 0.022 * Math.pow(v, 0.85);
+          const pleat = Math.sin(u * Math.PI * 9) * 0.03 * Math.pow(v, 0.85);
           const z = topZ + shoulderWrapZ + packArchZ + rearFlareZ + pleat;
           // Diagonal tattered sweep on Champion half-cape, regal scalloped hem on Leader!
           const hemJag = isChampHalfCape
@@ -3605,17 +3605,17 @@ export function appendSignatureHeadwearAndHair(
         // Bold surface-seated eyeball (matte white sclera tinted crisp off-white)
         buckets.skin.push(
           skinStaticPart(
-            new THREE.SphereGeometry(0.0175 * hs, 12, 8),
-            matTRS(ex, ey, ez, 0, 0, 0, 1.02, 0.88, 0.82),
+            new THREE.SphereGeometry(0.0145 * hs, 12, 8),
+            matTRS(ex, ey, ez - 0.001 * hs, 0, 0, 0, 1.12, 0.62, 0.82),
             headW,
-            [1.48, 1.44, 1.40]
+            [1.12, 1.1, 1.08]
           )
         );
         // Deep contrasting iris & pupil proud on cornea so gaze reads unmistakably at tabletop zoom!
         buckets.skin.push(
           skinStaticPart(
-            new THREE.SphereGeometry(0.0102 * hs, 8, 6),
-            matTRS(ex * 0.985, ey, ez + 0.0125 * hs, 0, 0, 0, 1.0, 1.0, 0.45),
+            new THREE.SphereGeometry(0.0078 * hs, 8, 6),
+            matTRS(ex * 0.985, ey, ez + 0.0095 * hs, 0, 0, 0, 1.0, 1.0, 0.45),
             headW,
             [0.09, 0.08, 0.09]
           )
@@ -3623,26 +3623,26 @@ export function appendSignatureHeadwearAndHair(
         // Prominent sculpted upper eyelid arch (intense grimdark scowl)
         buckets.skin.push(
           skinStaticPart(
-            new THREE.TorusGeometry(0.0185 * hs, 0.0054 * hs, 6, 12, Math.PI),
-            matTRS(ex, ey + 0.0035 * hs, ez + 0.0055 * hs, 0.24, side * 0.18, side * -0.16),
+            new THREE.TorusGeometry(0.0165 * hs, 0.0050 * hs, 6, 12, Math.PI),
+            matTRS(ex, ey + 0.001 * hs, ez + 0.0045 * hs, 0.24, side * 0.18, side * 0.1, 1.05, 0.62, 1),
             headW,
-            [0.84, 0.76, 0.72]
+            [0.66, 0.56, 0.52]
           )
         );
         // Sculpted lower eyelid rim
         buckets.skin.push(
           skinStaticPart(
-            new THREE.TorusGeometry(0.0175 * hs, 0.0040 * hs, 5, 10, Math.PI),
-            matTRS(ex, ey - 0.004 * hs, ez + 0.0045 * hs, -0.16, side * 0.15, Math.PI + side * 0.06),
+            new THREE.TorusGeometry(0.0155 * hs, 0.0030 * hs, 5, 10, Math.PI),
+            matTRS(ex, ey - 0.002 * hs, ez + 0.003 * hs, -0.16, side * 0.15, Math.PI + side * 0.06, 1.05, 0.55, 1),
             headW,
-            [0.86, 0.78, 0.74]
+            [0.92, 0.86, 0.83]
           )
         );
         // Bold 3D Heroic Eyebrow Arch sitting cleanly above the orbital brow ridge!
         buckets.hair.push(
           skinStaticPart(
             makeBevelPlate(0.042 * hs, 0.0115 * hs, 0.013 * hs, 0.003 * hs),
-            matTRS(ex, ey + 0.026 * hs, ez + 0.015 * hs, 0.08, side * 0.24, side * 0.16),
+            matTRS(ex, ey + 0.021 * hs, ez + 0.013 * hs, 0.08, side * 0.24, side * 0.2),
             headW,
             hairRoot
           )
