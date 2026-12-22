@@ -322,6 +322,15 @@ interface AiReplayMoment {
   vfx?: SkirmishVfxEvent;
 }
 
+/** Sound of an attack leaving the weapon. Events nobody attacked for stay silent unless they name a weapon. */
+function playAttackSound(ev: SkirmishVfxEvent, burst: { rounds: number; interval: number } | null) {
+  if (!ev.attackerId && !ev.weaponVisual) return;
+  const visual = ev.weaponVisual;
+  const inMelee = ev.type === 'melee' || ev.isExecution;
+  // A gun used as a club does not go bang
+  soundFX.playWeapon(inMelee && visual !== 'blade' && visual !== 'heavyaxe' ? 'heavyaxe' : visual || 'bolter', burst);
+}
+
 const CINEMATIC_CAM_KEY = 'necromunda_cinematic_cam_v1';
 const AMBIENT_AUDIO_KEY = 'necromunda_ambient_v1';
 const VOX_BARKS_KEY = 'necromunda_vox_v1';
@@ -1151,7 +1160,6 @@ export function SkirmishView({
     ) {
       const power = WYRD_POWERS[s.pendingWyrdPower];
       if (power && tileDistance(current.x, current.z, tapped.x, tapped.z) <= power.rangeTiles + 0.35) {
-        soundFX.playWeapon('web');
         soundFX.playDiceClatter();
         setPendingTargetId(null);
         setMoveUndoState(null);
@@ -1176,7 +1184,6 @@ export function SkirmishView({
         const evalRes = evaluateShot(s, current, tapped, w);
         setPendingTargetId((prev) => {
           if (prev === tapped.id && evalRes.canShoot) {
-            soundFX.playWeapon(w.visualType);
             soundFX.playDiceClatter();
             setMoveUndoState(null);
             setState((currState) => executeShoot(currState, current.id, tapped.id));
@@ -1208,7 +1215,6 @@ export function SkirmishView({
             );
             engineRef.current?.setCameraTrackFighter(current.id);
           }
-          soundFX.playWeapon('heavyaxe');
           soundFX.playDiceClatter();
           setPendingTargetId(null);
           setMoveUndoState(null);
@@ -1223,7 +1229,6 @@ export function SkirmishView({
         const opts = getFightTargets(s, current);
         const match = opts.find((o) => o.target.id === tapped.id);
         if (match) {
-          soundFX.playWeapon('blade');
           soundFX.playDiceClatter();
           setPendingTargetId(null);
           setMoveUndoState(null);
@@ -1674,99 +1679,109 @@ export function SkirmishView({
 
   // --- TRIGGER VFX, AUDIO & VOX BARKS ON COMBAT EVENTS ---
   const lastVfxIdRef = useRef<string | null>(null);
+  const [landedVfxId, setLandedVfxId] = useState<string | null>(null);
   useEffect(() => {
     if (state.lastVfx && state.lastVfx.id !== lastVfxIdRef.current) {
       const ev = state.lastVfx;
       lastVfxIdRef.current = ev.id;
-      engineRef.current?.spawnVfx(ev);
-      const attacker = ev.attackerId
-        ? stateRef.current.fighters.find((f) => f.id === ev.attackerId)
-        : undefined;
-
-      if (ev.type === 'ooa') {
-        soundFX.playHit(true);
-        soundFX.playSlowMoKill();
-        if (attacker) triggerVoxBark(attacker, 'ooa', true);
-
-        const fast = aiSpeedRef.current === 2;
-        const impactId = Date.now();
-        setCinemaImpact({
-          id: impactId,
-          tone: 'ooa',
-          letterbox: cinematicCamRef.current,
-        });
-        if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
-        cinemaTimerRef.current = window.setTimeout(
-          () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
-          fast ? 720 : 1380
-        );
-
-        const targetFighter = ev.targetId
-          ? stateRef.current.fighters.find((f) => f.id === ev.targetId)
+      const onImpact = () => {
+        setLandedVfxId(ev.id);
+        const attacker = ev.attackerId
+          ? stateRef.current.fighters.find((f) => f.id === ev.attackerId)
           : undefined;
-        const killerLabel = ev.killerName || attacker?.name || 'Underhive Fighter';
-        const victimLabel = ev.victimName || targetFighter?.name || 'Target';
-        const wepLabel = ev.weaponName || 'Lethal Strike';
-        const capId = impactId + 1;
-        setKillCaption({
-          id: capId,
-          killerName: killerLabel,
-          victimName: victimLabel,
-          weaponName: wepLabel,
-          killerHouseId: attacker?.houseId || stateRef.current.playerHouseId,
-          victimHouseId: targetFighter?.houseId || stateRef.current.enemyHouseId,
-          isFirstBlood: ev.isFirstBlood,
-          isExecution: ev.isExecution,
-        });
-        if (killCaptionTimerRef.current !== null) window.clearTimeout(killCaptionTimerRef.current);
-        killCaptionTimerRef.current = window.setTimeout(
-          () => setKillCaption((curr) => (curr && curr.id === capId ? null : curr)),
-          fast ? 1450 : 2000
-        );
 
-        if (ev.isFirstBlood) {
-          enqueueBanner(
-            {
-              eyebrow: 'First Blood Drawn',
-              title: `${killerLabel} Eliminated ${victimLabel}`,
-              subtitle: `${wepLabel} · +2 XP Takedown`,
-              houseId: attacker?.houseId || stateRef.current.playerHouseId,
-              tone: 'gold',
-              wide: true,
-              durationMs: 2000,
-            },
-            true
+        if (ev.type === 'ooa') {
+          soundFX.playHit(true);
+          soundFX.playSlowMoKill();
+          if (attacker) triggerVoxBark(attacker, 'ooa', true);
+
+          const fast = aiSpeedRef.current === 2;
+          const impactId = Date.now();
+          setCinemaImpact({
+            id: impactId,
+            tone: 'ooa',
+            letterbox: cinematicCamRef.current,
+          });
+          if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
+          cinemaTimerRef.current = window.setTimeout(
+            () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
+            fast ? 720 : 1380
           );
-        }
-      } else if (ev.isMiss || ev.type === 'miss') {
-        soundFX.playRicochet();
-        if (ev.isJammed && attacker) {
+
+          const targetFighter = ev.targetId
+            ? stateRef.current.fighters.find((f) => f.id === ev.targetId)
+            : undefined;
+          const killerLabel = ev.killerName || attacker?.name || 'Underhive Fighter';
+          const victimLabel = ev.victimName || targetFighter?.name || 'Target';
+          const wepLabel = ev.weaponName || 'Lethal Strike';
+          const capId = impactId + 1;
+          setKillCaption({
+            id: capId,
+            killerName: killerLabel,
+            victimName: victimLabel,
+            weaponName: wepLabel,
+            killerHouseId: attacker?.houseId || stateRef.current.playerHouseId,
+            victimHouseId: targetFighter?.houseId || stateRef.current.enemyHouseId,
+            isFirstBlood: ev.isFirstBlood,
+            isExecution: ev.isExecution,
+          });
+          if (killCaptionTimerRef.current !== null) window.clearTimeout(killCaptionTimerRef.current);
+          killCaptionTimerRef.current = window.setTimeout(
+            () => setKillCaption((curr) => (curr && curr.id === capId ? null : curr)),
+            fast ? 1450 : 2000
+          );
+
+          if (ev.isFirstBlood) {
+            enqueueBanner(
+              {
+                eyebrow: 'First Blood Drawn',
+                title: `${killerLabel} Eliminated ${victimLabel}`,
+                subtitle: `${wepLabel} · +2 XP Takedown`,
+                houseId: attacker?.houseId || stateRef.current.playerHouseId,
+                tone: 'gold',
+                wide: true,
+                durationMs: 2000,
+              },
+              true
+            );
+          }
+        } else if (ev.isMiss || ev.type === 'miss') {
+          soundFX.playRicochet();
+          if (ev.isJammed && attacker) {
+            triggerVoxBark(attacker, 'jam', true);
+          }
+        } else if (ev.type === 'explosion' || ev.isBlast) {
+          soundFX.playHit(false);
+          soundFX.playCritSting();
+          const impactId = Date.now();
+          setCinemaImpact({ id: impactId, tone: 'crit', letterbox: false });
+          if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
+          cinemaTimerRef.current = window.setTimeout(
+            () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
+            540
+          );
+          if (attacker) triggerVoxBark(attacker, 'blast');
+        } else if (ev.isCrit) {
+          soundFX.playHit(false);
+          soundFX.playCritSting();
+          const impactId = Date.now();
+          setCinemaImpact({ id: impactId, tone: 'crit', letterbox: false });
+          if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
+          cinemaTimerRef.current = window.setTimeout(
+            () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
+            500
+          );
+          if (attacker) triggerVoxBark(attacker, 'crit');
+        } else if (ev.isJammed && attacker) {
           triggerVoxBark(attacker, 'jam', true);
         }
-      } else if (ev.type === 'explosion' || ev.isBlast) {
-        soundFX.playHit(false);
-        soundFX.playCritSting();
-        const impactId = Date.now();
-        setCinemaImpact({ id: impactId, tone: 'crit', letterbox: false });
-        if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
-        cinemaTimerRef.current = window.setTimeout(
-          () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
-          540
-        );
-        if (attacker) triggerVoxBark(attacker, 'blast');
-      } else if (ev.isCrit) {
-        soundFX.playHit(false);
-        soundFX.playCritSting();
-        const impactId = Date.now();
-        setCinemaImpact({ id: impactId, tone: 'crit', letterbox: false });
-        if (cinemaTimerRef.current !== null) window.clearTimeout(cinemaTimerRef.current);
-        cinemaTimerRef.current = window.setTimeout(
-          () => setCinemaImpact((curr) => (curr && curr.id === impactId ? null : curr)),
-          500
-        );
-        if (attacker) triggerVoxBark(attacker, 'crit');
-      } else if (ev.isJammed && attacker) {
-        triggerVoxBark(attacker, 'jam', true);
+      };
+      // Sounds, screen flashes and captions wait for the shot to leave the barrel and to land
+      const engine = engineRef.current;
+      if (engine) engine.spawnVfx(ev, { onFire: (burst) => playAttackSound(ev, burst), onImpact });
+      else {
+        playAttackSound(ev, null);
+        onImpact();
       }
     }
   }, [state.lastVfx, triggerVoxBark, enqueueBanner]);
@@ -1868,14 +1883,32 @@ export function SkirmishView({
     prevAshStormRef.current = rounds;
   }, [state.ashStormRounds, state.activeTeam, state.playerHouseId, state.enemyHouseId, enqueueBanner]);
 
+  // When an attack ends the battle, let it be seen before the results cover the board
+  const [resultsReady, setResultsReady] = useState(state.status !== 'active');
+  const activeVfxIdRef = useRef<string | null>(null);
+  const lastVfxId = state.lastVfx?.id ?? null;
+  useEffect(() => {
+    if (state.status === 'active') {
+      activeVfxIdRef.current = lastVfxId;
+      setResultsReady(false);
+      return;
+    }
+    const fast = aiSpeedRef.current === 2;
+    const wait = lastVfxId === activeVfxIdRef.current ? 0 : lastVfxId !== landedVfxId ? 8000 : fast ? 800 : 1500;
+    const timer = window.setTimeout(() => setResultsReady(true), wait);
+    return () => window.clearTimeout(timer);
+  }, [state.status, lastVfxId, landedVfxId]);
+  const showResults = state.status !== 'active' && resultsReady;
+
   // Victory / Defeat fanfare
   useEffect(() => {
+    if (!showResults) return;
     if (state.status === 'victory') {
       soundFX.playVictory();
     } else if (state.status === 'defeat') {
       soundFX.playDefeat();
     }
-  }, [state.status]);
+  }, [showResults, state.status]);
 
   // Dramatic Round Start / Priority Banner + Turn Transition Stingers
   useEffect(() => {
@@ -1970,6 +2003,8 @@ export function SkirmishView({
     let cancelled = false;
     let timerId = 0;
     let waitingForWalkFinish = false;
+    let waitingForImpact = false;
+    let attackStartedAt = 0;
     const fast = aiSpeed === 2;
 
     const schedule = (ms: number, fn: () => void) => {
@@ -1990,6 +2025,17 @@ export function SkirmishView({
       if (engineRef.current?.isAnyFighterMoving()) {
         waitingForWalkFinish = true;
         schedule(120, runDirectorStep);
+        return;
+      }
+      // On a slow device the shot can take longer than the pause that follows it
+      if (engineRef.current?.isAttackPlaying() && Date.now() - attackStartedAt < 8000) {
+        waitingForImpact = true;
+        schedule(120, runDirectorStep);
+        return;
+      }
+      if (waitingForImpact) {
+        waitingForImpact = false;
+        schedule(fast ? 300 : 800, runDirectorStep);
         return;
       }
       if (waitingForWalkFinish) {
@@ -2078,9 +2124,8 @@ export function SkirmishView({
       }
 
       if (newVfx) {
-        soundFX.playWeapon(
-          newVfx.weaponVisual || (newVfx.type === 'melee' ? 'heavyaxe' : 'bolter')
-        );
+        // The weapon and hit sounds play with the effect itself
+        if (movedEnemy) soundFX.playMove();
       } else if (movedEnemy) {
         soundFX.playMove();
       } else {
@@ -2176,6 +2221,12 @@ export function SkirmishView({
         nextDelay = fast ? 360 : 940;
       }
 
+      // Attacks take a moment to aim, fire and land before their result shows
+      if (newVfx) {
+        attackStartedAt = Date.now();
+        nextDelay += fast ? 100 : 250;
+      }
+
       schedule(nextDelay, runDirectorStep);
     };
 
@@ -2254,17 +2305,16 @@ export function SkirmishView({
       const engine = engineRef.current;
       if (engine) {
         if (moment.vfx) {
-          engine.spawnVfx(moment.vfx, { replay: true });
-          soundFX.playWeapon(
-            moment.vfx.weaponVisual || (moment.vfx.type === 'melee' ? 'heavyaxe' : 'bolter')
-          );
-          if (moment.vfx.type === 'ooa') {
-            soundFX.playHit(true);
-          } else if (moment.vfx.isMiss || moment.vfx.type === 'miss') {
-            soundFX.playRicochet();
-          } else if (moment.vfx.type === 'explosion' || moment.vfx.isCrit) {
-            soundFX.playHit(false);
-          }
+          const ev = moment.vfx;
+          engine.spawnVfx(ev, {
+            replay: true,
+            onFire: (burst) => playAttackSound(ev, burst),
+            onImpact: () => {
+              if (ev.type === 'ooa') soundFX.playHit(true);
+              else if (ev.isMiss || ev.type === 'miss') soundFX.playRicochet();
+              else if (ev.type === 'explosion' || ev.isBlast || ev.isCrit) soundFX.playHit(false);
+            },
+          });
         } else if (moment.kind === 'move' || moment.kind === 'charge') {
           engine.focusActionSpan(moment.from, moment.to);
           engine.spawnReplayMoveArc(
@@ -2319,7 +2369,6 @@ export function SkirmishView({
 
   const handleConfirmFire = (targetId: string) => {
     if (!selectedFighter || !selectedWeapon) return;
-    soundFX.playWeapon(selectedWeapon.visualType);
     soundFX.playDiceClatter();
     setPendingTargetId(null);
     setMoveUndoState(null);
@@ -2343,7 +2392,6 @@ export function SkirmishView({
       );
       engineRef.current?.setCameraTrackFighter(selectedFighter.id);
     }
-    soundFX.playWeapon('heavyaxe');
     soundFX.playDiceClatter();
     setPendingTargetId(null);
     setMoveUndoState(null);
@@ -2352,7 +2400,6 @@ export function SkirmishView({
 
   const handleConfirmFight = (target: SkirmishFighter) => {
     if (!selectedFighter) return;
-    soundFX.playWeapon('blade');
     soundFX.playDiceClatter();
     setPendingTargetId(null);
     setMoveUndoState(null);
@@ -2428,8 +2475,6 @@ export function SkirmishView({
 
   const handleCoupDeGrace = (targetId: string) => {
     if (!selectedFighter) return;
-    soundFX.playWeapon('blade');
-    soundFX.playHit(true);
     setPendingTargetId(null);
     setMoveUndoState(null);
     setState((s) => executeCoupDeGrace(s, selectedFighter.id, targetId));
@@ -2462,7 +2507,6 @@ export function SkirmishView({
 
   const handleBreachDoor = (dx: number, dz: number, viaMelee = false) => {
     if (!selectedFighter) return;
-    soundFX.playWeapon(viaMelee ? 'melee' : effectiveSelectedWeapon?.visualType || 'bolter');
     soundFX.playDiceClatter();
     setPendingTargetId(null);
     setMoveUndoState(null);
@@ -2516,7 +2560,6 @@ export function SkirmishView({
 
   const handleAttackGenerator = () => {
     if (!selectedFighter) return;
-    soundFX.playWeapon(selectedWeapon?.visualType || 'bolter');
     soundFX.playDiceClatter();
     setPendingTargetId(null);
     setMoveUndoState(null);
@@ -2603,7 +2646,6 @@ export function SkirmishView({
 
   const handleShootBarrel = (bx: number, bz: number) => {
     if (!selectedFighter) return;
-    soundFX.playWeapon('flamer');
     soundFX.playDiceClatter();
     setPendingTargetId(null);
     setMoveUndoState(null);
@@ -5975,7 +6017,7 @@ export function SkirmishView({
       )}
 
       {/* Battle Conclusion Overlay */}
-      {state.status !== 'active' && (
+      {showResults && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/82 p-0 sm:p-4">
           <div className="w-full max-w-xl max-h-[90vh] flex flex-col sm:rounded-2xl rounded-t-2xl bg-[#12171d] border border-[#2a3440] overflow-hidden">
             {/* Header */}
