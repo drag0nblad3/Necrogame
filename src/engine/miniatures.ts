@@ -7380,16 +7380,17 @@ varying float vMiniWorldY;`
     flangeR.position.set(0.085, 0.118, 0);
     tacticalStepGroup.add(plinth, pipe, flangeL, flangeR);
   } else {
-    // Sunken armored munitions crate / I-beam girder step
-    const crateBlock = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.175, 0.18), darkSteelMat);
-    crateBlock.position.y = 0.0875;
+    // Stacked broken masonry step
+    const crateBlock = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.15, 0.11, 6), darkSteelMat);
+    crateBlock.position.y = 0.055;
     crateBlock.castShadow = true;
     crateBlock.receiveShadow = true;
-    const lidRim = new THREE.Mesh(new THREE.BoxGeometry(0.195, 0.03, 0.195), steelMat);
-    lidRim.position.y = 0.165;
+    const lidRim = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.112, 0.075, 5), darkSteelMat);
+    lidRim.rotation.y = 0.6;
+    lidRim.position.set(0.01, 0.1425, -0.008);
     lidRim.castShadow = true;
-    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.182, 0.2), trimMat);
-    strap.position.y = 0.091;
+    const strap = new THREE.Mesh(new THREE.DodecahedronGeometry(0.03, 0), darkSteelMat);
+    strap.position.set(0.06, 0.02, -0.12);
     tacticalStepGroup.add(crateBlock, lidRim, strap);
   }
   bodyPivot.add(tacticalStepGroup);

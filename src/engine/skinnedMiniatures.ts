@@ -7,6 +7,7 @@ import {
   resolveFighterSculptConfig,
   UniversalHeadVariantId,
 } from './factionSculptProfiles';
+import { appendKilnWardenSculpt } from './kilnWarden';
 import { getSculptGeo, ModelDetailTier } from './sculptedGeometry';
 import {
   appendFlowingClothAndRoleBanners,
@@ -1281,7 +1282,7 @@ export function buildUniversalSkinnedRig(
     const clothTag = isFlowingCloth && !isLow ? 'cloth' : 'rigid';
     const wearTag = Math.round(wearLevel * 10);
     const biomeTag = biomeId ?? 'def';
-    const key = `skinned_paint_v6_${tierTag}_${teamTag}_${metalTag}_${clothTag}_${wearTag}_${biomeTag}_${Math.round(zenStrength * 100)}_${Math.round(edgeStrength * 100)}_${Math.round(rimStrength * 100)}`;
+    const key = `skinned_paint_v7_${tierTag}_${teamTag}_${metalTag}_${clothTag}_${wearTag}_${biomeTag}_${Math.round(zenStrength * 100)}_${Math.round(edgeStrength * 100)}_${Math.round(rimStrength * 100)}`;
     mat.customProgramCacheKey = () => key;
     mat.onBeforeCompile = (shader) => {
       const enableClothWave = isFlowingCloth && !isLow;
@@ -1315,7 +1316,7 @@ varying float vMiniWorldY;`
           `#include <worldpos_vertex>
 vMiniWorldNormal = normalize((modelMatrix * vec4(objectNormal, 0.0)).xyz);
 vMiniViewPos = -mvPosition.xyz;
-vMiniWorldY = (modelMatrix * vec4(transformed, 1.0)).y;`
+vMiniWorldY = (modelMatrix * vec4(transformed, 1.0)).y - modelMatrix[3].y;`
         );
 
       if (enableClothWave) {
@@ -1342,8 +1343,8 @@ vMiniWorldY = (modelMatrix * vec4(transformed, 1.0)).y;`
       const wearEdgeBoost = (0.24 + wearLevel * 0.22).toFixed(3);
       const grimeStrength = (0.22 + wearLevel * 0.16).toFixed(3);
       const edgeTintCode = isMetallicWear
-        ? `diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.80, 0.84), clamp(edgeHighlight * ${wearEdgeBoost}, 0.0, 0.62));`
-        : `diffuseColor.rgb += vec3(edgeHighlight * 0.24);`;
+        ? `diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.55 + vec3(0.07, 0.07, 0.065), clamp(edgeHighlight * ${wearEdgeBoost} * 2.0, 0.0, 0.75));`
+        : `diffuseColor.rgb += diffuseColor.rgb * edgeHighlight * 0.45;`;
 
       const colorSnippet = isLow
         ? `#include <color_fragment>
@@ -1351,8 +1352,8 @@ vMiniWorldY = (modelMatrix * vec4(transformed, 1.0)).y;`
   vec3 miniWN = normalize(vMiniWorldNormal);
   float zen = clamp(miniWN.y * 0.5 + 0.5, 0.0, 1.0);
   float zenMul = mix(1.0 - ${zenStrength.toFixed(3)} * 0.50, 1.0 + ${zenStrength.toFixed(3)} * 0.34, smoothstep(0.14, 0.90, zen));
-  float deckH = mod(max(0.0, vMiniWorldY + 0.02), 1.65);
-  float bootGrime = (1.0 - smoothstep(0.08, 0.46, deckH)) * ${grimeStrength};
+  float deckH = max(0.0, vMiniWorldY);
+  float bootGrime = (1.0 - smoothstep(0.02, 0.36, deckH)) * ${grimeStrength};
   diffuseColor.rgb = mix(diffuseColor.rgb * zenMul, ${grimeVecLiteral}, bootGrime * 0.65);
 }`
         : `#include <color_fragment>
@@ -1365,13 +1366,14 @@ float miniBootGrime = 0.0;
   vec3 dNdx = dFdx(miniWN);
   vec3 dNdy = dFdy(miniWN);
   float curv = clamp((length(dNdx) + length(dNdy)) * 1.28, 0.0, 1.0);
-  float edgeHighlight = smoothstep(0.14, 0.62, curv) * ${edgeStrength.toFixed(3)} * (0.48 + 0.52 * zen);
+  float miniFacing = clamp(abs(dot(normalize(vNormal), normalize(vMiniViewPos))), 0.0, 1.0);
+  float edgeHighlight = smoothstep(0.20, 0.70, curv) * smoothstep(0.30, 0.62, miniFacing) * ${edgeStrength.toFixed(3)} * (0.35 + 0.65 * zen);
   miniEdgeChip = edgeHighlight;
   float cavityShade = smoothstep(0.04, 0.32, curv) * (1.0 - zen) * ${edgeStrength.toFixed(3)} * 0.48;
   diffuseColor.rgb = mix(diffuseColor.rgb * zenMul, diffuseColor.rgb * vec3(0.32, 0.26, 0.22), clamp(cavityShade, 0.0, 0.68));
   ${edgeTintCode}
-  float deckH = mod(max(0.0, vMiniWorldY + 0.02), 1.65);
-  miniBootGrime = (1.0 - smoothstep(0.08, 0.44, deckH)) * ${grimeStrength} * (0.65 + 0.35 * (1.0 - zen));
+  float deckH = max(0.0, vMiniWorldY);
+  miniBootGrime = (1.0 - smoothstep(0.02, 0.34, deckH)) * ${grimeStrength} * (0.65 + 0.35 * (1.0 - zen));
   diffuseColor.rgb = mix(diffuseColor.rgb, ${grimeVecLiteral}, clamp(miniBootGrime, 0.0, 0.52));
 }`;
 
@@ -1398,7 +1400,7 @@ varying float vMiniWorldY;`
           `{
   vec3 miniVD = normalize(vMiniViewPos);
   float rimDot = 1.0 - clamp(abs(dot(normalize(vNormal), miniVD)), 0.0, 1.0);
-  float miniRim = pow(rimDot, 2.5) * ${rimStrength.toFixed(3)};
+  float miniRim = pow(rimDot, 3.5) * ${(rimStrength * 0.3).toFixed(3)};
   gl_FragColor.rgb += mix(${teamRimLow}, ${teamRimHigh}, clamp(vMiniWorldNormal.y * 0.5 + 0.5, 0.0, 1.0)) * miniRim;
 }
 #include <dithering_fragment>`
@@ -1450,9 +1452,9 @@ varying float vMiniWorldY;`
       map: surf.armorMap,
       normalMap: surf.armorNormal,
       roughnessMap: surf.armorRoughness,
-      normalScale: new THREE.Vector2(isCleanMetal ? 0.9 : 1.18, isCleanMetal ? 0.9 : 1.18),
-      roughness: Math.min(0.86, prof.armorRoughness + 0.14),
-      metalness: Math.min(0.88, prof.armorMetalness),
+      normalScale: new THREE.Vector2(isCleanMetal ? 0.4 : 0.6, isCleanMetal ? 0.4 : 0.6),
+      roughness: THREE.MathUtils.clamp(prof.armorRoughness + 0.34, 0.6, 0.86),
+      metalness: prof.armorMetalness * 0.28,
     }),
     0.48,
     0.78,
@@ -1467,7 +1469,7 @@ varying float vMiniWorldY;`
       map: surf.fabricMap,
       normalMap: surf.fabricNormal,
       roughnessMap: surf.fabricRoughness,
-      normalScale: new THREE.Vector2(1.08, 1.08),
+      normalScale: new THREE.Vector2(0.5, 0.5),
       roughness: 0.88,
       metalness: 0.04,
     }),
@@ -1484,7 +1486,7 @@ varying float vMiniWorldY;`
       map: surf.fabricMap,
       normalMap: surf.fabricNormal,
       roughnessMap: surf.fabricRoughness,
-      normalScale: new THREE.Vector2(1.12, 1.12),
+      normalScale: new THREE.Vector2(0.5, 0.5),
       roughness: 0.86,
       metalness: 0.04,
       side: THREE.DoubleSide,
@@ -1520,8 +1522,8 @@ varying float vMiniWorldY;`
       normalMap: surf.armorNormal,
       roughnessMap: surf.armorRoughness,
       normalScale: new THREE.Vector2(0.95, 0.95),
-      roughness: 0.36,
-      metalness: 0.84,
+      roughness: 0.52,
+      metalness: 0.62,
     }),
     0.48,
     0.74,
@@ -1537,8 +1539,8 @@ varying float vMiniWorldY;`
       normalMap: surf.armorNormal,
       roughnessMap: surf.armorRoughness,
       normalScale: new THREE.Vector2(0.82, 0.82),
-      roughness: 0.32,
-      metalness: 0.82,
+      roughness: 0.52,
+      metalness: 0.5,
     }),
     0.48,
     0.72,
@@ -1584,7 +1586,9 @@ varying float vMiniWorldY;`
   // --- 3. REFINED ANATOMICAL TORSO + PELVIS + NECK LOFT (NATURAL S-CURVE, ATHLETIC V-TAPER) ---
   const chestHalfW = 0.184 * p.chestWidth * wBake;
   const chestDepth = 0.118 * p.chestDepth * wBake;
-  const waistHalfW = 0.126 * p.waistWidth * wBake;
+  const ribHalfW = Math.max(chestHalfW * 0.98, shoulderSpan * 0.84);
+  // Keep the waist in proportion to the ribcage so wide builds do not taper to a point
+  const waistHalfW = Math.max(0.126 * p.waistWidth * wBake, ribHalfW * (p.bustCurve > 0.4 ? 0.64 : 0.72));
   const hipHalfW = 0.142 * p.hipWidth * wBake;
   const neckR = 0.059 * p.neckThickness * Math.pow(wBake, 0.62);
 
@@ -1621,8 +1625,8 @@ varying float vMiniWorldY;`
     } else if (t < 0.79) {
       // High athletic V-taper ribcage widening cleanly up into the lateral shoulder-lat shelf!
       const u = (t - 0.34) / 0.45;
-      const vTaper = Math.sin(Math.pow(u, 0.70) * Math.PI * 0.56);
-      rx = THREE.MathUtils.lerp(waistHalfW, Math.max(chestHalfW * 1.08, shoulderSpan * 0.94), vTaper);
+      const vTaper = Math.sin(Math.pow(u, 0.95) * Math.PI * 0.54);
+      rx = THREE.MathUtils.lerp(waistHalfW, ribHalfW, vTaper);
       rz = THREE.MathUtils.lerp(chestDepth * 0.76, chestDepth * 1.04, Math.sin(Math.pow(u, 0.74) * Math.PI * 0.64));
       weight =
         u < 0.42
@@ -1632,7 +1636,7 @@ varying float vMiniWorldY;`
       // Broad muscular trapezius shoulder-to-neck slope bridging smoothly over clavicles
       const u = (t - 0.79) / 0.11;
       const trapCurve = Math.pow(u, 0.84);
-      rx = THREE.MathUtils.lerp(Math.max(chestHalfW * 1.02, shoulderSpan * 0.90), neckR * 1.16, trapCurve);
+      rx = THREE.MathUtils.lerp(ribHalfW * 0.95, neckR * 1.16, trapCurve);
       rz = THREE.MathUtils.lerp(chestDepth * 0.88, neckR * 1.05, trapCurve);
       weight = blendWeights(makeWeights([['chest', 0.92], ['neck', 0.08]]), makeWeights([['chest', 0.3], ['neck', 0.7]]), u);
     } else {
@@ -1715,7 +1719,9 @@ varying float vMiniWorldY;`
   const torsoSampler = createLoftSurfaceSampler(torsoRings);
 
   const torsoBucket =
-    cfg.houseId === 'escher' && !cfg.equipment.heavyCarapace
+    cfg.sculptId === 'kiln_warden'
+      ? buckets.cloth
+      : cfg.houseId === 'escher' && !cfg.equipment.heavyCarapace
       ? buckets.leather
       : cfg.houseId === 'vansaar' || cfg.houseId === 'spyrers'
       ? buckets.armor
@@ -1795,8 +1801,8 @@ varying float vMiniWorldY;`
         cx = THREE.MathUtils.lerp(hipPt.x, kneePt.x, u) + side * Math.sin(u * Math.PI) * 0.005 * legT;
         cy = THREE.MathUtils.lerp(hipPt.y + 0.026, kneePt.y, u);
         cz = THREE.MathUtils.lerp(hipPt.z, kneePt.z, u) + Math.sin(u * Math.PI) * 0.008 * legT;
-        const quadEnv = Math.sin(Math.pow(u, 0.82) * Math.PI);
-        const kneePinch = Math.exp(-Math.pow((u - 1.0) / 0.16, 2)) * 0.006;
+        const quadEnv = Math.sin(Math.pow(u, 0.72) * Math.PI) * 1.5;
+        const kneePinch = Math.exp(-Math.pow((u - 1.0) / 0.16, 2)) * 0.011;
         rx = (0.084 * (1 - u * 0.34) + quadEnv * 0.011 - kneePinch) * legT;
         rz = (0.090 * (1 - u * 0.33) + quadEnv * 0.015 - kneePinch * 0.6) * legT;
         if (u < 0.28) {
@@ -1814,8 +1820,8 @@ varying float vMiniWorldY;`
         // Asymmetrical high-peaked gastrocnemius calf tapering cleanly into lean Achilles ankle!
         const calfBell = Math.sin(Math.pow(u, 0.62) * Math.PI);
         const ankleTaper = Math.pow(u, 1.35);
-        rx = (0.060 * (1 - ankleTaper * 0.28) + calfBell * 0.015) * legT;
-        rz = (0.063 * (1 - ankleTaper * 0.26) + calfBell * 0.020) * legT;
+        rx = (0.056 * (1 - ankleTaper * 0.36) + calfBell * 0.020) * legT;
+        rz = (0.059 * (1 - ankleTaper * 0.34) + calfBell * 0.027) * legT;
         if (u < 0.22) {
           weight = blendWeights(makeWeights([[thighBone, 0.5], [shinBone, 0.5]]), makeWeights([[shinBone, 1]]), u / 0.22);
         } else if (u > 0.82) {
@@ -1902,7 +1908,9 @@ varying float vMiniWorldY;`
   // --- 5. ANATOMICAL HEROIC ARMS (COMPACT ROUNDED DELTOID -> FULL CYLINDRICAL BICEP/TRICEP -> SUBSTANTIAL ELBOW -> CLEAN FOREARM) ---
   // Preserves each faction's true heroic muscularity while eliminating the inverted-triangle "ham-arm" flare & elbow pinch!
   const armT = Math.pow(p.armThickness, 0.88) * Math.pow(cfg.widthScale, 0.20);
-  const defaultArmBucket = prof.bareArms
+  const defaultArmBucket = cfg.sculptId === 'kiln_warden'
+    ? buckets.cloth
+    : prof.bareArms
     ? buckets.skin
     : cfg.houseId === 'vansaar' || cfg.houseId === 'spyrers' || cfg.houseId === 'enforcers' || cfg.houseId === 'squats'
     ? buckets.armor
@@ -1973,8 +1981,8 @@ varying float vMiniWorldY;`
         // Substantial elbow transitioning smoothly through muscular brachioradialis into a heroic wrist
         const brachFlare = Math.exp(-Math.pow((u - 0.26) / 0.28, 2)) * 0.0095;
         const wristTaper = Math.pow(u, 1.32);
-        rx = (0.048 * (1 - wristTaper * 0.26) + brachFlare) * armT;
-        rz = (0.050 * (1 - wristTaper * 0.24) + brachFlare) * armT;
+        rx = (0.045 * (1 - wristTaper * 0.36) + brachFlare * 1.35) * armT;
+        rz = (0.047 * (1 - wristTaper * 0.34) + brachFlare * 1.35) * armT;
         if (u < 0.20) {
           weight = blendWeights(makeWeights([[upBone, 0.5], [faBone, 0.5]]), makeWeights([[faBone, 1]]), u / 0.20);
         } else if (u > 0.82) {
@@ -2044,7 +2052,7 @@ varying float vMiniWorldY;`
       : cfg.houseId === 'vansaar' || cfg.houseId === 'spyrers' || cfg.houseId === 'enforcers' || cfg.houseId === 'squats'
       ? buckets.armor
       : buckets.leather;
-    const handScale = Math.max(0.96, armT * 1.15);
+    const handScale = Math.max(0.90, armT * 1.0);
     const handRot = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(0.08, side * -0.24, side * -0.06)
     );
@@ -2126,12 +2134,18 @@ varying float vMiniWorldY;`
     },
   };
 
-  appendSignatureHeadwearAndHair(cfg, headCenterY, headCenterZ, anchors, geos, buckets, helpers);
+  if (cfg.sculptId === 'kiln_warden') {
+    appendKilnWardenSculpt(cfg, headCenterY, headCenterZ, anchors, buckets, helpers);
+  } else {
+    appendSignatureHeadwearAndHair(cfg, headCenterY, headCenterZ, anchors, geos, buckets, helpers);
+  }
 
   // --- 7. SURFACE-FITTED CONFORMAL ARMOR, LEG-CLEARING CLOTH, BANNERS & FACTION/BRUTE RIGS ---
-  appendHighPolyCoreArmorAndGear(cfg, anchors, geos, buckets, helpers);
-  appendFlowingClothAndRoleBanners(cfg, anchors, geos, buckets, helpers);
-  appendSignatureFactionAndBruteRigs(cfg, anchors, geos, buckets, helpers);
+  if (cfg.sculptId !== 'kiln_warden') {
+    appendHighPolyCoreArmorAndGear(cfg, anchors, geos, buckets, helpers);
+    appendFlowingClothAndRoleBanners(cfg, anchors, geos, buckets, helpers);
+    appendSignatureFactionAndBruteRigs(cfg, anchors, geos, buckets, helpers);
+  }
 
   // --- 8. MERGE INTO 10 SHARED-MATERIAL SKINNEDMESH BUCKETS (~10 DRAW CALLS TOTAL!) ---
   const skinnedMeshes: THREE.SkinnedMesh[] = [];
