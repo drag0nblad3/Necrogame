@@ -2282,7 +2282,10 @@ export function evaluateShot(
     );
   }
   if (!options.ignoreFacing && !canFaceTarget(attacker, target.x, target.z)) {
-    return { ...emptyFailure('Behind this fighter: turn to face them first', dist), outOfArc: true };
+    const facingThem = evaluateShot(state, attacker, target, rawWeapon, { ...options, ignoreFacing: true });
+    return facingThem.canShoot
+      ? { ...emptyFailure('Behind this fighter: turn to face them first', dist), outOfArc: true }
+      : facingThem;
   }
   if (hasSkill(target, 'lie_low') && target.condition === 'pinned' && dist > effectiveShortRange + 0.25) {
     return emptyFailure('Lie Low: can only be targeted at Short range while Pinned', dist);

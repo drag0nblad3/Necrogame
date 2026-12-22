@@ -788,10 +788,16 @@ export interface RareTradeModifier {
 }
 
 /** Bonuses to the 2D6 rare trade roll. */
+const RARE_TRADE_TERRITORIES: Record<string, number> = {
+  smugglers_den: 1,
+  racket_home_fence: 1,
+  racket_corpse_smuggling: 2,
+};
+
 export function getRareTradeModifiers(
+  campaign: Pick<CampaignState, 'campaignMode' | 'territories'>,
   gang: CampaignPlayerGang,
-  trader: Fighter | null,
-  campaignMode: CampaignMode = 'dominion'
+  trader: Fighter | null
 ): RareTradeModifier[] {
   const guild = gang.guildAlliance && !gang.guildAlliance.brokePact ? gang.guildAlliance.guildId : null;
   const usedActions = gang.postBattleActionsUsed || {};
@@ -806,7 +812,10 @@ export function getRareTradeModifiers(
     { label: 'Cold Traders', bonus: guild === 'cold_traders' ? 1 : 0 },
     { label: 'Scabber', bonus: gang.hangersOn?.includes('scabber') ? 1 : 0 },
     { label: 'Agitator', bonus: gang.hangersOn?.includes('agitator') ? 1 : 0 },
-    { label: 'Law & Misrule', bonus: campaignMode === 'law_and_misrule' ? 1 : 0 },
+    { label: 'Law & Misrule', bonus: campaign.campaignMode === 'law_and_misrule' ? 1 : 0 },
+    ...campaign.territories
+      .filter((t) => t.ownerId === gang.id)
+      .map((t) => ({ label: t.name, bonus: RARE_TRADE_TERRITORIES[t.id] ?? 0 })),
   ];
   return mods.filter((m) => m.bonus > 0);
 }
@@ -814,11 +823,11 @@ export function getRareTradeModifiers(
 const RARE_TRADE_LABEL = 'Seek Rare Trade';
 
 export function computeRareTradeRoll(
+  campaign: Pick<CampaignState, 'campaignMode' | 'territories'>,
   gang: CampaignPlayerGang,
-  trader: Fighter | null,
-  campaignMode: CampaignMode = 'dominion'
+  trader: Fighter | null
 ): number {
-  const bonus = getRareTradeModifiers(gang, trader, campaignMode).reduce((sum, m) => sum + m.bonus, 0);
+  const bonus = getRareTradeModifiers(campaign, gang, trader).reduce((sum, m) => sum + m.bonus, 0);
   return rollDie(6) + rollDie(6) + bonus;
 }
 
@@ -2838,7 +2847,7 @@ export function rollRareTradeAction(
   const found = findRareTrader(active, officerId);
   if (!found) return campaign;
   const { trader: officer, actionKey } = found;
-  const roll = computeRareTradeRoll(active, officer, campaign.campaignMode || 'dominion');
+  const roll = computeRareTradeRoll(campaign, active, officer);
   // A second trader never makes the first one's find disappear
   const best = Math.max(roll, active.rareTradeRoll ?? NO_RARE_TRADE_SCORE);
 
