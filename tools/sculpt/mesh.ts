@@ -151,7 +151,7 @@ export async function bake(parts: Part[], cell: number, target: number, rigged =
   const nv = full.pos.length / 3, attr = new Float32Array(nv * 5);
   for (let v = 0; v < nv; v++) attr.set([full.nor[v * 3], full.nor[v * 3 + 1], full.nor[v * 3 + 2], full.ao[v], full.edge[v]], v * 5);
   const out: Baked[] = [];
-  for (const f of [1, 0.45, 0.16]) {
+  for (const f of [1, 0.34, 0.1]) {
     const want = Math.min(full.idx.length, Math.round(target * f) * 3);
     const [idx] = MeshoptSimplifier.simplifyWithAttributes(new Uint32Array(full.idx), new Float32Array(full.pos), 3, attr, 5, [0.35, 0.35, 0.35, 0.25, 0.12], null, want, 1);
     const m = new Map<number, number>(), o: Baked = { pos: [], nor: [], ao: [], edge: [], slot: [], bi: [], bw: [], idx: [] };

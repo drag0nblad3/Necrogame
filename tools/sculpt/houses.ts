@@ -12,18 +12,27 @@ const PI = Math.PI;
 /** "Vial Fencers": alchemist duellists with quilted half-coats, a fan of swept hair and racks of glassware. */
 function vialFencers() {
   const k = new Kit('escher'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
-  k.mod('body', 15000).torsoBody('cloth', true).arms('skin', 1, 0.8).legs('cloth').hands('leather')
+  k.mod('body', 15000).torsoBody('skin', true).arms('skin', 1, 0.95).hands('leather')
     .boots('leather', { shaft: 0.2, heel: 0.028, cuff: 'plate2', wide: 0.92 });
+  // Cropped bodice, low trousers with one leg cut away above a tall laced stocking
+  k.plate('cloth', k.body, k.torso, at(box(0.4, 0.1, 0.4, 0.02), [0, c[1] + 0.085, 0]), 0, 0.009);
+  k.plate('cloth', 'pelvis', k.torso, at(box(0.4, 0.075, 0.4, 0.01), [0, p[1] - 0.045, 0]), 0, 0.008);
+  k.add('cloth', k.leg(-1), k.sleeve('cloth', k.legForm(-1), k.w('shinL')[1]), 0.02); k.add('skin', k.leg(1), k.legForm(1, 1.04), 0.02);
+  { const t = k.w('thighR'), e = k.w('shinR'), top = t[1] - 0.155;
+    k.add('cloth', k.leg(1), both(shell(grow(k.legForm(1), 0.003), 0.007), at(box(0.2, (top - 0.1) / 2, 0.2, 0), [t[0], (top + 0.1) / 2, 0])));
+    k.plate('leather', 'thighR', k.legForm(1), at(box(0.2, 0.011, 0.2, 0.003), [t[0], top, 0]), 0.004, 0.011);
+    for (let i = 0; i < 5; i++) k.plate('brass', i < 2 ? 'thighR' : 'shinR', k.legForm(1), at(box(0.012, 0.004, 0.2, 0.001), [t[0] + 0.05, top - 0.03 - i * 0.026, 0.2]), 0.004, 0.006);
+    k.plate('leather', 'thighR', k.legForm(1), at(box(0.2, 0.008, 0.2, 0.003), [t[0], (t[1] + e[1]) / 2 + 0.1, 0], 0, 0, 0.12), 0.002, 0.009); }
   k.add('skin', k.body, cap([0, n[1] - 0.005, n[2]], [0, k.w('head')[1] + 0.03, k.w('head')[2]], k.L.neckR + 0.003), 0.01);
   k.add('leather', k.arm(-1), both(grow(k.armForm(-1), 0.005), at(box(0.2, 0.13, 0.2, 0), [k.w('handL')[0], k.w('forearmL')[1] - 0.13, 0])));
   k.belt('leather', 'brass', 0.05); k.pouch(-2.2, 0.01).pouch(2.5, 0.01);
   for (let i = 0; i < 4; i++) { const q = k.on(ell(0.001), 0.9 + i * 0.33, p[1] - 0.02, 0.028); k.bottle('glow', 'pelvis', [(q.lo[0] + q.hi[0]) / 2, p[1] - 0.012, (q.lo[2] + q.hi[2]) / 2], 0.95); }
   // Quilted fencing coat skirt, long on one side only
   k.drape('cloth2', k.tail, { y0: p[1] + 0.06, y1: p[1] - 0.36, r0: k.L.hipW + 0.012, r1: 0.25, sz: 0.86, folds: 7, amp: 0.014, from: -PI * 0.98, to: -0.25, hem: (a) => 0.09 * Math.sin(a * 0.9 + 0.3) });
-  k.drape('plate2', k.tail, { y0: p[1] - 0.335, y1: p[1] - 0.362, r0: 0.243, r1: 0.252, sz: 0.86, folds: 7, amp: 0.014, th: 0.012, from: -PI * 0.98, to: -0.25, hem: (a) => 0.09 * Math.sin(a * 0.9 + 0.3) });
-  k.mod('plate', 6000).chestPlate('plate', { y0: -0.06, y1: 0.2, w: 0.98, back: false });
+  k.drape('plate2', k.tail, { y0: p[1] - 0.335, y1: p[1] - 0.362, r0: 0.243, r1: 0.252, sz: 0.86, folds: 7, amp: 0.014, th: 0.02, from: -PI * 0.98, to: -0.25, hem: (a) => 0.09 * Math.sin(a * 0.9 + 0.3) });
+  k.mod('plate', 6000).chestPlate('plate', { y0: -0.06, y1: 0.2, w: 0.98, back: false, trim: 'brass' }).bootKnife(1).grenade(-0.75, -0.02, 'plate');
   for (let i = 0; i < 4; i++) k.add('brass', 'chest', k.on(ell(0.008), -0.28 + i * 0.02, c[1] - 0.04 + i * 0.05, 0.024));
-  k.pauldron(-1, 'plate', { r: 1.05, rim: 'brass', lames: 2 }).bracer(1, 'plate', { rim: 'brass', flare: 0.016 }).strap('leather', 1);
+  k.pauldron(-1, 'plate', { r: 1.0, rim: 'brass', lames: 2, rivets: 'brass' }).pauldron(1, 'leather', { r: 0.72, rim: 'brass', cut: 0.1 }).bracer(1, 'plate', { rim: 'brass', flare: 0.016 }).strap('leather', 1);
   k.knee(-1, 'plate').knee(1, 'plate');
   for (let i = 0; i < 3; i++) { const q = k.on(ell(0.001), 0.35 - i * 0.28, c[1] + 0.1 - i * 0.055, 0.034); k.bottle(i === 1 ? 'pale' : 'glow', 'chest', [(q.lo[0] + q.hi[0]) / 2, c[1] + 0.1 - i * 0.055, (q.lo[2] + q.hi[2]) / 2], 0.62, 0.5); }
   const fan = (count: number, len: number, lean: number) => {
@@ -61,6 +70,7 @@ function vialFencers() {
 function kilnWardens() {
   const k = new Kit('goliath'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis'), W = k.L.chestW;
   k.mod('body', 15000).torsoBody('skin').arms('skin', 1, 1.25).legs('cloth').hands('leather', 0.94).boots('leather', { toe: 'steel', shaft: 0.13, wide: 1.12, cuff: 'leather' });
+  k.trophy(0.75).grenade(-0.8).keys(1.2).bootKnife(1);
   k.plate('cloth', 'pelvis', k.torso, at(box(0.5, 0.12, 0.5, 0), [0, p[1] - 0.05, 0]), 0.0, 0.012);
   k.belt('leather', undefined, 0.06, 0.02, 0.04); k.add('steel', 'pelvis', k.on(at(tor(0.042, 0.011), [0, 0, 0], PI / 2), 0, p[1] + 0.06, 0.045));
   for (const s of LR) k.bracer(s, 'leather', { flare: 0.012, len: 0.12 });
@@ -98,6 +108,7 @@ function kilnWardens() {
 function bellDivers() {
   const k = new Kit('vansaar'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth').arms('cloth').legs('cloth').hands('dark').boots('plate', { sole: 'cloth2', shaft: 0.16, cuff: 'cloth2' });
+  k.pocket(-1, 'plate').pocket(1, 'plate').grenade(0.9, -0.03, 'plate2');
   for (const s of LR) for (let i = 0; i < 4; i++) { const e = k.w(s < 0 ? 'forearmL' : 'forearmR'), kn = k.w(s < 0 ? 'shinL' : 'shinR'); k.add('cloth', k.arm(s), at(tor(0.036 * k.L.build.arm + 0.004, 0.008), [e[0], e[1] + 0.036 - i * 0.017, e[2]])); k.add('cloth', k.leg(s), at(tor(0.05 * k.L.build.legT + 0.002, 0.009), [kn[0], kn[1] + 0.1 - i * 0.019, kn[2] + 0.006])); }
   k.belt('plate', 'glow', 0.045); k.pouch(1.5, 0.0, 1, 'plate').pouch(-1.5, 0, 1, 'plate').pouch(-2.1, 0, 0.9, 'plate');
   const collar = lathe([[0.07, 0], [0.14, -0.035], [0.15, -0.01], [0.11, 0.055], [0.095, 0.06], [0.09, 0.03]], 0.9);
@@ -128,7 +139,9 @@ function bellDivers() {
 function treadHaulers() {
   const k = new Kit('orlock'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth2').legs('cloth').hands('leather').boots('leather', { shaft: 0.12, toe: 'steel', straps: 'dark', wide: 1.05 });
+  k.pocket(-1, 'cloth').pocket(1, 'cloth').grenade(0.7).grenade(-0.65).keys(-1.7);
   k.arms('skin', 1, 1.1); for (const s of LR) { const e = k.w(s < 0 ? 'forearmL' : 'forearmR'), f = k.armForm(s, 1.08); k.plate('cloth', k.arm(s), f, at(box(0.2, 0.17, 0.2, 0), [e[0], e[1] + 0.19, 0]), 0, 0.012); k.add('cloth', k.arm(s), at(tor(0.046 * k.L.build.arm, 0.014), [e[0], e[1] + 0.025, e[2]])); const kn = k.w(s < 0 ? 'shinL' : 'shinR'); k.plate('leather', k.leg(s), k.legForm(s), at(box(0.06, 0.07, 0.08, 0.02), [kn[0], kn[1] + 0.05, kn[2] + 0.09]), 0.002, 0.01); }
+  k.plate('cloth', k.body, k.torso, at(minus(box(0.5, 0.2, 0.5, 0), box(k.L.chestW * 0.72, 0.2, 0.6, 0.01)), [0, c[1] + 0.17, 0]), 0, 0.009);
   k.belt('leather', 'steel', 0.045); k.pouch(-1.1).pouch(1.3).pouch(2.2, 0, 1.15); k.chain('steel', 'pelvis', [[0.12, p[1] + 0.03, 0.1], [0.18, p[1] - 0.09, 0.05], [0.13, p[1] + 0.02, -0.08]], 0.013);
   k.drape('leather', k.body, { c: [0, 0, c[2] * 0.7], y0: c[1] - 0.02, y1: p[1] - 0.02, r0: k.L.chestW + 0.004, r1: k.L.hipW + 0.035, sz: 0.8, folds: 6, amp: 0.006, th: 0.01, from: 0.45, to: PI * 2 - 0.45 });
   k.mod('plate', 8000); const vest = both(shell(grow(k.torso, 0.006), 0.018), at(box(k.L.chestW * 1.05, 0.17, 0.4, 0.03), [0, c[1] + 0.12, c[2]])); k.add('leather', k.body, minus(vest, at(box(0.034, 0.3, 0.2, 0), [0, c[1] + 0.1, c[2] + 0.2])));
@@ -156,6 +169,7 @@ function treadHaulers() {
 function lanternPilgrims() {
   const k = new Kit('cawdor'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis'), h = k.w('head');
   k.mod('body', 15000).torsoBody('cloth').arms('cloth', 1.12, 0.4).legs('cloth').hands('skin').boots('leather', { shaft: 0.1, straps: 'cloth2' });
+  k.trophy(0.62, -0.05, 1.15).keys(1.5).bootKnife(1);
   for (const s of LR) { const hd = k.w(s < 0 ? 'handL' : 'handR'); k.add('cloth', k.arm(s), at(minus(cyl(0.056, 0.04, 0.05, 0.004), cyl(0.046, 0.03, 0.055)), [hd[0], hd[1] + 0.07, hd[2]])); for (let i = 0; i < 3; i++) k.add('cloth2', k.arm(s), at(tor(0.03, 0.007), [hd[0], hd[1] + 0.035 + i * 0.012, hd[2]], 0.15 * (i - 1))); }
   const rag = (a: number) => 0.035 * Math.sin(a * 7) + 0.022 * Math.sin(a * 17 + 1);
   k.drape('cloth', k.tail, { y0: p[1] + 0.06, y1: 0.24, r0: k.L.hipW + 0.012, r1: 0.25, sz: 0.88, folds: 8, amp: 0.018, th: 0.009, from: 0.3, to: PI * 2 - 0.12, hem: rag });
@@ -212,19 +226,66 @@ function hushBrokers() {
 /** "Bastion Wardens": riot police in slab plate with brimmed helmets and chequered marks. */
 function bastionWardens() {
   const k = new Kit('enforcers'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
-  k.mod('body', 15000).torsoBody('cloth').arms('cloth').legs('cloth').hands('dark').boots('dark', { shaft: 0.15, wide: 1.08 }); k.belt('leather', 'steel', 0.045, 0.016, 0.026); k.pouch(-0.85, 0.035, 0.95).pouch(0.85, 0.035, 0.95).pouch(-1.5, 0.03).pouch(1.5, 0.03).pouch(2.3, 0.03).pouch(-2.3, 0.03);
-  k.add('dark', k.body, at(tor(k.L.neckR + 0.012, 0.018), [0, n[1] + 0.03, n[2] + 0.004]), 0.01);
-  k.mod('plate', 10000); const slab = both(grow(k.torso, 0.026), at(box(k.L.chestW * 0.82, 0.135, 0.4, 0.025), [0, c[1] + 0.12, c[2]])); k.add('plate', 'chest', minus(slab, grow(k.torso, 0.004), at(box(0.07, 0.05, 0.4, 0.03), [0, c[1] + 0.275, c[2] + 0.1])));
-  for (let i = 0; i < 3; i++) k.plate('plate', 'spine', k.torso, at(box(0.15 - i * 0.008, 0.021, 0.4, 0.008), [0, c[1] - 0.045 - i * 0.046, 0]), 0.012, 0.014);
-  for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) if ((i + j) % 2 === 0) k.add('plate2', 'chest', k.on(box(0.0155, 0.0135, 0.004, 0.001), (i - 2.5) * 0.17, c[1] + 0.06 + j * 0.027, 0.03));
-  k.add('plate2', 'chest', k.on(box(0.03, 0.02, 0.006, 0.003), 0.42, c[1] + 0.175, 0.03));
-  for (const s of LR) { const u = s < 0 ? 'upperArmL' : 'upperArmR', a = k.w(u); const sq = both(shell(ell(0.105, 0.13, 0.115), 0.016), at(box(0.13, 0.085, 0.09, 0.02), [s * 0.08, 0.005, 0])); k.add('plate', () => [[s < 0 ? 'clavicleL' : 'clavicleR', 0.45], [u, 0.55]], at(sq, [a[0] - s * 0.0, a[1] - 0.012, a[2]], 0, 0, s * 0.12)); k.add('plate2', u, at(box(0.004, 0.012, 0.075, 0.002), [a[0] + s * 0.126, a[1] - 0.055, a[2]], 0, 0, s * 0.12)); k.bracer(s, 'plate', { flare: 0.014 }).greave(s, 'plate', { knee: 'plate' }); const th = k.w(s < 0 ? 'thighL' : 'thighR'); k.plate('plate', s < 0 ? 'thighL' : 'thighR', k.legForm(s), at(box(0.06, 0.085, 0.1, 0.02), [th[0] + s * 0.05, th[1] - 0.13, 0.05]), 0.008, 0.013); }
-  const helm = (v: number) => { k.h('plate', minus(blend(0.02, ell(0.106, 0.112, 0.122), at(ell(0.1, 0.06, 0.09), [0, -0.05, -0.03])), at(box(0.2, 0.1, 0.1, 0.01), [0, -0.075, 0.13])), [0, 0.03, -0.01]); k.h('plate', both(ell(0.15, 0.022, 0.165), at(box(0.3, 0.1, 0.3, 0), [0, 0, 0.0])), [0, 0.052, 0.0], 0.1);
-    k.h('plate2', both(shell(ell(0.106, 0.112, 0.122), 0.007), box(0.014, 0.3, 0.3, 0.002)), [0, 0.03, -0.01]);
-    if (v !== 1) { k.h('glow', both(shell(ell(0.094, 0.1, 0.112), 0.01), at(box(0.2, 0.026, 0.1, 0.006), [0, 0.006, 0.1])), [0, 0.012, -0.002]); k.h('dark', blend(0.015, ell(0.07, 0.05, 0.07)), [0, -0.05, 0.035]); for (const s of LR) k.h('steel', cyl(0.015, 0.019, 0.012), [s * 0.036, -0.066, 0.093], 1.4, s * 0.35); }
-    else { k.face({ jaw: 1.14, brow: 1.1, ears: false }).brows(); for (const s of LR) k.h('leather', cap([s * 0.093, 0.03, 0.01], [s * 0.045, -0.102, 0.05], 0.007)); k.h('leather', cap([-0.045, -0.102, 0.05], [0.045, -0.102, 0.05], 0.008)); } };
-  k.mod('headA', 6000, 0.0042); helm(0); k.mod('headB', 6500, 0.0042); helm(1); k.mod('headC', 6000, 0.0042); helm(0); k.h('steel', cyl(0.004, 0.004, 0.07), [0.11, 0.12, -0.03]); k.h('dark', cyl(0.016, 0.018, 0.02), [0.11, 0.04, -0.03]);
-  k.mod('headL', 7000, 0.0042); helm(1); k.h('plate2', minus(at(cyl(0.075, 0.075, 0.009), [0, 0, 0], 0, 0, PI / 2), at(box(0.1, 0.1, 0.2, 0), [0, -0.115, 0])), [0, 0.12, -0.015]);
+  k.mod('body', 15000).torsoBody('cloth').arms('cloth').legs('cloth').hands('dark').boots('dark', { shaft: 0.17, wide: 1.1, cuff: 'leather' });
+  k.belt('dark', 'steel', 0.05, 0.016, 0.028).pouch(0.5, 0.03, 0.95).pouch(1.15, 0.03).pouch(2.3, 0.03).pouch(-2.3, 0.03).pouch(2.9, 0.03).grenade(-0.5, -0.02, 'plate').grenade(-0.85, -0.02, 'plate');
+  k.pocket(-1, 'cloth2', -0.17, 1.1).pocket(1, 'cloth2', -0.17, 1.1).bootKnife(1);
+  // Balaclava collar, cuffs and a baton
+  k.add('dark', k.body, at(tor(k.L.neckR + 0.014, 0.022), [0, n[1] + 0.028, n[2] + 0.004]), 0.01);
+  for (const o of [0, 0.035]) k.add('steel', 'pelvis', k.on(at(tor(0.02, 0.0045), [0, 0, 0], PI / 2), 1.62 + o * 3, p[1] - 0.045 - o, 0.05));
+  k.add('dark', 'pelvis', cap([-0.2, p[1] + 0.03, -0.09], [-0.235, p[1] - 0.24, -0.07], 0.013)); k.add('steel', 'pelvis', at(tor(0.015, 0.005), [-0.204, p[1] - 0.01, -0.088]));
+  // Plate carrier: rigid front and back plates on a webbed vest, magazines across the stomach
+  k.mod('plate', 10000);
+  k.plate('dark', k.body, k.torso, at(box(0.5, 0.15, 0.5, 0.02), [0, c[1] + 0.035, 0]), 0.002, 0.014);
+  const slab = both(grow(k.torso, 0.038), at(box(k.L.chestW * 0.74, 0.115, 0.4, 0.03), [0, c[1] + 0.13, c[2]]));
+  k.add('plate', 'chest', minus(slab, grow(k.torso, 0.012), at(box(0.1, 0.075, 0.4, 0.03), [0, c[1] + 0.285, c[2] + 0.05])), 0.004);
+  for (const s of LR) for (const z of [-1, 1]) k.add('dark', 'chest', at(box(0.03, 0.012, 0.05, 0.005), [s * k.L.chestW * 0.5, c[1] + 0.225 + 0.016, c[2] + z * 0.075], z * 0.55));
+  for (let i = 0; i < 4; i++) { const a = (i - 1.5) * 0.36, y = c[1] - 0.045; k.add('cloth2', 'spine', k.on(box(0.029, 0.05, 0.019, 0.007), a, y, 0.034), 0.004); k.add('dark', 'spine', k.on(box(0.022, 0.016, 0.012, 0.003), a, y + 0.054, 0.034)); k.add('leather', 'spine', k.on(box(0.007, 0.034, 0.004, 0.001), a, y + 0.018, 0.054)); }
+  for (const y of [0.055, 0.085]) for (let i = 0; i < 6; i++) k.add('dark', 'chest', k.on(box(0.012, 0.006, 0.004, 0.001), (i - 2.5) * 0.15, c[1] + y, 0.04));
+  // Chequered band, badge, radio with a coiled lead to a shoulder microphone
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) if ((i + j) % 2 === 0) k.add('plate2', 'chest', k.on(box(0.0155, 0.0135, 0.004, 0.001), (i - 2.5) * 0.17, c[1] + 0.115 + j * 0.027, 0.046));
+  k.add('brass', 'chest', k.on(any(at(cyl(0.021, 0.021, 0.005, 0.002), [0, 0, 0], PI / 2), at(box(0.013, 0.013, 0.006, 0.002), [0, 0, 0.002], 0, 0, PI / 4)), 0.42, c[1] + 0.19, 0.042));
+  k.add('dark', 'chest', k.on(box(0.022, 0.036, 0.014, 0.005), -0.62, c[1] + 0.18, 0.052)); k.add('steel', 'chest', k.on(cyl(0.0045, 0.0035, 0.03), -0.74, c[1] + 0.24, 0.05));
+  k.add('dark', 'chest', at(tube([[-0.1, c[1] + 0.16, c[2] + 0.235], [-0.17, c[1] + 0.13, c[2] + 0.21], [-0.185, c[1] + 0.23, c[2] + 0.13]], 0.0065, 0.0065, 26, (t) => 1 + 0.3 * Math.sin(t * 130)), [0, 0, 0])); k.add('dark', 'chest', at(box(0.017, 0.023, 0.014, 0.005), [-0.175, c[1] + 0.245, c[2] + 0.12], -0.3));
+  for (const s of LR) {
+    const K = s < 0 ? 'L' : 'R', u = `upperArm${K}` as const, a = k.w(u), tilt = s * 0.14;
+    const cl = () => [[`clavicle${K}` as const, 0.45], [u, 0.55]] as [`clavicleL` | 'clavicleR' | typeof u, number][];
+    // Three overlapping slabs down the shoulder with a chequered edge
+    for (const [q, y, r] of [[0, 0, 1], [1, -0.075, 0.94], [2, -0.13, 0.86]] as const) {
+      const sq = both(shell(ell(0.128 * r, 0.15 * r, 0.14 * r), 0.019), at(box(0.14, q ? 0.036 : 0.075, 0.112 * r, 0.018), [s * 0.09, q ? 0.01 : 0.03, 0]));
+      k.add('plate', q ? u : cl, at(sq, [a[0] + s * 0.004, a[1] - 0.008 + y, a[2]], 0, 0, tilt), 0);
+    }
+    k.add('plate2', cl, at(both(shell(ell(0.128, 0.15, 0.14), 0.0225), at(box(0.2, 0.0075, 0.115, 0.002), [s * 0.1, -0.03, 0])), [a[0] + s * 0.004, a[1] - 0.008, a[2]], 0, 0, tilt), 0);
+    for (const z of [-0.075, 0.075]) k.add('steel', cl, at(at(ell(0.009), [s * 0.115, 0.03, z]), [a[0] + s * 0.004, a[1] - 0.008, a[2]], 0, 0, tilt), 0);
+    k.bracer(s, 'plate', { flare: 0.014 }).greave(s, 'plate', { knee: 'plate', trim: 'dark' });
+    const e = k.w(`forearm${K}` as const); k.add('dark', `forearm${K}` as const, blend(0.01, at(ell(0.05, 0.055, 0.03), [e[0], e[1], e[2] - 0.045])));
+    const T = `thigh${K}` as const, th = k.w(T); k.plate('plate', T, k.legForm(s), at(box(0.055, 0.075, 0.1, 0.02), [th[0] + s * 0.03, th[1] - 0.15, 0.09]), 0.008, 0.015);
+  }
+  // Rounded ballistic helmet with side rails, and four ways of covering the face under it
+  const helm = (v: number) => {
+    const o: V3 = [0, 0.038, -0.012];
+    k.h('plate', minus(blend(0.02, ell(0.112, 0.114, 0.128), ...LR.map((s) => at(ell(0.034, 0.062, 0.058), [s * 0.083, -0.055, -0.012])), at(ell(0.092, 0.07, 0.06), [0, -0.055, -0.07])), at(box(0.088, 0.12, 0.12, 0.03), [0, -0.105, 0.13])), o);
+    k.h('dark', both(shell(ell(0.112, 0.114, 0.128), 0.007), at(box(0.2, 0.007, 0.2, 0.002), [0, 0.012, 0])), o, 0.07);
+    k.h('plate2', both(shell(ell(0.112, 0.114, 0.128), 0.0075), at(box(0.016, 0.1, 0.3, 0.002), [0, 0.13, 0])), o);
+    for (const s of LR) { k.h('dark', box(0.008, 0.009, 0.045, 0.002), [s * 0.114, 0.045, -0.012]); k.h('steel', cyl(0.019, 0.019, 0.009, 0.003), [s * 0.116, -0.012, -0.012], 0, 0, PI / 2); k.h('leather', cap([s * 0.09, -0.06, 0.02], [s * 0.03, -0.112, 0.05], 0.0075)); }
+    k.h('dark', box(0.024, 0.017, 0.011, 0.004), [0, 0.095, 0.103], -0.45);
+    const mask = () => k.h('dark', blend(0.02, ell(0.083, 0.085, 0.09), at(ell(0.055, 0.045, 0.05), [0, -0.055, 0.035])), [0, -0.005, 0.0]);
+    if (v === 0) { // Full riot visor
+      mask(); k.h('glow', both(shell(ell(0.108, 0.13, 0.128), 0.0075), at(box(0.094, 0.062, 0.12, 0.016), [0, -0.018, 0.12])), [0, 0.0, 0.002]);
+      for (const y of [0.05, -0.084]) k.h('plate', both(shell(ell(0.108, 0.13, 0.128), 0.012), at(box(0.1, 0.0085, 0.12, 0.003), [0, y, 0.12])), [0, 0.0, 0.002]);
+      for (const s of LR) k.h('plate', both(shell(ell(0.108, 0.13, 0.128), 0.012), at(box(0.009, 0.066, 0.12, 0.003), [s * 0.09, -0.018, 0.1])), [0, 0.0, 0.002]);
+    } else if (v === 1) { // Gas mask with twin filters
+      mask(); for (const s of LR) { k.h('steel', at(tor(0.028, 0.007), [0, 0, 0], PI / 2), [s * 0.037, 0.018, 0.086], 0, s * 0.35); k.h('glow', ell(0.026, 0.026, 0.01), [s * 0.037, 0.018, 0.084], 0, s * 0.35); k.h('steel', cyl(0.024, 0.027, 0.02, 0.005), [s * 0.054, -0.062, 0.085], 1.3, 0, s * -0.7); k.h('plate2', cyl(0.018, 0.018, 0.022, 0.003), [s * 0.057, -0.064, 0.089], 1.3, 0, s * -0.7); }
+      k.h('steel', cyl(0.018, 0.021, 0.013, 0.004), [0, -0.045, 0.098], 1.45);
+    } else if (v === 2) { // Balaclava and goggles
+      k.face({ jaw: 1.1, brow: 1.1, ears: false, mouth: 0 }); k.h('dark', both(ell(0.09, 0.115, 0.108), any(at(box(0.2, 0.05, 0.2, 0.01), [0, -0.068, 0]), at(box(0.2, 0.2, 0.09, 0), [0, 0, -0.08]))), [0, -0.004, 0.0]);
+      k.h('dark', both(shell(ell(0.092, 0.1, 0.114), 0.013), at(box(0.09, 0.031, 0.1, 0.014), [0, 0.02, 0.1])), [0, 0, 0]); k.h('glow', both(shell(ell(0.096, 0.1, 0.119), 0.012), at(box(0.074, 0.02, 0.1, 0.01), [0, 0.02, 0.1])), [0, 0, 0]);
+    } else { // Officer: bare face, raised visor and a headset
+      k.face({ jaw: 1.16, brow: 1.15, ears: false }).brows(); k.h('glow', both(shell(ell(0.126, 0.12, 0.142), 0.007), at(box(0.095, 0.036, 0.13, 0.014), [0, 0.06, 0.12])), [0, 0.034, -0.008]);
+      k.h('dark', tube([[-0.1, -0.03, 0.02], [-0.085, -0.07, 0.07], [-0.03, -0.07, 0.108]], 0.0055)); k.h('dark', ell(0.012, 0.01, 0.01), [-0.026, -0.069, 0.109]); k.h('leather', cap([-0.035, -0.112, 0.05], [0.035, -0.112, 0.05], 0.009));
+    }
+  };
+  k.mod('headA', 6000, 0.0042); helm(0); k.mod('headB', 6500, 0.0042); helm(2); k.mod('headC', 6000, 0.0042); helm(1); k.h('steel', cyl(0.004, 0.003, 0.06), [0.118, 0.12, -0.035]); k.h('dark', cyl(0.012, 0.014, 0.02), [0.118, 0.05, -0.035]);
+  k.mod('headL', 7000, 0.0042); helm(3); for (const s of LR) k.h('brass', both(shell(ell(0.112, 0.114, 0.128), 0.009), at(box(0.006, 0.1, 0.3, 0.002), [s * 0.026, 0.13, 0])), [0, 0.038, -0.012]);
   const bz = c[2] - k.L.chestD - 0.055; k.mod('pack', 4500); k.add('plate', 'chest', at(box(0.095, 0.09, 0.034, 0.012), [0, c[1] + 0.1, bz])); k.add('dark', 'chest', at(box(0.05, 0.05, 0.012, 0.004), [-0.03, c[1] + 0.11, bz - 0.034])); k.add('steel', 'chest', cap([0.075, c[1] + 0.17, bz], [0.085, c[1] + 0.42, bz - 0.02], 0.005)); for (const s of LR) k.add('glow', 'chest', at(cyl(0.02, 0.02, 0.018, 0.006), [s * 0.05, c[1] + 0.2, bz - 0.01]));
   k.mod('cloak', 3500); k.drape('plate2', k.cape, { c: [0, 0, c[2]], y0: c[1] + 0.24, y1: 0.52, r0: 0.17, r1: 0.25, sz: 0.85, folds: 5, amp: 0.014, from: PI - 1.0, to: PI - 0.02 });
   k.mod('leader', 5000); k.add('steel', 'chest', cap([-0.075, c[1] + 0.12, bz], [-0.08, c[1] + 0.62, bz - 0.02], 0.01)); k.add('plate2', 'chest', at(box(0.075, 0.05, 0.008, 0.004), [-0.08, c[1] + 0.6, bz - 0.02])); k.add('plate', 'chest', at(box(0.055, 0.011, 0.011, 0.002), [-0.08, c[1] + 0.61, bz - 0.02])); k.add('plate', 'chest', at(box(0.055, 0.007, 0.011, 0.002), [-0.08, c[1] + 0.582, bz - 0.02])); k.chain('brass', 'chest', [[0.02, c[1] + 0.22, c[2] + 0.19], [0.09, c[1] + 0.12, c[2] + 0.195], [0.15, c[1] + 0.2, c[2] + 0.15]], 0.01);
@@ -236,6 +297,7 @@ function bastionWardens() {
 function larderCult() {
   const k = new Kit('corpsegrinder'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('skin', false, 0.05).arms('skin', 1, 1.15).legs('cloth').hands('skin').boots('dark', { shaft: 0.15, wide: 1.08, cuff: 'leather' });
+  k.trophy(2.5, -0.06, 1.25).trophy(-2.6, -0.06, 1.1).keys(-1.9);
   k.plate('cloth', 'pelvis', k.torso, at(box(0.5, 0.11, 0.5, 0), [0, p[1] - 0.055, 0]), 0, 0.012); k.belt('leather', 'steel', 0.05, 0.016, 0.026);
   const bib = both(shell(grow(k.torso, 0.007), 0.012), at(box(0.125, 0.2, 0.3, 0.02), [0, c[1] + 0.0, c[2] + 0.3])); k.add('cloth2', k.body, bib); k.drape('cloth2', k.tail, { y0: p[1] + 0.09, y1: 0.24, r0: k.L.hipW + 0.045, r1: 0.27, sz: 1.0, folds: 5, amp: 0.016, th: 0.01, from: -1.05, to: 1.05, hem: (a) => 0.03 * Math.sin(a * 6) });
   for (const s of LR) { k.add('leather', 'chest', tube([[s * 0.1, c[1] + 0.18, c[2] + 0.2], [s * 0.11, n[1] + 0.035, c[2] + 0.02], [s * 0.1, c[1] + 0.2, c[2] - k.L.chestD - 0.004], [s * 0.05, c[1] + 0.06, c[2] - k.L.chestD - 0.012], [s * 0.01, c[1] - 0.05, c[2] - k.L.chestD + 0.005]], 0.012)); const h = k.w(s < 0 ? 'handL' : 'handR'); for (let i = 0; i < 4; i++) k.add('cloth2', k.arm(s), at(tor(0.037 * k.L.build.arm, 0.009), [h[0], h[1] + 0.045 + i * 0.017, h[2]], 0.2 * (i % 2 ? 1 : -1))); }
@@ -256,6 +318,7 @@ function larderCult() {
 function sundialWalkers() {
   const k = new Kit('nomads'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth').arms('cloth', 1.06, 0.6).legs('cloth').hands('leather').boots('cloth2', { shaft: 0.16, sole: 'leather', straps: 'leather' });
+  k.pocket(-1, 'leather').pocket(1, 'leather').bootKnife(1).pauldron(-1, 'plate', { r: 0.92, rim: 'plate2', lames: 1 });
   for (const s of LR) { const h = k.w(s < 0 ? 'handL' : 'handR'), f = k.w(s < 0 ? 'footL' : 'footR'); for (let i = 0; i < 7; i++) k.add('cloth2', k.arm(s), at(tor(0.031 + i * 0.0014, 0.0095), [h[0], h[1] + 0.036 + i * 0.019, h[2]], 0.16 * (i % 2 ? 1 : -1))); for (let i = 0; i < 9; i++) k.add('cloth2', k.leg(s), at(tor(0.039 + i * 0.0016, 0.0095), [f[0], f[1] + 0.02 + i * 0.021, f[2] + 0.002], 0.14 * (i % 2 ? 1 : -1))); }
   k.drape('cloth', k.tail, { y0: p[1] + 0.07, y1: p[1] - 0.33, r0: k.L.hipW + 0.012, r1: 0.235, sz: 0.86, folds: 7, amp: 0.017, from: 0.35, to: PI * 2 - 0.35, hem: (a) => 0.05 * Math.sin(a * 2 + 0.6) }); k.plate('plate2', 'pelvis', k.torso, at(box(0.5, 0.036, 0.5, 0.01), [0, p[1] + 0.06, 0]), 0.012, 0.02); for (let i = 0; i < 3; i++) k.plate('cloth2', 'pelvis', k.torso, at(box(0.5, 0.006, 0.5, 0), [0, p[1] + 0.035 + i * 0.024, 0], 0, 0, 0.06 * (i - 1)), 0.03, 0.007); k.pouch(-1.2, 0.02);
   k.add('leather', 'pelvis', blend(0.015, at(ell(0.04, 0.062, 0.032), [0.2, p[1] - 0.03, 0.03]), cap([0.198, p[1] + 0.02, 0.03], [0.19, p[1] + 0.06, 0.035], 0.012)));
@@ -274,6 +337,7 @@ function sundialWalkers() {
 function lampDelvers() {
   const k = new Kit('squats'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth', false, 0.03).arms('cloth', 1, 0.9).legs('cloth').hands('leather').boots('leather', { shaft: 0.09, toe: 'steel', wide: 1.15, cuff: 'cloth2' }); k.belt('leather', 'brass', 0.05, 0.02, 0.034); k.pouch(-1.0, 0.02, 1.15).pouch(1.0, 0.02, 1.15).pouch(2.2, 0.02, 1.15);
+  k.grenade(0.7, -0.02, 'plate').grenade(-0.55, -0.02, 'plate').keys(1.6);
   k.mod('plate', 9000); const barrel = lathe([[0, -0.17], [0.2, -0.17], [0.25, -0.08], [0.26, 0.0], [0.24, 0.09], [0.16, 0.16], [0, 0.16]], 0.8); k.add('plate', k.body, minus(at(barrel, [0, c[1] + 0.07, c[2] + 0.012]), ...LR.map((s) => at(ell(0.085, 0.1, 0.1), [s * 0.27, c[1] + 0.15, c[2]])), at(ell(0.09, 0.05, 0.08), [0, c[1] + 0.235, c[2]]))); for (const y of [-0.09, 0.09]) k.add('brass', k.body, minus(at(tor(y < 0 ? 0.207 : 0.198, 0.01), [0, 0, 0]), at(box(0.001, 0.001, 0.001), [9, 9, 9])), 0), k.cur.parts[k.cur.parts.length - 1].p = at({ ...tor(y < 0 ? 0.248 : 0.24, 0.0095), f: ((q) => (x: number, a: number, z: number) => q.f(x, a, z / 0.8) * 0.8)(tor(y < 0 ? 0.248 : 0.24, 0.0095)) }, [0, c[1] + 0.07 + y, c[2] + 0.012]);
   k.add('brass', 'chest', at(minus(cyl(0.05, 0.05, 0.014), at(cyl(0.036, 0.036, 0.02), [0, 0.012, 0])), [0.07, c[1] + 0.06, c[2] + 0.212], PI / 2, 0.3)); k.add('pale', 'chest', at(cyl(0.037, 0.037, 0.01), [0.07, c[1] + 0.06, c[2] + 0.211], PI / 2, 0.3)); k.add('dark', 'chest', cap([0.07, c[1] + 0.06, c[2] + 0.225], [0.09, c[1] + 0.08, c[2] + 0.22], 0.004));
   for (const s of LR) k.pauldron(s, 'plate', { r: 0.98, rim: 'brass', rivets: 'brass', tilt: 0.25 }).greave(s, 'plate', { full: true, knee: 'plate' }).bracer(s, 'leather', { flare: 0.012, len: 0.1 });
@@ -294,6 +358,10 @@ function porcelainCourt() {
   k.mod('body', 15000).torsoBody('dark').arms('dark').legs('dark').hands('plate').boots('plate', { shaft: 0.18, heel: 0.012, sole: 'brass', wide: 0.95 }); k.belt('brass', undefined, 0.05, 0.012, 0.01); k.add('glow', 'pelvis', k.on(ell(0.02, 0.026, 0.011), 0, p[1] + 0.05, 0.026));
   for (const s of LR) { const T = s < 0 ? 'thighL' : 'thighR', t = k.w(T); k.plate('plate', T, k.legForm(s), minus(at(ell(0.1, 0.16, 0.13), [t[0] + s * 0.02, t[1] - 0.13, 0.045]), at(ell(0.05, 0.12, 0.1), [t[0] - s * 0.05, t[1] - 0.06, -0.06])), 0.006, 0.012); const u = s < 0 ? 'upperArmL' : 'upperArmR', a = k.w(u); k.plate('plate', u, k.armForm(s), at(ell(0.08, 0.075, 0.08), [a[0] + s * 0.02, a[1] - 0.14, 0]), 0.005, 0.011); }
   k.mod('plate', 9000); const cu = both(shell(grow(k.torso, 0.007), 0.014), at(ell(W * 1.2, 0.172, 0.3), [0, c[1] + 0.11, c[2]])); k.add('plate', 'chest', minus(cu, at(ell(0.075, 0.12, 0.2), [0, c[1] - 0.06, c[2] + 0.16]))); k.add('brass', 'chest', both(shell(at(ell(0.075, 0.12, 0.2), [0, c[1] - 0.06, c[2] + 0.16]), 0.008), shell(grow(k.torso, 0.005), 0.02))); k.add('glow', 'chest', k.on(ell(0.022, 0.032, 0.012), 0, c[1] + 0.135, 0.022));
+  // Segmented breastplate: inlaid ribs, a sternum seam and banded stomach plates
+  for (const s of LR) for (let i = 0; i < 3; i++) k.add(i === 1 ? 'plate2' : 'brass', 'chest', both(shell(grow(k.torso, 0.021), 0.005), at(box(0.075, i === 1 ? 0.0065 : 0.0045, 0.2, 0.002), [s * 0.125, c[1] + 0.02 + i * 0.05, c[2] + 0.2], 0, 0, s * 0.5)), 0);
+  k.add('brass', 'chest', both(shell(grow(k.torso, 0.021), 0.004), at(box(0.0045, 0.2, 0.2, 0.001), [0, c[1] + 0.27, c[2] + 0.2])), 0);
+  for (let i = 0; i < 4; i++) k.plate('plate', 'spine', k.torso, at(box(0.075 - i * 0.004, 0.014, 0.3, 0.006), [0, c[1] - 0.02 - i * 0.034, 0.3]), 0.003, 0.01);
   for (const s of LR) { k.greave(s, 'plate', { full: true, knee: 'plate' }).bracer(s, 'plate', { rim: 'brass', flare: 0.018, len: 0.15 }); const a = k.w(s < 0 ? 'upperArmL' : 'upperArmR'), b = s < 0 ? 'clavicleL' : 'clavicleR'; for (let i = 0; i < 2; i++) k.add(i ? 'brass' : 'plate', b, at(minus(ell(0.125 - i * 0.012, 0.075, 0.1), ell(0.112 - i * 0.014, 0.063 - i * 0.006, 0.088 - i * 0.008), at(box(0.3, 0.2, 0.3, 0), [0, -0.2, 0])), [a[0] + s * (0.03 - i * 0.012), a[1] + 0.012 + i * 0.026, a[2]], 0, 0, s * (0.2 + i * 0.1))); }
   const crest = (R: number, th = 0.007) => k.h('brass', minus(at(cyl(R, R, th), [0, 0, 0], PI / 2), at(cyl(R * 0.94, R * 0.94, 0.05), [0, R * 0.3, 0], PI / 2)), [0, 0.12 + R * 0.25, -0.02]);
   const mask = (v: number) => { const f = blend(0.03, ell(0.092, 0.11, 0.11), at(ell(0.055, 0.06, 0.06), [0, -0.075, 0.03])); k.h('plate', f, [0, 0.02, -0.006]); const ff = both(shell(f, 0.008), at(ell(v ? 0.05 : 0.066, 0.1, 0.1), [0, -0.012, 0.1])); k.h(v ? 'dark' : 'brass', ff, [0, 0.02, -0.006]); if (v) k.h('glow', both(shell(f, 0.012), any(at(box(0.004, 0.066, 0.1, 0.002), [0, -0.01, 0.09]), at(box(0.036, 0.0045, 0.1, 0.002), [0, 0.022, 0.09]))), [0, 0.02, -0.006]); else for (const s of LR) k.h('dark', both(shell(f, 0.0115), at(ell(0.02, 0.007, 0.1), [s * 0.03, 0.01, 0.09], 0, 0, s * 0.3)), [0, 0.02, -0.006]); };
@@ -309,6 +377,7 @@ function porcelainCourt() {
 function deepveinKin() {
   const k = new Kit('genestealer'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth').legs('cloth').hands('skin', 1.05).boots('dark', { shaft: 0.12, toe: 'steel', wide: 1.08 });
+  k.pocket(1, 'cloth').pocket(-1, 'cloth').grenade(0.8).bootKnife(1);
   k.add('cloth', k.arm(1), k.armForm(1, 1.05), 0.02); k.add('skin', k.arm(-1), k.armForm(-1, 1.32, 1.2), 0.02); const eL = k.w('forearmL'); for (let i = 0; i < 6; i++) k.add('plate2', k.arm(-1), at(ell(0.03 - i * 0.002, 0.017, 0.022), [eL[0] - 0.045, eL[1] + 0.06 - i * 0.035, eL[2] - 0.014], 0, 0, 0.35)); for (let i = 0; i < 4; i++) k.add('plate2', 'chest', at(ell(0.028, 0.02, 0.026), [0, n[1] - 0.01 - i * 0.055, k.w('chest')[2] - k.L.chestD * (0.72 + i * 0.12) - 0.006], -0.4));
   k.belt('leather', 'brass', 0.045); k.pouch(-1.0).pouch(1.4).pouch(2.3); for (const s of LR) { const kn = k.w(s < 0 ? 'shinL' : 'shinR'); k.add('cloth2', k.leg(s), at(tor(0.053, 0.011), [kn[0], kn[1] + 0.06, kn[2]])); }
   k.mod('plate', 7500); for (const s of LR) k.plate('leather', 'chest', k.torso, at(box(0.022, 0.25, 0.4, 0), [s * 0.085, c[1] + 0.1, c[2]]), 0.008, 0.012); k.plate('leather', 'chest', k.torso, at(box(0.4, 0.018, 0.4, 0), [0, c[1] + 0.06, 0]), 0.012, 0.013); k.add('glow', 'chest', k.on(at(cyl(0.024, 0.026, 0.012), [0, 0, 0], PI / 2), -0.5, c[1] + 0.15, 0.036)); k.add('steel', 'chest', k.on(at(tor(0.027, 0.006), [0, 0, 0], PI / 2), -0.5, c[1] + 0.15, 0.045)); k.pauldron(1, 'plate', { r: 1.05, rim: 'steel', rivets: 'steel' }).greave(1, 'plate', { knee: 'plate' }).greave(-1, 'plate', { knee: 'plate' }).bracer(1, 'plate', { rim: 'steel' });
@@ -325,6 +394,7 @@ function deepveinKin() {
 function nailChoir() {
   const k = new Kit('chaos_helot'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth').legs('cloth').hands('skin').boots('leather', { shaft: 0.14, straps: 'dark' }); k.add('skin', k.arm(1), k.armForm(1, 1, 1.1), 0.02); k.add('cloth', k.arm(-1), k.armForm(-1, 1.12, 0.6), 0.02);
+  k.trophy(1.1, -0.05, 1.2).trophy(-1.1, -0.05, 1.05).bootKnife(1);
   const h = k.w('handR'); for (let i = 0; i < 6; i++) k.add('cloth2', k.arm(1), at(tor(0.032 + i * 0.0015, 0.009), [h[0], h[1] + 0.036 + i * 0.019, h[2]], 0.16 * (i % 2 ? 1 : -1)));
   const torn = (a: number) => 0.045 * Math.abs(Math.sin(a * 4)) + 0.02 * Math.sin(a * 13); k.drape('cloth', k.tail, { y0: p[1] + 0.06, y1: 0.24, r0: k.L.hipW + 0.012, r1: 0.25, sz: 0.88, folds: 7, amp: 0.018, from: 0.5, to: PI * 2 - 0.5, hem: torn }); k.drape('cloth2', k.tail, { y0: p[1] + 0.06, y1: 0.2, r0: k.L.hipW + 0.02, r1: 0.235, sz: 0.88, folds: 5, amp: 0.012, from: -0.42, to: 0.42, hem: torn }); for (const y of [0.04, 0.062, 0.084]) k.plate('leather', 'pelvis', k.torso, at(box(0.5, 0.0085, 0.5, 0), [0, p[1] + y, 0], 0, 0, 0.05), 0.022, 0.013); k.pouch(1.6, -0.01).pouch(-1.7, -0.01);
   const nail = (mat: 'steel' | 'brass', b: 'chest' | 'clavicleL' | 'clavicleR' | 'head', a: V3, d: V3, s = 1) => { const e: V3 = [a[0] + d[0], a[1] + d[1], a[2] + d[2]]; k.add(mat, b, cap(a, e, 0.0065 * s, 0.0055 * s)); k.add(mat, b, at(ell(0.0135 * s, 0.0135 * s, 0.0135 * s), e)); };
@@ -375,6 +445,7 @@ function kinHead(k: Kit, id: SculptId, i: number) {
 function ledgerRiders(id: SculptId = 'venators') {
   const k = new Kit(id), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth2').arms('cloth', 1.12, 0.7).legs('dark').hands('leather').boots('leather', { shaft: 0.21, heel: 0.018, straps: 'dark', sole: 'dark' }); k.belt('leather', 'brass', 0.045).belt('leather', undefined, 0.0, 0.014, 0.016); k.pouch(-0.9, 0.03, 0.9).pouch(1.9, 0.02);
+  k.pocket(-1, 'leather').grenade(0.5).keys(-0.7);
   k.drape('cloth', k.tail, { y0: p[1] + 0.09, y1: 0.2, r0: k.L.waistW + 0.024, r1: 0.29, sz: 0.88, curve: 0.85, folds: 7, amp: 0.02, th: 0.01, from: 0.62, to: PI - 0.05, hem: (a) => 0.02 * Math.sin(a * 3) }); k.drape('cloth', k.tail, { y0: p[1] + 0.09, y1: 0.2, r0: k.L.waistW + 0.024, r1: 0.29, sz: 0.88, curve: 0.85, folds: 7, amp: 0.02, th: 0.01, from: PI + 0.05, to: PI * 2 - 0.62 });
   const coat = both(shell(grow(k.torso, 0.005), 0.015), at(box(0.4, 0.22, 0.4, 0), [0, c[1] + 0.06, 0])); k.add('cloth', k.body, minus(coat, at(box(0.055, 0.4, 0.2, 0.01), [0, c[1] + 0.05, c[2] + 0.2])));
   k.mod('plate', 6500).chestPlate('plate', { y0: 0.0, y1: 0.22, w: 0.45, gap: 0.004, back: false }); k.pauldron(-1, 'plate', { r: 1.0, rim: 'brass', lames: 1 }).strap('leather', -1); for (let i = 0; i < 6; i++) k.add('brass', 'chest', k.on(cyl(0.008, 0.008, 0.02), 0.62 - i * 0.24, c[1] + 0.19 - i * 0.05, 0.036, -0.7)); for (const s of LR) { k.bracer(s, 'leather', { len: 0.11 }); k.knee(s, 'plate'); }
@@ -401,6 +472,7 @@ function ledgerRiders(id: SculptId = 'venators') {
 function patchworkStrays() {
   const k = new Kit('outcasts'), n = k.w('neck'), c = k.w('chest'), p = k.w('pelvis');
   k.mod('body', 15000).torsoBody('cloth').arms('cloth', 1.05, 0.8).legs('cloth2').hands('skin').boots('leather', { shaft: 0.09, straps: 'cloth2' }); k.belt('leather', undefined, 0.045); k.pouch(-1.0, 0, 1.2).pouch(1.2, 0, 0.9).pouch(2.0, 0, 1.2, 'cloth2');
+  k.pocket(1, 'cloth2').grenade(0.6).keys(-0.8).bootKnife(-1);
   const kn = k.w('shinR'); k.plate('plate2', k.leg(1), k.legForm(1), at(box(0.045, 0.045, 0.1, 0.008), [kn[0], kn[1] + 0.02, 0.09], 0, 0, 0.2), 0.001, 0.008); const f = k.w('footL'); for (let i = 0; i < 6; i++) k.add('cloth', k.leg(-1), at(tor(0.042 + i * 0.001, 0.0095), [f[0], f[1] + 0.09 + i * 0.02, f[2]], 0.15 * (i % 2 ? 1 : -1)));
   k.mod('plate', 7000); const hem = (a: number) => 0.2 * Math.max(0, Math.cos(a - 1.9)) + 0.018 * Math.sin(a * 9); k.drape('cloth2', k.body, { c: [0, 0, c[2]], y0: n[1] + 0.004, y1: p[1] + 0.02, r0: 0.105, r1: 0.262, sz: 0.88, curve: 0.4, folds: 6, amp: 0.018, th: 0.01, hem }); for (const [a, y, m] of [[-0.5, 0.06, 'plate2'], [0.35, 0.12, 'cloth'], [2.7, 0.08, 'plate2'], [-2.3, 0.02, 'cloth']] as const) k.add(m, 'chest', at(box(0.04, 0.036, 0.007, 0.003), [Math.sin(a) * 0.238, c[1] + y - 0.06, c[2] + Math.cos(a) * 0.21], -0.1, a, 0.2)); k.pauldron(-1, 'steel', { r: 0.92, rivets: 'brass' }).knee(-1, 'steel');
   const pot = () => { k.h('steel', minus(cyl(0.108, 0.1, 0.06, 0.014), at(cyl(0.1, 0.092, 0.06), [0, -0.012, 0])), [0, 0.11, -0.012], -0.1, 0, 0.08); k.h('steel', tor(0.11, 0.0085), [0, 0.053, -0.006], -0.1, 0, 0.08); k.h('dark', cap([0.1, 0, 0], [0.19, 0.012, -0.02], 0.011, 0.013), [0, 0.075, -0.03]); };

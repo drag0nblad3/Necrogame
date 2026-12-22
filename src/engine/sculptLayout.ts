@@ -23,26 +23,30 @@ export interface SculptBuild {
 const b = (
   height: number, leg: number, torso: number, hip: number, waist: number, chest: number, depth: number,
   shoulder: number, arm: number, legT: number, head: number, hunch: number, neck: number
-): SculptBuild => ({ height, leg, torso, hip, waist, chest, depth, shoulder, arm, legT, head, hunch, neck });
+): SculptBuild => ({
+  // Heroic miniature style: big heads and hands, thick limbs and deep chests on slightly shorter legs
+  height, leg: leg * 0.95, torso, hip, waist, chest: chest * 1.06, depth: depth * 1.08,
+  shoulder: shoulder * 1.1, arm: arm * 1.16, legT: legT * 1.12, head: head * 1.18, hunch, neck: neck * 1.15,
+});
 
 /** Mixed-ancestry bounty hunters get their own bodies, not just the standard hunter rescaled. */
 export type SculptId = HouseId | 'venators_ogryn' | 'venators_beastman' | 'venators_squat' | 'venators_ratling';
 
 export const SCULPT_BUILDS: Record<SculptId, SculptBuild> = {
-  escher: b(1.05, 1.14, 0.96, 0.94, 0.74, 0.84, 0.86, 0.86, 0.82, 0.88, 0.86, 0.02, 0.8),
+  escher: b(1.05, 1.22, 0.96, 0.94, 0.74, 0.84, 0.86, 0.86, 0.82, 0.88, 0.86, 0.02, 0.8),
   goliath: b(1.2, 0.98, 1.14, 1.22, 1.24, 1.5, 1.42, 1.5, 1.6, 1.36, 0.84, 0.16, 1.5),
-  vansaar: b(1.05, 1.08, 1.0, 0.94, 0.86, 0.98, 0.98, 0.98, 0.92, 0.94, 0.88, 0.0, 0.95),
-  orlock: b(1.06, 1.0, 1.02, 1.04, 1.04, 1.12, 1.1, 1.12, 1.14, 1.08, 0.9, 0.05, 1.1),
-  cawdor: b(0.97, 0.94, 1.0, 1.0, 0.92, 0.94, 0.96, 0.94, 0.88, 0.9, 0.94, 0.3, 0.9),
+  vansaar: b(1.05, 1.06, 1.0, 1.0, 0.94, 1.08, 1.08, 1.08, 1.02, 1.04, 0.88, 0.0, 0.95),
+  orlock: b(1.06, 0.98, 1.04, 1.1, 1.12, 1.24, 1.2, 1.22, 1.26, 1.18, 0.9, 0.05, 1.1),
+  cawdor: b(0.97, 0.94, 1.0, 1.04, 1.0, 1.04, 1.06, 1.04, 0.98, 1.0, 0.94, 0.3, 0.9),
   delaque: b(1.13, 1.12, 1.04, 0.88, 0.78, 0.88, 0.88, 0.88, 0.8, 0.84, 0.86, 0.1, 0.8),
-  enforcers: b(1.1, 1.02, 1.04, 1.08, 1.08, 1.2, 1.16, 1.2, 1.14, 1.14, 0.88, 0.02, 1.1),
-  corpsegrinder: b(1.13, 0.98, 1.1, 1.14, 1.16, 1.3, 1.28, 1.28, 1.3, 1.14, 0.88, 0.22, 1.25),
+  enforcers: b(1.1, 1.05, 1.02, 1.1, 1.12, 1.24, 1.22, 1.2, 1.2, 1.2, 0.96, 0.02, 1.1),
+  corpsegrinder: b(1.13, 0.96, 1.12, 1.2, 1.26, 1.42, 1.38, 1.38, 1.44, 1.24, 0.88, 0.22, 1.25),
   nomads: b(1.03, 1.08, 0.98, 0.92, 0.86, 0.94, 0.94, 0.94, 0.86, 0.88, 0.9, 0.1, 0.9),
   squats: b(0.88, 0.72, 1.06, 1.22, 1.3, 1.34, 1.34, 1.32, 1.26, 1.3, 1.06, 0.04, 1.2),
-  spyrers: b(1.13, 1.12, 1.02, 0.94, 0.8, 1.02, 0.98, 1.06, 0.98, 0.98, 0.84, 0.0, 0.95),
-  genestealer: b(1.03, 0.96, 1.04, 1.02, 0.98, 1.1, 1.1, 1.1, 1.08, 1.0, 0.96, 0.36, 1.1),
-  chaos_helot: b(1.05, 1.0, 1.02, 1.0, 0.92, 1.04, 1.02, 1.04, 1.02, 0.98, 0.9, 0.14, 1.0),
-  venators: b(1.08, 1.08, 1.0, 0.98, 0.94, 1.02, 1.0, 1.02, 0.98, 0.98, 0.88, 0.02, 1.0),
+  spyrers: b(1.13, 1.12, 1.02, 0.96, 0.88, 0.94, 0.9, 1.06, 0.98, 0.98, 0.84, 0.0, 0.95),
+  genestealer: b(1.03, 0.94, 1.06, 1.08, 1.06, 1.2, 1.2, 1.2, 1.18, 1.1, 0.96, 0.36, 1.1),
+  chaos_helot: b(1.05, 0.98, 1.04, 1.06, 1.02, 1.16, 1.14, 1.16, 1.16, 1.08, 0.9, 0.14, 1.0),
+  venators: b(1.08, 1.06, 1.0, 1.02, 1.0, 1.1, 1.08, 1.1, 1.08, 1.06, 0.88, 0.02, 1.0),
   venators_ogryn: b(1.32, 0.94, 1.12, 1.26, 1.3, 1.48, 1.4, 1.46, 1.58, 1.4, 0.92, 0.14, 1.5),
   venators_beastman: b(1.09, 1.0, 1.04, 1.02, 1.0, 1.2, 1.14, 1.2, 1.2, 1.1, 1.0, 0.22, 1.35),
   venators_squat: b(0.85, 0.76, 1.06, 1.2, 1.26, 1.32, 1.3, 1.3, 1.24, 1.28, 1.06, 0.04, 1.2),

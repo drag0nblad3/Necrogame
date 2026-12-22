@@ -134,7 +134,7 @@ const FINISH: Record<SculptSlot, [number, number, number, number]> = {
   brass: [0.75, 0.38, 0, 0.2],
   glow: [0, 0.25, 1, 0],
   pale: [0, 0.6, 0, 0.1],
-  dark: [0.15, 0.6, 0, 0.35],
+  dark: [0.15, 0.6, 0, 0.12],
 };
 
 type Scheme = Omit<Palette, 'skin' | 'hair'> & { skin?: number[]; hair: number[] };
@@ -146,9 +146,9 @@ const SCHEMES: Record<HouseId, Scheme> = {
   vansaar: { hair: [0x2b2522, 0x77736c, 0x5d3a22], plate: 0xe4e2da, plate2: 0xd96a1c, cloth: 0x3b4148, cloth2: 0xe0701a, leather: 0x3a3a3c, steel: 0x9aa4ab, brass: 0xc9a050, glow: 0x4fd6ff, pale: 0xf2efe6, dark: 0x1e2227 },
   orlock: { hair: [0x3a2418, 0x1f1a18, 0x8c4f24, 0x8d8880], plate: 0xd9cba6, plate2: 0xc43c2a, cloth: 0x4f7396, cloth2: 0xd8ccb0, leather: 0x6b4326, steel: 0x8b8f91, brass: 0xb88a48, glow: 0xffb13d, pale: 0xe8dcc0, dark: 0x25262a },
   cawdor: { hair: [0x5a4a38, 0x8e8778, 0x3a2a20], plate: 0x8a4e2c, plate2: 0xcfc3a4, cloth: 0x7f786a, cloth2: 0xc6942a, leather: 0x553823, steel: 0x7a7672, brass: 0xa77c3c, glow: 0xffb43a, pale: 0xe9dfc2, dark: 0x2a2521 },
-  delaque: { hair: [0x2a2a30], plate: 0x4a5564, plate2: 0xa993b0, cloth: 0x3f4957, cloth2: 0x86708f, leather: 0x2c2b32, steel: 0x868d96, brass: 0xb79a62, glow: 0xff5f7c, pale: 0xe6dcd6, dark: 0x1c1f26, skin: [0xd9c4bc, 0xcab5b0] },
-  enforcers: { hair: [0x2a2420, 0x5a4030], plate: 0x363b42, plate2: 0xe9b61e, cloth: 0x59616b, cloth2: 0x3a4048, leather: 0x4a382b, steel: 0x969ca1, brass: 0xc7a052, glow: 0xffc53a, pale: 0xeeeeea, dark: 0x1b1d21 },
-  corpsegrinder: { hair: [0x2a1f1c], plate: 0xe0d6bd, plate2: 0x8f999f, cloth: 0x5d7181, cloth2: 0xa8443c, leather: 0x5c2c24, steel: 0x8f9598, brass: 0xa98048, glow: 0xff5a24, pale: 0xeadfc6, dark: 0x28211f, skin: [0xd2a085, 0xb98468, 0xdcb49c] },
+  delaque: { hair: [0x2a2a30], plate: 0x4a5564, plate2: 0xa993b0, cloth: 0x3f4957, cloth2: 0x6d5578, leather: 0x2c2b32, steel: 0x868d96, brass: 0xb79a62, glow: 0xff5f7c, pale: 0xe6dcd6, dark: 0x1c1f26, skin: [0xd9c4bc, 0xcab5b0] },
+  enforcers: { hair: [0x2a2420, 0x5a4030], plate: 0x363b42, plate2: 0xe9b61e, cloth: 0x59616b, cloth2: 0x3a4048, leather: 0x4a382b, steel: 0x969ca1, brass: 0xc7a052, glow: 0x1b4f78, pale: 0xeeeeea, dark: 0x1b1d21 },
+  corpsegrinder: { hair: [0x2a1f1c], plate: 0xe0d6bd, plate2: 0x8f999f, cloth: 0x5d7181, cloth2: 0x8f352c, leather: 0x5c2c24, steel: 0x8f9598, brass: 0xa98048, glow: 0xff5a24, pale: 0xeadfc6, dark: 0x28211f, skin: [0xd2a085, 0xb98468, 0xdcb49c] },
   nomads: { hair: [0x2a211c], plate: 0xb79055, plate2: 0x1f9c98, cloth: 0xd9c196, cloth2: 0x9c6b41, leather: 0x64432a, steel: 0x8a8578, brass: 0xc99a48, glow: 0x46e0d2, pale: 0xeadcbc, dark: 0x2d2620 },
   squats: { hair: [0xb5581f, 0x6a3a1c, 0xb9b4a8, 0xd29b45], plate: 0x2f5570, plate2: 0xb98a3c, cloth: 0x4b5a3e, cloth2: 0x8c3f2a, leather: 0x603d25, steel: 0x8e9294, brass: 0xc9983f, glow: 0xffd56a, pale: 0xeee6d2, dark: 0x25272a },
   spyrers: { hair: [0x1c1c22], plate: 0xcfcedb, plate2: 0x2a4fb8, cloth: 0x20243a, cloth2: 0x2746ad, leather: 0x24242f, steel: 0xb4bac4, brass: 0xd8ae52, glow: 0x5a9cff, pale: 0xf4f2f6, dark: 0x1d2032 },
@@ -163,7 +163,7 @@ const FINISH_UNIFORM = SCULPT_SLOTS.map((s) => new THREE.Vector4(...FINISH[s]));
 function paintMaterial(palette: Palette, wear: number, dirt: number): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 1 });
   const colours = SCULPT_SLOTS.map((s) => new THREE.Color(palette[s]));
-  mat.customProgramCacheKey = () => 'baked_sculpt_paint_v1';
+  mat.customProgramCacheKey = () => 'baked_sculpt_paint_v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSlotColour = { value: colours };
     shader.uniforms.uSlotFinish = { value: FINISH_UNIFORM };
@@ -205,7 +205,16 @@ float sculptNoise(vec3 x) {
   return mix(mix(mix(sculptHash(i), sculptHash(i + vec3(1,0,0)), f.x), mix(sculptHash(i + vec3(0,1,0)), sculptHash(i + vec3(1,1,0)), f.x), f.y),
              mix(mix(sculptHash(i + vec3(0,0,1)), sculptHash(i + vec3(1,0,1)), f.x), mix(sculptHash(i + vec3(0,1,1)), sculptHash(i + vec3(1,1,1)), f.x), f.y), f.z);
 }
-float sculptChip = 0.0;`)
+float sculptChip = 0.0;
+// Fine surface relief: woven cloth, leather grain, skin pores and scratched metal. It fades
+// out with distance so it never shimmers on small figures.
+float sculptGrain(vec3 p) {
+  if (vSlotFinish.z > 0.5 || vSlotFinish.w < -0.5) return 0.0;
+  if (vSlotFinish.w > 0.01 && vSlotFinish.w < 0.05) return 0.24 * (sin((p.x + p.z) * 900.0) * sin(p.y * 900.0)) + 0.9 * sculptNoise(p * 120.0);
+  if (vSlotFinish.w > 0.2 && vSlotFinish.x < 0.05) return 1.7 * abs(sculptNoise(p * 170.0) - 0.5) + 0.6 * sculptNoise(p * 60.0);
+  if (vSlotFinish.w < 0.01) return 0.35 * sculptNoise(p * 260.0);
+  return 0.35 * sculptNoise(p * 230.0) + 0.5 * sculptNoise(p * 75.0);
+}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
   float ao = vBaked.x, edge = vBaked.y;
@@ -216,17 +225,32 @@ float sculptChip = 0.0;`)
   float lit = smoothstep(0.30, 0.95, ao);
   vec3 c = mix(wash, base, lit);
   c *= mix(0.84, 1.12, smoothstep(-0.7, 0.9, vUp));
-  c = mix(c, base * 1.6 + vec3(0.03), smoothstep(0.12, 0.8, edge) * (0.25 + 0.45 * max(vSlotFinish.w, 0.0)));
+  c = mix(c, base * 1.6 + vec3(0.03), smoothstep(0.2, 0.95, edge) * (0.22 + 0.32 * max(vSlotFinish.w, 0.0)));
   // Streaks and stains settle on cloth and plate alike
   c *= 1.0 - 0.4 * smoothstep(0.52, 0.8, sculptNoise(vec3(vRest.x * 22.0, vRest.y * 5.0, vRest.z * 22.0))) * uWear.y;
   // Paint chips along worn edges show bare metal
-  sculptChip = smoothstep(0.50, 0.64, edge * 0.75 + fine * 0.45) * max(vSlotFinish.w, 0.0) * uWear.x;
+  sculptChip = smoothstep(0.58, 0.72, edge * 0.75 + fine * 0.45) * max(vSlotFinish.w, 0.0) * uWear.x;
   if (vSlotFinish.w < -0.5) c *= 0.55 + 0.9 * sculptNoise(vRest * vec3(130.0, 24.0, 130.0));
   c = mix(c, vec3(0.30, 0.29, 0.28), sculptChip * 0.8);
+  // Second tone in the weave and grain, and a warm blush on bare skin
+  if (vSlotFinish.w > 0.01 && vSlotFinish.w < 0.05) c *= 0.9 + 0.2 * fine;
+  if (vSlotFinish.w > -0.5 && vSlotFinish.w < 0.01 && vSlotFinish.z < 0.5) c = mix(c, c * vec3(1.16, 0.88, 0.84), smoothstep(0.45, 0.8, broad) * 0.6);
   // Dust gathers around the boots, measured on the unposed sculpt
   float dust = (1.0 - smoothstep(0.02, 0.26, vRest.y)) * (0.45 + 0.55 * broad) * uWear.y;
   c = mix(c, vec3(0.115, 0.085, 0.062), dust * 0.6);
   diffuseColor.rgb = mix(c, vSlotColour * 0.55, vSlotFinish.z);
+}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{
+  vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
+  float near = 1.0 - smoothstep(0.0012, 0.0035, length(fwidth(vRest)));
+  if (near > 0.0) {
+    float h = sculptGrain(vRest) * 0.0011 * near;
+    vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
+    float det = dot(sx, r1);
+    vec3 bumped = abs(det) * normal - sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+    normal = normalize(mix(normal, normalize(bumped), 0.75));
+  }
 }`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(vSlotFinish.y, 0.42, sculptChip) + (1.0 - vBaked.x) * 0.2;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = mix(vSlotFinish.x, 0.7, sculptChip);')

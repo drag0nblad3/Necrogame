@@ -139,10 +139,12 @@ export const at = (p: Prim, o: V3, rx = 0, ry = 0, rz = 0, s = 1): Prim => {
 export interface DrapeOpts {
   c: V3; y0: number; y1: number; r0: number; r1: number; sz?: number; curve?: number;
   folds?: number; amp?: number; th?: number; from?: number; to?: number; hem?: (a: number) => number; phase?: number;
+  /** Radius that the top 12 cm should follow, so skirts gather at the waist instead of standing off it. */
+  hug?: (y: number, a: number) => number;
 }
 /** Hanging cloth: a flared sheet with folds. Angle 0 faces front (+Z), positive towards +X. */
 export const drape = (o: DrapeOpts): Prim => {
-  const { c, y0, y1, r0, r1, sz = 0.8, curve = 1, folds = 9, amp = 0.012, th = 0.008, from = -PI, to = PI, hem, phase = 0 } = o;
+  const { c, y0, y1, r0, r1, sz = 0.8, curve = 1, folds = 9, amp = 0.012, th = 0.008, from = -PI, to = PI, hem, phase = 0, hug } = o;
   const R = max(r0, r1) + amp + th + 0.01, low = min(y0, y1) - 0.08;
   const mid = (from + to) / 2, half = (to - from) / 2;
   return {
@@ -150,7 +152,9 @@ export const drape = (o: DrapeOpts): Prim => {
       const px = x - c[0], pz = (z - c[2]) / sz, r = hypot(px, pz), a = atan2(px, pz);
       const t = clamp((y0 - y) / (y0 - y1));
       const fold = (sin(a * folds + phase) + 0.45 * sin(a * folds * 1.9 + 1.3 + phase)) * amp * t;
-      const d = (abs(r - mix(r0, r1, t ** curve) - fold) - th * (1 - 0.35 * t)) * 0.7;
+      let base = mix(r0, r1, t ** curve);
+      if (hug) { const w = clamp((y - y0 + 0.12) / 0.12); base = mix(base, hug(y, a), w * w * (3 - 2 * w)); }
+      const d = (abs(r - base - fold) - th * (1 - 0.35 * t)) * 0.7;
       const bot = y1 + (hem ? hem(a) : 0) - y, top = y - y0;
       let da = abs(((a - mid + PI * 3) % (PI * 2)) - PI) - half;
       da = half >= PI ? -1 : da * r;
