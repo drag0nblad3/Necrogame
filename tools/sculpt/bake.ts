@@ -3,6 +3,8 @@ import { gzipSync } from 'node:zlib';
 import { MeshoptEncoder } from 'meshoptimizer';
 import { bake, type Baked } from './mesh';
 import { HOUSE_SCULPTS } from './houses';
+import { BRUTE_SCULPTS } from './brutes';
+import { creatureSculpts } from './creatures';
 import { weaponSculpts } from './weapons';
 import type { Module } from './kit';
 
@@ -46,8 +48,8 @@ await MeshoptEncoder.ready;
 const out = new URL('../../src/engine/sculpts/', import.meta.url);
 mkdirSync(out, { recursive: true });
 const want = process.argv.slice(2);
-const jobs: Record<string, () => { modules: Module[]; rigged: boolean }> = { weapons: () => ({ modules: weaponSculpts(), rigged: false }) };
-for (const [k, f] of Object.entries(HOUSE_SCULPTS)) jobs[k] = () => ({ modules: f().modules, rigged: true });
+const jobs: Record<string, () => { modules: Module[]; rigged: boolean }> = { weapons: () => ({ modules: weaponSculpts(), rigged: false }), creatures: () => ({ modules: creatureSculpts(), rigged: false }) };
+for (const [k, f] of Object.entries({ ...HOUSE_SCULPTS, ...BRUTE_SCULPTS })) jobs[k] = () => ({ modules: f().modules, rigged: true });
 for (const name of want.length ? want : Object.keys(jobs)) {
   const t = Date.now(), { modules, rigged } = jobs[name]();
   const entries = [];

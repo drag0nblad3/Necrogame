@@ -30,7 +30,11 @@ const b = (
 });
 
 /** Mixed-ancestry bounty hunters get their own bodies, not just the standard hunter rescaled. */
-export type SculptId = HouseId | 'venators_ogryn' | 'venators_beastman' | 'venators_squat' | 'venators_ratling';
+export type SculptId = HouseId | 'venators_ogryn' | 'venators_beastman' | 'venators_squat' | 'venators_ratling' | BruteSculptId;
+/** Two-legged brutes. The three that are not (tools/sculpt/creatures.ts) are built from separate moving parts. */
+export type BruteSculptId =
+  | 'brute_ambot' | 'brute_servitor_ogryn' | 'brute_zerker' | 'brute_arachni_rig' | 'brute_stig_shambler' | 'brute_sanctioner'
+  | 'brute_exo_driller' | 'brute_orlock_lugger' | 'brute_corpse_harvester' | 'brute_genestealer_aberrant' | 'brute_chaos_spawn' | 'brute_outcast_ogryn';
 
 export const SCULPT_BUILDS: Record<SculptId, SculptBuild> = {
   escher: b(1.05, 1.22, 0.96, 0.94, 0.74, 0.84, 0.86, 0.86, 0.82, 0.88, 0.86, 0.02, 0.8),
@@ -51,6 +55,18 @@ export const SCULPT_BUILDS: Record<SculptId, SculptBuild> = {
   venators_beastman: b(1.09, 1.0, 1.04, 1.02, 1.0, 1.2, 1.14, 1.2, 1.2, 1.1, 1.0, 0.22, 1.35),
   venators_squat: b(0.85, 0.76, 1.06, 1.2, 1.26, 1.32, 1.3, 1.3, 1.24, 1.28, 1.06, 0.04, 1.2),
   venators_ratling: b(0.72, 0.78, 0.94, 1.0, 1.02, 0.92, 0.98, 0.9, 0.88, 0.92, 1.22, 0.08, 0.9),
+  brute_ambot: b(1.2, 0.8, 1.06, 1.3, 1.4, 1.44, 1.36, 1.56, 1.42, 1.42, 1.0, 0.1, 1.2),
+  brute_servitor_ogryn: b(1.3, 0.92, 1.14, 1.28, 1.34, 1.52, 1.42, 1.5, 1.56, 1.4, 0.9, 0.16, 1.5),
+  brute_zerker: b(1.34, 0.92, 1.18, 1.22, 1.2, 1.66, 1.52, 1.66, 1.72, 1.42, 0.86, 0.22, 1.7),
+  brute_arachni_rig: b(1.24, 1.0, 1.08, 1.12, 1.1, 1.34, 1.28, 1.36, 1.26, 1.26, 0.94, 0.06, 1.2),
+  brute_stig_shambler: b(1.26, 0.9, 1.12, 1.26, 1.36, 1.48, 1.46, 1.46, 1.42, 1.36, 0.96, 0.42, 1.4),
+  brute_sanctioner: b(1.22, 0.86, 1.08, 1.26, 1.34, 1.42, 1.3, 1.6, 1.4, 1.4, 1.0, 0.04, 1.2),
+  brute_exo_driller: b(1.16, 0.78, 1.08, 1.3, 1.4, 1.46, 1.4, 1.58, 1.38, 1.4, 0.9, 0.04, 1.2),
+  brute_orlock_lugger: b(1.22, 0.88, 1.12, 1.28, 1.36, 1.5, 1.42, 1.48, 1.46, 1.36, 0.92, 0.1, 1.4),
+  brute_corpse_harvester: b(1.34, 0.9, 1.18, 1.32, 1.46, 1.62, 1.54, 1.58, 1.62, 1.42, 0.98, 0.26, 1.5),
+  brute_genestealer_aberrant: b(1.24, 0.88, 1.16, 1.24, 1.24, 1.6, 1.5, 1.6, 1.64, 1.38, 0.94, 0.5, 1.6),
+  brute_chaos_spawn: b(1.24, 0.88, 1.14, 1.24, 1.3, 1.5, 1.44, 1.46, 1.4, 1.34, 0.98, 0.44, 1.5),
+  brute_outcast_ogryn: b(1.3, 0.92, 1.14, 1.28, 1.38, 1.54, 1.44, 1.5, 1.56, 1.38, 0.92, 0.2, 1.5),
   outcasts: b(0.99, 0.98, 0.98, 1.0, 1.02, 0.98, 1.02, 0.96, 0.94, 0.96, 0.96, 0.18, 0.95),
 };
 

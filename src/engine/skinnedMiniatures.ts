@@ -1120,7 +1120,7 @@ export function buildUniversalSkinnedRig(
     const headPick = overrides?.headVariant
       ? Object.keys(UNIVERSAL_HEAD_SHAPES).indexOf(overrides.headVariant)
       : undefined;
-    return buildBakedRig(cfg, detailTier, headPick);
+    return buildBakedRig(fighter, cfg, detailTier, headPick);
   }
   const p = cfg.proportions;
   const prof = cfg.profile;

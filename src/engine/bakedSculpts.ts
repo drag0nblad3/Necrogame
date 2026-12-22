@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import type { HouseId, SkirmishFighter, Weapon } from '../types/game';
+import type { BruteVariantId, ExoticBeastId, HouseId, SkirmishFighter, Weapon } from '../types/game';
+import type { SpyrerRigId } from '../data/equipmentLists';
 import type { ResolvedFighterSculptConfig } from './factionSculptProfiles';
 import type { ModelDetailTier } from './sculptedGeometry';
 import type { SkinnedClothUniforms, UniversalSkinnedRig } from './skinnedMiniatures';
@@ -11,6 +12,7 @@ import {
   SCULPT_BUILDS,
   SCULPT_PARENTS,
   SCULPT_SLOTS,
+  BruteSculptId,
   SculptBone,
   SculptId,
   sculptLayout,
@@ -24,7 +26,7 @@ import {
 interface SculptLod { off: number; n: number; i: number; vb: number; ib: number }
 interface SculptEntry { name: string; lo: number[]; span: number[]; rigged: boolean; lods: SculptLod[] }
 interface SculptPack { entries: Map<string, SculptEntry>; data: Uint8Array }
-type PackName = SculptId | 'weapons';
+type PackName = SculptId | 'weapons' | 'creatures';
 
 const packs = new Map<PackName, SculptPack>();
 const geometryCache = new Map<string, THREE.BufferGeometry>();
@@ -47,7 +49,7 @@ async function loadPack(name: PackName): Promise<void> {
 /** Loads every sculpt. Anything that fails to load falls back to the older generated model. */
 export async function preloadSculpts(): Promise<void> {
   await MeshoptDecoder.ready;
-  const names: PackName[] = [...(Object.keys(SCULPT_BUILDS) as SculptId[]), 'weapons'];
+  const names: PackName[] = [...(Object.keys(SCULPT_BUILDS) as SculptId[]), 'weapons', 'creatures'];
   const results = await Promise.allSettled(names.map(loadPack));
   results.forEach((r, i) => {
     if (r.status === 'rejected') console.warn(`Sculpt ${names[i]} did not load`, r.reason);
@@ -156,6 +158,36 @@ const SCHEMES: Record<HouseId, Scheme> = {
   chaos_helot: { hair: [0x241c1a], plate: 0x57453a, plate2: 0xb8a27c, cloth: 0x2b2729, cloth2: 0x9a3b22, leather: 0x4a2c20, steel: 0x77716d, brass: 0x98703a, glow: 0xff4a22, pale: 0xd8c9a8, dark: 0x1a1718, skin: [0xc99d84, 0xa87a60, 0xd4ae98] },
   venators: { hair: [0x3a2a1e, 0x7a7368, 0x1f1a18], plate: 0x7f5a3a, plate2: 0xc9b27a, cloth: 0x6a4c33, cloth2: 0x2f5a44, leather: 0x4b2f1e, steel: 0x8b8f90, brass: 0xc0944a, glow: 0x6fe08c, pale: 0xeadfc2, dark: 0x25211e },
   outcasts: { hair: [0x4a3526, 0x8a8278, 0x7a3a22, 0x1f1b19], plate: 0x7d7a74, plate2: 0xc5577e, cloth: 0x777d7c, cloth2: 0xa08a6a, leather: 0x5e4230, steel: 0x858785, brass: 0xab8346, glow: 0xffa24a, pale: 0xe2d6bc, dark: 0x2a2826 },
+};
+
+const BRUTE_FOR: Partial<Record<BruteVariantId, BruteSculptId>> = {
+  ambot: 'brute_ambot', servitor_ogryn: 'brute_servitor_ogryn', zerker: 'brute_zerker', arachni_rig: 'brute_arachni_rig',
+  stig_shambler: 'brute_stig_shambler', sanctioner: 'brute_sanctioner', exo_driller: 'brute_exo_driller', orlock_lugger: 'brute_orlock_lugger',
+  corpse_harvester: 'brute_corpse_harvester', genestealer_aberrant: 'brute_genestealer_aberrant', chaos_spawn_brute: 'brute_chaos_spawn', outcast_mutated_ogryn: 'brute_outcast_ogryn',
+};
+
+/** Paint for each brute, close to the gang that fields it. */
+const BRUTE_SCHEMES: Record<BruteSculptId, Scheme> = {
+  brute_ambot: { hair: [0x2a2420], plate: 0xa8691f, plate2: 0x3d4a50, cloth: 0x4a4038, cloth2: 0x7d5a3c, leather: 0x4b3424, steel: 0x868b8d, brass: 0xb98a46, glow: 0xffc04a, pale: 0xe6dcc4, dark: 0x2a2b2d },
+  brute_servitor_ogryn: { hair: [0x2a2420], plate: 0x8e3a26, plate2: 0xcab489, cloth: 0x4c4a44, cloth2: 0x7d5a3c, leather: 0x553522, steel: 0x7f8486, brass: 0xb98142, glow: 0xff8428, pale: 0xe6d8ba, dark: 0x262423, skin: [0xc79a7c, 0xb58569] },
+  brute_zerker: { hair: [0xc9502a, 0x2a211c], plate: 0x3f8478, plate2: 0xd8c6a2, cloth: 0x443a34, cloth2: 0x7d5a3c, leather: 0x5b3522, steel: 0x858a8c, brass: 0xb98142, glow: 0x9be23a, pale: 0xe8dcc0, dark: 0x2a2624, skin: [0xcf9a80, 0xc08a70] },
+  brute_arachni_rig: { hair: [0x2b2522], plate: 0xe4e2da, plate2: 0xd96a1c, cloth: 0x3b4148, cloth2: 0xe0701a, leather: 0x3a3a3c, steel: 0x9aa4ab, brass: 0xc9a050, glow: 0x4fd6ff, pale: 0xf2efe6, dark: 0x1e2227 },
+  brute_stig_shambler: { hair: [0x5a4a38], plate: 0x8a4e2c, plate2: 0xcfc3a4, cloth: 0x7f786a, cloth2: 0x9c7430, leather: 0x553823, steel: 0x7a7672, brass: 0xa77c3c, glow: 0xffb43a, pale: 0xe9dfc2, dark: 0x2a2521, skin: [0xa9a383, 0xb09c86] },
+  brute_sanctioner: { hair: [0x2a2420], plate: 0x363b42, plate2: 0xe9b61e, cloth: 0x59616b, cloth2: 0x3a4048, leather: 0x4a382b, steel: 0x969ca1, brass: 0xc7a052, glow: 0x2f86d6, pale: 0xeeeeea, dark: 0x1b1d21 },
+  brute_exo_driller: { hair: [0xb5581f, 0xb9b4a8], plate: 0x2f5570, plate2: 0xb98a3c, cloth: 0x4b5a3e, cloth2: 0x8c3f2a, leather: 0x603d25, steel: 0x8e9294, brass: 0xc9983f, glow: 0xffd56a, pale: 0xeee6d2, dark: 0x25272a },
+  brute_orlock_lugger: { hair: [0x3a2418, 0x8c4f24], plate: 0xd8a52a, plate2: 0xc43c2a, cloth: 0x4f7396, cloth2: 0xd8ccb0, leather: 0x6b4326, steel: 0x8b8f91, brass: 0xb88a48, glow: 0xffb13d, pale: 0xe8dcc0, dark: 0x25262a },
+  brute_corpse_harvester: { hair: [0x2a1f1c], plate: 0xe0d6bd, plate2: 0x8f999f, cloth: 0x4c5a68, cloth2: 0xc9bda2, leather: 0x6a2c22, steel: 0x8f9598, brass: 0xa98048, glow: 0xff5a24, pale: 0xeadfc6, dark: 0x28211f, skin: [0xcfa089, 0xbd8a70] },
+  brute_genestealer_aberrant: { hair: [0x2a2430], plate: 0xc8902c, plate2: 0x4d3f6c, cloth: 0x5a5f58, cloth2: 0x8a3f34, leather: 0x4a3528, steel: 0x868a8c, brass: 0xab8446, glow: 0xa7f04c, pale: 0xe0d4bc, dark: 0x25232a, skin: [0xb4a3b8, 0xa596b0] },
+  brute_chaos_spawn: { hair: [0x241c1a], plate: 0x57453a, plate2: 0x7c3550, cloth: 0x3a2c2c, cloth2: 0x8c2f2a, leather: 0x4a2c20, steel: 0x77716d, brass: 0xa07838, glow: 0xff5a22, pale: 0xe0d0ae, dark: 0x1a1718, skin: [0x9d7274, 0x8d7f6e] },
+  brute_outcast_ogryn: { hair: [0x4a3526], plate: 0x7d7a74, plate2: 0xb5563a, cloth: 0x777d7c, cloth2: 0xa08a6a, leather: 0x5e4230, steel: 0x858785, brass: 0xab8346, glow: 0xffa24a, pale: 0xe2d6bc, dark: 0x2a2826, skin: [0xb98e72, 0xa87d62] },
+};
+
+/** Each Spyrer rig keeps the porcelain plate but carries its own inlay and light. */
+const RIG_PAINT: Record<SpyrerRigId, Partial<Scheme>> = {
+  orrus: { plate2: 0xa8322c, cloth2: 0x8e2b2b, cloth: 0x3a2224, glow: 0xffb04a },
+  jakara: {},
+  yeld: { plate2: 0x6d44a8, cloth2: 0x553088, cloth: 0x2a1f3c, glow: 0xc792ff },
+  malcadon: { plate: 0xa6b0a4, plate2: 0x2f6b4a, cloth2: 0x245440, cloth: 0x1c2a24, glow: 0x7df26a },
 };
 
 const FINISH_UNIFORM = SCULPT_SLOTS.map((s) => new THREE.Vector4(...FINISH[s]));
@@ -267,34 +299,51 @@ const pick = <T>(list: T[], seed: number): T => list[(seed >>> 0) % list.length]
 const LOD: Record<ModelDetailTier, number> = { high: 0, standard: 1, low: 2 };
 const HEADS = ['headA', 'headB', 'headC'];
 
-function sculptIdFor(cfg: ResolvedFighterSculptConfig): SculptId {
+function sculptIdFor(fighter: SkirmishFighter, cfg: ResolvedFighterSculptConfig): SculptId | null {
+  if (fighter.chaosSpawn) return 'brute_chaos_spawn';
+  if (cfg.role === 'Brute') return (cfg.bruteVariant && BRUTE_FOR[cfg.bruteVariant]) ?? null;
   const kin = cfg.houseId === 'venators' && cfg.abhuman && cfg.abhuman !== 'human';
   return kin ? (`venators_${cfg.abhuman}` as SculptId) : cfg.houseId;
 }
 
-/** True when this fighter has a finished sculpt. Brutes and mutated fighters keep their older generated bodies. */
+/** Fighters twisted into chaos spawn use the older generated body until this is true. */
+export const hasSpawnSculpt = (): boolean => packs.has('brute_chaos_spawn');
+
+/** True when this fighter has a finished two-legged sculpt. */
 export function hasBakedSculpt(fighter: SkirmishFighter, cfg: ResolvedFighterSculptConfig): boolean {
-  return packs.has(sculptIdFor(cfg)) && cfg.role !== 'Brute' && !fighter.chaosSpawn;
+  const id = sculptIdFor(fighter, cfg);
+  return id !== null && packs.has(id);
+}
+
+function fighterModules(cfg: ResolvedFighterSculptConfig, headPick: number | undefined): string[] {
+  const leader = cfg.role === 'Leader';
+  const novice = cfg.role === 'Juve' || cfg.role === 'Prospect';
+  const winged = cfg.spyrerRig === 'yeld';
+  const modules = ['body'];
+  if (!novice || cfg.equipment.heavyCarapace) modules.push('plate');
+  modules.push(headPick !== undefined ? pick([...HEADS, 'headL'], headPick) : leader ? 'headL' : pick(HEADS, cfg.seed >>> 4));
+  if (cfg.spyrerRig) modules.push(`rig_${cfg.spyrerRig}`);
+  else if (cfg.equipment.backPack) modules.push('pack');
+  if (cfg.equipment.cloakOrMantle) modules.push('cloak');
+  if (leader && !winged) modules.push('leader');
+  if (cfg.role === 'Champion' && !cfg.spyrerRig) modules.push('champ');
+  return modules;
 }
 
 export function buildBakedRig(
+  fighter: SkirmishFighter,
   cfg: ResolvedFighterSculptConfig,
   tier: ModelDetailTier,
   headPick: number | undefined
 ): UniversalSkinnedRig {
   const house = cfg.houseId;
-  const id = sculptIdFor(cfg);
+  const id = sculptIdFor(fighter, cfg)!;
+  const brute = id in BRUTE_SCHEMES ? (id as BruteSculptId) : null;
+  const rig = cfg.spyrerRig;
   const lay = sculptLayout(id);
   const leader = cfg.role === 'Leader';
-  const novice = cfg.role === 'Juve' || cfg.role === 'Prospect';
 
-  const modules = ['body'];
-  if (!novice || cfg.equipment.heavyCarapace) modules.push('plate');
-  modules.push(headPick !== undefined ? pick([...HEADS, 'headL'], headPick) : leader ? 'headL' : pick(HEADS, cfg.seed >>> 4));
-  if (cfg.equipment.backPack) modules.push('pack');
-  if (cfg.equipment.cloakOrMantle) modules.push('cloak');
-  if (leader) modules.push('leader');
-  if (cfg.role === 'Champion') modules.push('champ');
+  const modules = brute ? ['body', 'plate', 'headA', 'pack'] : fighterModules(cfg, headPick);
 
   const bodyPivot = new THREE.Group();
   bodyPivot.name = `SculptedMini_${house}_${cfg.role}`;
@@ -315,7 +364,12 @@ export function buildBakedRig(
   bones.upperArmL.rotation.z = 0;
   bones.upperArmR.rotation.z = 0;
 
-  const scheme = SCHEMES[house];
+  // A fighter twisted into a spawn still wears the rags and plate of their own gang
+  const scheme: Scheme = !brute
+    ? { ...SCHEMES[house], ...(rig ? RIG_PAINT[rig] : undefined) }
+    : fighter.chaosSpawn
+      ? { ...BRUTE_SCHEMES[brute], cloth: SCHEMES[house].cloth2, plate: SCHEMES[house].plate }
+      : BRUTE_SCHEMES[brute];
   const palette: Palette = {
     ...scheme,
     skin: scheme.skin ? pick(scheme.skin, cfg.seed) : cfg.skinHex,
@@ -346,7 +400,9 @@ export function buildBakedRig(
   };
 
   // Role stature carries over from the roster rules; only the house build comes from the sculpt
-  const heightScale = id === house
+  const heightScale = brute
+    ? lay.build.height * (fighter.chaosSpawn ? 0.94 : 1)
+    : id === house
     ? (lay.build.height * cfg.proportions.heightScale) / cfg.profile.proportions.heightScale
     : cfg.proportions.heightScale;
   const config: ResolvedFighterSculptConfig = {
@@ -362,7 +418,7 @@ export function buildBakedRig(
     clothUniforms,
     weaponMountRight: mount('WeaponMountRight', 'handR'),
     weaponMountLeft: mount('WeaponMountLeft', 'handL'),
-    backSlingMount: mount('BackSlingMount', 'chest', 0, lay.torsoH * 0.22, -lay.chestD - (cfg.equipment.backPack ? 0.17 : 0.07)),
+    backSlingMount: mount('BackSlingMount', 'chest', 0, lay.torsoH * 0.22, -lay.chestD - (brute || cfg.equipment.backPack ? 0.17 : 0.07)),
     hipHolsterMount: mount('HipHolsterMount', 'pelvis', hipX, -0.02, 0.02),
     hipSheathMount: mount('HipSheathMount', 'pelvis', -hipX, -0.02, -0.02),
     config,
@@ -451,6 +507,46 @@ function weaponPart(name: string, accentHex: number, clean: boolean): THREE.Mesh
   if (!geo) return null;
   const mesh = new THREE.Mesh(geo, weaponMaterial(accentHex, clean));
   mesh.name = `Sculpt_${name}`;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+// --- Beasts, drones and brutes without a human frame --------------------------------------------
+
+type Beast = 'squid' | 'khim' | 'skut' | ExoticBeastId;
+const BEAST_BASE: Palette = { skin: 0x8a6a5a, hair: 0x4a3a30, plate: 0x6a6a68, plate2: 0xb08a4a, cloth: 0x5a5048, cloth2: 0x8a4a3a, leather: 0x5a3a26, steel: 0x8b9094, brass: 0xb98f48, glow: 0xffb040, pale: 0xe8dcc2, dark: 0x25262a };
+const BEAST_PAINT: Record<Beast, Partial<Palette>> = {
+  squid: { plate: 0x4a5564, plate2: 0xa993b0, dark: 0x23272f, glow: 0x9a6cff },
+  khim: { skin: 0x74324a, plate2: 0x3d2836, hair: 0xc6e021, cloth2: 0xb5405a, plate: 0x8f2436, glow: 0xb6f032 },
+  skut: { skin: 0x7d6248, plate: 0x9a6d3c, plate2: 0x4e3422, cloth: 0xd9c196, cloth2: 0x1f9c98, glow: 0xffa62e },
+  phyrr_cat: { hair: 0x4c2038, plate: 0xe6d8b4, leather: 0x2c2028, glow: 0xb6f032 },
+  phelynx: { skin: 0x2f6f62, cloth2: 0xc93f6a, plate2: 0xd8c65a, glow: 0xb6f032 },
+  sumpkroc: { skin: 0x55653a, plate2: 0xbfae7a, plate: 0x3f8478, glow: 0xffb030 },
+  millisaurs: { skin: 0x6e4634, plate: 0x8c4a26, plate2: 0x4a2a20, glow: 0xffa030 },
+  cyber_mastiff: { skin: 0x8a6446, plate: 0x4a5058, plate2: 0xe0aa28, glow: 0xff4a30 },
+  giant_rat: { hair: 0x6d5a48, skin: 0xc98f82, cloth2: 0xb03a28, glow: 0xffc04a },
+  psychic_familiar: { cloth: 0x4a3568, cloth2: 0xb59a4a, skin: 0x8f8aa6, glow: 0xc88aff },
+  cyber_arachnid: { plate: 0xe4e2da, plate2: 0xd96a1c, glow: 0x4fd6ff },
+  grapplehawk: { hair: 0x8a5a34, plate: 0x4f7396, plate2: 0xd9cba6, glow: 0xffb13d },
+  sheen_bird: { plate: 0xb9863c, plate2: 0x8a4e2c, glow: 0xffb43a },
+  psyber_eagle: { hair: 0x54402f, plate: 0x363b42, plate2: 0xe9b61e, pale: 0xf0ede4, glow: 0x4fb4ff },
+};
+const beastMaterials = new Map<Beast, THREE.Material>();
+
+/** One sculpted part of a beast, or null when the creature pack is not loaded. Mirrored parts are for the left side. */
+export function buildBakedBeastPart(beast: Beast, part: string, tier: ModelDetailTier, mirror = false): THREE.Mesh | null {
+  const geo = mergedGeometry('creatures', [part], LOD[tier]);
+  if (!geo) return null;
+  let mat = beastMaterials.get(beast);
+  if (!mat) {
+    mat = paintMaterial({ ...BEAST_BASE, ...BEAST_PAINT[beast] }, 0.5, 0.25);
+    mat.userData.shared = true;
+    beastMaterials.set(beast, mat);
+  }
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = `Sculpt_${part}`;
+  if (mirror) mesh.scale.x = -1;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;

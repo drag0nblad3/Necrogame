@@ -4,7 +4,8 @@ import { getBiomeProfile } from '../data/biomes';
 import { HOUSES } from '../data/houses';
 import { inferFighterSpyrerRig, SpyrerRigId } from '../data/equipmentLists';
 import { getDefaultBruteForHouse } from '../data/expansionContent';
-import { BruteVariantId, HouseId, SectorBiomeId, SkirmishFighter, Weapon } from '../types/game';
+import { BruteVariantId,
+  ExoticBeastId, HouseId, SectorBiomeId, SkirmishFighter, Weapon } from '../types/game';
 import {
   BodyArchetype,
   CraniumArchetype,
@@ -36,7 +37,7 @@ import {
   ModularEquipmentFlags,
   UniversalHeadVariantId,
 } from './factionSculptProfiles';
-import { buildBakedProp, buildBakedStowedBlade } from './bakedSculpts';
+import { buildBakedBeastPart, buildBakedProp, buildBakedStowedBlade, hasSpawnSculpt } from './bakedSculpts';
 import { buildUniversalSkinnedRig } from './skinnedMiniatures';
 
 export { buildWeaponMesh };
@@ -7225,10 +7226,11 @@ varying float vMiniWorldY;`
       bruteVariant: nonHumanoidBrute,
       bodyPivot,
       mats: customMiniMats,
+      detailTier,
     });
 
     if (fighter.exoticBeast) {
-      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex);
+      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex, detailTier);
       petMesh.position.set(0.64, 0.08, -0.24);
       group.add(petMesh);
     }
@@ -7429,7 +7431,7 @@ varying float vMiniWorldY;`
   bodyPivot.add(tacticalStepGroup);
 
   // --- UNIFIED 23-BONE HEROIC HIGH-POLY SKINNEDMESH MINIATURE ROLLOUT (ALL 15 FACTIONS + HUMANOID BRUTES) ---
-  if (!options?.forceLegacy && !fighter.chaosSpawn) {
+  if (!options?.forceLegacy && (!fighter.chaosSpawn || hasSpawnSculpt())) {
     group.remove(bodyPivot);
     const skinned = buildUniversalSkinnedRig(fighter, detailTier, {
       headVariant: options?.headVariant,
@@ -7523,7 +7525,7 @@ varying float vMiniWorldY;`
     // animateMiniatureRig layers subtle chest/neck/clavicle breathing dynamically!
 
     if (fighter.exoticBeast) {
-      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, skinned.config.accentHex);
+      const petMesh = buildExoticBeastMesh(fighter.exoticBeast, skinned.config.accentHex, detailTier);
       petMesh.position.set(0.58, 0.08, -0.22);
       group.add(petMesh);
     }
@@ -12791,7 +12793,7 @@ varying float vMiniWorldY;`
 
   // --- HIGH-POLY 3D EXOTIC BEAST COMPANION ---
   if (fighter.exoticBeast) {
-    const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex);
+    const petMesh = buildExoticBeastMesh(fighter.exoticBeast, baseAccentHex, detailTier);
     petMesh.position.set(0.58, 0.08, -0.22);
     group.add(petMesh);
   }
@@ -12965,7 +12967,9 @@ export function refreshMiniatureEquipment(handle: MiniatureHandle, fighter: Skir
 // ---------------------------------------------------------------------------
 // HIGH-POLY EXOTIC BEAST COMPANION MINIATURES
 // ---------------------------------------------------------------------------
-function buildExoticBeastMesh(petId: string, accentHex: number): THREE.Group {
+function buildExoticBeastMesh(petId: ExoticBeastId, accentHex: number, detailTier: ModelDetailTier): THREE.Group {
+  const sculpt = buildBakedBeastPart(petId, petId, detailTier);
+  if (sculpt) return new THREE.Group().add(sculpt);
   const expanded = buildExpandedExoticBeastMesh(petId, accentHex);
   if (expanded) return expanded;
   const g = new THREE.Group();

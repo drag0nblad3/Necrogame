@@ -1,6 +1,6 @@
-import { any, at, blend, both, box, cap, cyl, ell, grow, lathe, minus, shell, tor, tube } from './sdf';
+import { any, at, blend, both, box, cap, cyl, ell, grow, lathe, minus, mix, shell, tor, tube } from './sdf';
 import { Kit, type Side } from './kit';
-import type { SculptId, V3 } from '../../src/engine/sculptLayout';
+import type { BruteSculptId, SculptId, V3 } from '../../src/engine/sculptLayout';
 
 /**
  * Original sculpts, one gang per house slot. Each is designed from the house's trade and mood.
@@ -370,6 +370,17 @@ function porcelainCourt() {
   k.mod('cloak', 3500); for (const s of LR) k.drape('cloth2', k.tail, { y0: p[1] + 0.05, y1: 0.36, r0: k.L.hipW + 0.016, r1: 0.23, sz: 0.88, folds: 4, amp: 0.009, from: s < 0 ? -2.7 : 1.3, to: s < 0 ? -1.3 : 2.7, hem: (a) => 0.16 * Math.abs(Math.abs(a) - 2.7) });
   k.mod('leader', 5500); k.drape('cloth2', k.cape, { c: [0, 0, c[2]], y0: n[1] - 0.05, y1: 0.24, r0: 0.16, r1: 0.27, sz: 0.85, folds: 6, amp: 0.016, from: PI - 0.95, to: PI + 0.95, hem: (a) => 0.1 * Math.abs(Math.abs(a) - PI) }); k.add('brass', 'neck', at(minus(lathe([[0.085, 0], [0.14, 0.11], [0.13, 0.115], [0.074, 0]]), at(box(0.1, 0.3, 0.2, 0), [0, 0, 0.17])), [0, n[1] - 0.02, n[2]]));
   k.mod('champ', 4000); for (const s of LR) for (let i = 0; i < 3; i++) k.add('plate', 'chest', at(ell(0.02, 0.12 - i * 0.022, 0.009), [s * (0.1 + i * 0.05), c[1] + 0.24 - i * 0.03, bz - 0.03], -0.3, 0, s * -(0.35 + i * 0.28)));
+  // Every rig wears the same court plate; its weapon system changes the outline
+  const wristed = (s: 1 | -1) => ({ F: s < 0 ? 'forearmL' as const : 'forearmR' as const, e: k.w(s < 0 ? 'forearmL' : 'forearmR'), h: k.w(s < 0 ? 'handL' : 'handR') });
+  k.mod('rig_orrus', 11000); // Brawler: rocket pods over the shoulders and piston gauntlets
+  for (const s of LR) { const g: V3 = [s * (W + 0.05), n[1] + 0.1, c[2] - 0.03], { F, e, h } = wristed(s); k.add('plate', 'chest', at(box(0.085, 0.075, 0.115, 0.022), g)); k.add('plate2', 'chest', at(box(0.088, 0.011, 0.1, 0.003), [g[0], g[1] + 0.03, g[2]])); for (const x of [-0.04, 0, 0.04]) for (const y of [-0.025, 0.025]) { k.add('dark', 'chest', at(cyl(0.0165, 0.0165, 0.012), [g[0] + x, g[1] + y, g[2] + 0.115], PI / 2)); k.add('glow', 'chest', at(ell(0.0095, 0.0095, 0.014), [g[0] + x, g[1] + y, g[2] + 0.12])); k.add('brass', 'chest', at(tor(0.0165, 0.004), [g[0] + x, g[1] + y, g[2] + 0.126], PI / 2)); } k.add('steel', 'chest', cap([s * W * 0.7, c[1] + 0.16, bz], [g[0], g[1] - 0.05, g[2]], 0.03));
+    const y = (e[1] + h[1]) / 2; k.add('plate', F, at(minus(cyl(0.078, 0.092, 0.09, 0.016), cyl(0.05, 0.06, 0.11)), [h[0], y, h[2]]), 0); for (const u of [-0.075, 0, 0.075]) k.add(u ? 'brass' : 'plate2', F, at(tor(0.086 - u * 0.08, 0.008), [h[0], y + u, h[2]]), 0); for (const z of [-0.05, 0.05]) { k.add('steel', F, cap([h[0] + s * 0.085, y + 0.09, z], [h[0] + s * 0.092, y - 0.07, z], 0.017), 0); k.add('brass', F, at(ell(0.022), [h[0] + s * 0.092, y - 0.07, z]), 0); } k.add('plate', s < 0 ? 'handL' : 'handR', at(box(0.022, 0.045, 0.055, 0.01), [h[0] + s * 0.05, h[1] - 0.055, h[2]]), 0); }
+  k.mod('rig_jakara', 7500); // Duellist: mirrored fins and a glowing spine
+  for (const s of LR) { const { F, e, h } = wristed(s); for (let i = 0; i < 3; i++) k.add(i === 1 ? 'plate2' : 'plate', 'chest', at(ell(0.012, 0.2 - i * 0.04, 0.05), [s * (0.09 + i * 0.05), c[1] + 0.27 - i * 0.05, bz - 0.035], -0.45, 0, s * -(0.22 + i * 0.3))); k.add('brass', F, at(both(shell(ell(0.052, 0.16, 0.11), 0.009), at(box(0.05, 0.2, 0.2, 0), [s * 0.05, 0, 0])), [h[0] + s * 0.03, mix(e[1], h[1], 0.45), h[2]]), 0); k.add('glow', F, at(ell(0.016, 0.05, 0.016), [h[0] + s * 0.082, mix(e[1], h[1], 0.45), h[2]]), 0); } for (let i = 0; i < 6; i++) { k.add('brass', 'chest', at(box(0.032, 0.012, 0.03, 0.006), [0, c[1] + 0.2 - i * 0.05, bz - 0.0 + i * 0.004], 0.3)); k.add('glow', 'chest', at(ell(0.017, 0.012, 0.018), [0, c[1] + 0.175 - i * 0.05, bz - 0.012 + i * 0.004])); }
+  k.mod('rig_yeld', 12000); // Hunter: six blade-feathered wings folded on the beat
+  k.add('plate', 'chest', at(ell(0.08, 0.12, 0.05), [0, c[1] + 0.1, bz])); k.add('glow', 'chest', at(ell(0.026, 0.05, 0.014), [0, c[1] + 0.12, bz - 0.046])); for (const s of LR) for (let w = 0; w < 3; w++) { const up = [0.62, 0.2, -0.24][w], len = [0.62, 0.62, 0.5][w], o: V3 = [s * 0.06, c[1] + 0.18 - w * 0.06, bz - 0.02], e: V3 = [s * (0.06 + len), o[1] + up * 0.62, bz - 0.2], m: V3 = [s * (0.06 + len * 0.5), o[1] + up * 0.6 + 0.06, bz - 0.12]; k.add('brass', 'chest', tube([o, m, e], 0.02, 0.006, 14)); k.add('steel', 'chest', at(ell(0.027), o)); for (let i = 0; i < 9; i++) { const t = 0.2 + i * 0.098, q = [0, 1, 2].map((v) => (1 - t) * (1 - t) * o[v] + 2 * t * (1 - t) * m[v] + t * t * e[v]) as V3, L = 0.1 + 0.05 * Math.sin(t * PI), f = 0.2 + t * 0.55; k.add(i % 3 === 1 ? 'plate2' : 'plate', 'chest', at(ell(0.037, L, 0.0065), [q[0] + s * Math.sin(f) * L * 0.9, q[1] - Math.cos(f) * L * 0.9, q[2] - (i % 2) * 0.008], 0, 0, s * f)); } }
+  k.mod('rig_malcadon', 11000); // Stalker: arched spider limbs and wrist spinnerets
+  k.add('plate2', 'chest', at(ell(0.075, 0.1, 0.055), [0, c[1] + 0.09, bz])); for (let i = 0; i < 3; i++) k.add('glow', 'chest', at(ell(0.014, 0.02, 0.01), [0, c[1] + 0.15 - i * 0.055, bz - 0.052])); for (const s of LR) { for (let w = 0; w < 3; w++) { const y = c[1] + 0.16 - w * 0.06, a: V3 = [s * (0.27 + w * 0.02), y + 0.27 - w * 0.13, bz - 0.13], z: V3 = [s * (0.4 + w * 0.04), y + 0.05 - w * 0.13, bz + 0.05 + w * 0.02]; k.add('plate', 'chest', tube([[s * 0.05, y, bz - 0.01], [s * 0.14, y + 0.17 - w * 0.08, bz - 0.12], a], 0.021, 0.016, 12)); k.add('plate2', 'chest', at(ell(0.026), a)); k.add('steel', 'chest', tube([a, [s * (0.38 + w * 0.04), y + 0.22 - w * 0.14, bz - 0.07], z], 0.016, 0.003, 12)); } const { F, h } = wristed(s); k.add('plate2', F, at(ell(0.034, 0.075, 0.05), [h[0] + s * 0.05, h[1] + 0.12, h[2]]), 0); k.add('glow', F, at(ell(0.018), [h[0] + s * 0.074, h[1] + 0.13, h[2]]), 0); for (const q of [-0.034, 0, 0.034]) k.add('steel', F, tube([[h[0] + s * 0.06, h[1] + 0.07, h[2] + q], [h[0] + s * 0.092, h[1] - 0.03, h[2] + q], [h[0] + s * 0.068, h[1] - 0.15, h[2] + q * 0.7]], 0.0125, 0.002, 10), 0); }
   return k;
 }
 
@@ -487,7 +498,7 @@ function patchworkStrays() {
   return k;
 }
 
-export const HOUSE_SCULPTS: Record<SculptId, () => Kit> = {
+export const HOUSE_SCULPTS: Record<Exclude<SculptId, BruteSculptId>, () => Kit> = {
   escher: vialFencers, goliath: kilnWardens, vansaar: bellDivers, orlock: treadHaulers, cawdor: lanternPilgrims,
   delaque: hushBrokers, enforcers: bastionWardens, corpsegrinder: larderCult, nomads: sundialWalkers, squats: lampDelvers,
   spyrers: porcelainCourt, genestealer: deepveinKin, chaos_helot: nailChoir, venators: ledgerRiders, outcasts: patchworkStrays,
