@@ -198,6 +198,20 @@ function paintStainMap(arena: ArenaBlueprint): HTMLCanvasElement {
         blob(cx + (rng() - 0.5) * px, cy + (rng() - 0.5) * px, px * (0.35 + rng() * 0.35), '46,42,36', 0.4);
       }
     }
+    // Chalked corner marks where gangers have learned there is something to duck behind
+    if (t.cover === 'half') {
+      ctx.strokeStyle = 'rgba(206,190,150,0.85)';
+      ctx.lineWidth = px * 0.06;
+      const r = px * 0.42;
+      const arm = px * 0.2;
+      for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + sx * r, cy + sy * (r - arm));
+        ctx.lineTo(cx + sx * r, cy + sy * r);
+        ctx.lineTo(cx + sx * (r - arm), cy + sy * r);
+        ctx.stroke();
+      }
+    }
     if (t.propType === 'fuel_barrel') spill(cx, cy, px * 0.42, '6,5,8', 0.75);
 
     const roll = rng();
@@ -237,8 +251,14 @@ function paintStainMap(arena: ArenaBlueprint): HTMLCanvasElement {
 }
 
 export interface GrimeLayer {
-  /** Adds rust, soot and damp to a terrain material. `deck` also applies this board's stain map. */
-  apply: <T extends THREE.MeshStandardMaterial>(mat: T, opts?: { deck?: boolean; amount?: number }) => T;
+  /**
+   * Adds rust, soot and damp to a terrain material. `deck` also applies this board's stain map;
+   * `roof` blackens upward faces above head height.
+   */
+  apply: <T extends THREE.MeshStandardMaterial>(
+    mat: T,
+    opts?: { deck?: boolean; amount?: number; roof?: boolean }
+  ) => T;
   decalTexture: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -264,9 +284,9 @@ export function createGrimeLayer(arena: ArenaBlueprint, boardW: number, boardD: 
 
   return {
     decalTexture,
-    apply(mat, { deck = false, amount = 1 } = {}) {
+    apply(mat, { deck = false, amount = 1, roof = false } = {}) {
       mat.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, shared, { uGrimeAmount: { value: amount } });
+        Object.assign(shader.uniforms, shared, { uGrimeAmount: { value: amount }, uGrimeRoof: { value: roof ? 1 : 0 } });
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vGrimePos;\nvarying vec3 vGrimeNormal;')
           .replace(
@@ -287,7 +307,8 @@ export function createGrimeLayer(arena: ArenaBlueprint, boardW: number, boardD: 
             uniform vec3 uGrimeRust;
             uniform float uGrimeRustAmount;
             uniform float uGrimeWet;
-            uniform float uGrimeAmount;`
+            uniform float uGrimeAmount;
+            uniform float uGrimeRoof;`
           )
           .replace(
             '#include <map_fragment>',
@@ -321,9 +342,14 @@ export function createGrimeLayer(arena: ArenaBlueprint, boardW: number, boardD: 
             vec4 gStain = texture2D(uGrimeStains, gBoardUv);
             diffuseColor.rgb = mix(diffuseColor.rgb, gStain.rgb, gStain.a * gUp);
             gRust *= 1.0 - gStain.a;
+            // Boot-worn metal keeps walkable floor paler than the wall tops around it
+            diffuseColor.rgb *= 1.0 + 0.45 * gUp;
             gWet = gUp * uGrimeWet * smoothstep(0.6, 0.72, gBroad.r * 0.75 + gFine.r * 0.25);
             diffuseColor.rgb *= 1.0 - gWet * 0.5;`
-                : ''
+                : /* glsl */ `
+            // Nobody walks on wall tops: soot blacks them out so they never read as floor
+            float gRoof = gUp * smoothstep(1.2, 1.5, vGrimePos.y) * uGrimeRoof;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.333))) * 0.32, gRoof);`
             }`
           )
           .replace(
@@ -334,7 +360,9 @@ export function createGrimeLayer(arena: ArenaBlueprint, boardW: number, boardD: 
           .replace(
             '#include <metalnessmap_fragment>',
             `#include <metalnessmap_fragment>
-            metalnessFactor *= 1.0 - max(gRust, gSoot * 0.6) * 0.85;`
+            metalnessFactor *= 1.0 - max(gRust, gSoot * 0.6) * 0.85;${
+              deck ? '' : '\n            metalnessFactor *= 1.0 - gRoof;\n            roughnessFactor = mix(roughnessFactor, 1.0, gRoof);'
+            }`
           );
       };
       mat.customProgramCacheKey = () => (deck ? 'grime-deck' : 'grime');

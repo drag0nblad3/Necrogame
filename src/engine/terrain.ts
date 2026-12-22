@@ -67,6 +67,8 @@ export interface TerrainBuildResult {
   tileProxies: THREE.Mesh[];
   inspectProxies: THREE.Mesh[];
   highlightMeshes: Map<string, THREE.Mesh>;
+  highlightTexture: THREE.Texture;
+  highlightFarTexture: THREE.Texture;
   sumpMeshes: THREE.Mesh[];
   objectiveBeacons: THREE.Mesh[];
   objectiveMeshes: Map<string, THREE.Object3D>;
@@ -99,6 +101,39 @@ const REFUSE: Record<SectorBiomeId, ('ossuary' | 'shrine' | 'shroud' | 'scrap')[
   archeotech_vault: ['shrine', 'shrine', 'ossuary', 'scrap'],
 };
 
+/** Tile highlight: a solid frame over a light fill, or a dashed outline for a second Move. */
+function paintHighlight(dashed: boolean): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = `rgba(255,255,255,${dashed ? 0.06 : 0.24})`;
+  ctx.fillRect(4, 4, 120, 120);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = dashed ? 6 : 9;
+  if (dashed) {
+    ctx.setLineDash([13, 14.5]);
+    ctx.lineDashOffset = 6.5;
+  }
+  ctx.strokeRect(9, 9, 110, 110);
+  return canvas;
+}
+
+/** Two stacked chevrons pointing up (+Y). */
+function makeClimbChevron(): THREE.BufferGeometry {
+  const shapes = [-0.2, 0.08].map((y) => {
+    const s = new THREE.Shape();
+    s.moveTo(-0.34, y - 0.1);
+    s.lineTo(0, y + 0.16);
+    s.lineTo(0.34, y - 0.1);
+    s.lineTo(0.34, y + 0.04);
+    s.lineTo(0, y + 0.3);
+    s.lineTo(-0.34, y + 0.04);
+    s.closePath();
+    return s;
+  });
+  return new THREE.ShapeGeometry(shapes);
+}
+
 export function buildArenaTerrain(
   arena: ArenaBlueprint,
   textures: ProceduralTextureSet
@@ -117,9 +152,9 @@ export function buildArenaTerrain(
   const spinningFans: THREE.Object3D[] = [];
   const steamPuffs: SteamPuff[] = [];
   const beaconLights: THREE.Mesh[] = [];
-  const disposables: (THREE.BufferGeometry | THREE.Material)[] = [];
+  const disposables: { dispose(): void }[] = [];
 
-  const track = <T extends THREE.BufferGeometry | THREE.Material>(item: T): T => {
+  const track = <T extends { dispose(): void }>(item: T): T => {
     disposables.push(item);
     return item;
   };
@@ -378,11 +413,10 @@ export function buildArenaTerrain(
   // Rust, soot and damp on every structural surface; decks also take this board's stain map
   grime.apply(floorMat, { deck: true });
   grime.apply(gantryMat, { deck: true, amount: 0.9 });
-  [bulkheadMat, steelMat, darkIronMat, rustMat, copperMat, hazardMat, containerMat, vaultBrassMat, signMat].forEach((m) =>
-    grime.apply(m)
-  );
+  [steelMat, copperMat, hazardMat, vaultBrassMat, signMat].forEach((m) => grime.apply(m));
+  [bulkheadMat, containerMat, darkIronMat, rustMat].forEach((m) => grime.apply(m, { roof: true }));
   // Loose props stay a little cleaner so cover and explosive drums are easy to pick out
-  [crateMat, tarpMat, bazaarTarpMat, sandbagMat, drumMat].forEach((m) => grime.apply(m, { amount: 0.75 }));
+  [crateMat, tarpMat, bazaarTarpMat, sandbagMat, drumMat].forEach((m) => grime.apply(m, { amount: 0.4 }));
   grime.apply(fuelRedMat, { amount: 0.4 });
 
   const bannerMat = track(
@@ -395,7 +429,7 @@ export function buildArenaTerrain(
     })
   );
   grime.apply(bannerMat);
-  const concreteMat = track(new THREE.MeshStandardMaterial({ color: 0x3e3b34, roughness: 0.95, metalness: 0, flatShading: true }));
+  const concreteMat = track(new THREE.MeshStandardMaterial({ color: 0x6b665a, roughness: 0.95, metalness: 0, flatShading: true }));
   grime.apply(concreteMat, { amount: 0.6 });
   const boneMat = track(new THREE.MeshStandardMaterial({ color: 0x6f6247, roughness: 0.9, metalness: 0 }));
   grime.apply(boneMat, { amount: 0.8 });
@@ -995,7 +1029,15 @@ export function buildArenaTerrain(
   const proxyGeo = track(new THREE.PlaneGeometry(TILE_SIZE * 0.96, TILE_SIZE * 0.96));
   const inspectBoxGeo = track(new THREE.BoxGeometry(1, 1, 1));
   const invisibleProxyMat = track(new THREE.MeshBasicMaterial({ visible: false }));
-  const highlightGeo = track(new THREE.RingGeometry(0.55, 0.86, 4));
+  const highlightGeo = track(new THREE.PlaneGeometry(TILE_SIZE * 0.96, TILE_SIZE * 0.96));
+  const highlightTexture = track(new THREE.CanvasTexture(paintHighlight(false)));
+  const highlightFarTexture = track(new THREE.CanvasTexture(paintHighlight(true)));
+  // Upward chevrons on every way up, coloured like the move highlight of the level they lead to
+  const climbGeo = track(makeClimbChevron());
+  const climbMats = [0x34d399, 0xfbbf24].map((color) =>
+    track(new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, toneMapped: false }))
+  );
+  const climbMatFor = (fromElevation: number) => climbMats[Math.min(1, fromElevation)];
   const objectiveGeo = track(new THREE.OctahedronGeometry(0.22, 2));
 
   const tileLookup = new Map<string, ArenaTile>();
@@ -1656,17 +1698,8 @@ export function buildArenaTerrain(
           }
 
           // Glowing climb chevron indicator at top of ladder
-          const climbChevron = new THREE.Mesh(
-            track(new THREE.ConeGeometry(0.16, 0.28, 3)),
-            track(
-              new THREE.MeshBasicMaterial({
-                color: 0x34d399,
-                transparent: true,
-                opacity: 0.85,
-              })
-            )
-          );
-          climbChevron.position.set(0, ELEVATION_STEP + 0.34, 0.08);
+          const climbChevron = new THREE.Mesh(climbGeo, climbMatFor(tile.elevation));
+          climbChevron.position.set(0, ELEVATION_STEP + 0.5, 0);
           ladderGroup.add(climbChevron);
 
           ladderGroup.position.set(pos.x + dx * 0.88, yBase, pos.z + dz * 0.88);
@@ -1730,16 +1763,7 @@ export function buildArenaTerrain(
       });
 
       // Subtle glowing directional ascent arrow painted over the stairs
-      const stairArrow = new THREE.Mesh(
-        track(new THREE.ConeGeometry(0.18, 0.32, 3)),
-        track(
-          new THREE.MeshBasicMaterial({
-            color: 0x34d399,
-            transparent: true,
-            opacity: 0.82,
-          })
-        )
-      );
+      const stairArrow = new THREE.Mesh(climbGeo, climbMatFor(tile.elevation));
       stairArrow.rotation.x = -Math.PI * 0.5 + slopeAngle;
       stairArrow.position.set(0, ELEVATION_STEP * 0.55 + 0.14, 0);
       stairGroup.add(stairArrow);
@@ -2474,8 +2498,10 @@ export function buildArenaTerrain(
       const hlMat = track(
         new THREE.MeshBasicMaterial({
           color: 0x38bdf8,
+          map: highlightTexture,
           side: THREE.DoubleSide,
           transparent: true,
+          depthWrite: false,
           opacity: 0.72,
           polygonOffset: true,
           polygonOffsetFactor: -2,
@@ -2484,7 +2510,6 @@ export function buildArenaTerrain(
       );
       const hl = new THREE.Mesh(highlightGeo, hlMat);
       hl.rotation.x = -Math.PI / 2;
-      hl.rotation.z = Math.PI / 4;
       hl.position.set(pos.x, ySurface + 0.035, pos.z);
       hl.visible = false;
       terrainGroup.add(hl);
@@ -2980,6 +3005,8 @@ export function buildArenaTerrain(
     tileProxies,
     inspectProxies,
     highlightMeshes,
+    highlightTexture,
+    highlightFarTexture,
     sumpMeshes,
     objectiveBeacons,
     objectiveMeshes,

@@ -172,6 +172,7 @@ import {
   coordsMatch,
   formatInches,
 } from '../game/skirmishLogic';
+import { getCoverGuides } from '../game/tacticalGuides';
 import {
   clearActiveSkirmish,
   saveActiveSkirmish,
@@ -323,6 +324,7 @@ interface AiReplayMoment {
 }
 
 const CINEMATIC_CAM_KEY = 'necromunda_cinematic_cam_v1';
+const COVER_GUIDES_KEY = 'necromunda_cover_guides_v1';
 const AMBIENT_AUDIO_KEY = 'necromunda_ambient_v1';
 const VOX_BARKS_KEY = 'necromunda_vox_v1';
 const SPOKEN_VOX_KEY = 'necromunda_spoken_vox_v1';
@@ -371,6 +373,7 @@ export function SkirmishView({
   const [showLightingPanel, setShowLightingPanel] = useState(false);
   const [lightingScale, setLightingScale] = useState(0.6);
   const [showGlobalThreat, setShowGlobalThreat] = useState(false);
+  const [showCoverGuides, setShowCoverGuides] = useState<boolean>(() => loadBoolPref(COVER_GUIDES_KEY, true));
   const [aiSpeed, setAiSpeed] = useState<1 | 2>(1);
   const [modelDetail, setModelDetail] = useState<ModelDetailPref>(() => loadModelDetailPref());
   const [cinematicCam, setCinematicCam] = useState<boolean>(() =>
@@ -677,6 +680,26 @@ export function SkirmishView({
     }
     return getReachableTiles(state, selectedFighter);
   }, [isPlayerControl, selectedFighter, state]);
+
+  // Tiles a second Move action could get to, so longer routes can be planned
+  const secondMoveTiles = useMemo(() => {
+    if (reachableTiles.length === 0 || !selectedFighter) return [];
+    if (selectedFighter.condition !== 'standing' || selectedFighter.actionsRemaining < 2) return [];
+    const slowed = (selectedFighter.carryingLoot ? 1 : 0) + (selectedFighter.chronoSlowed ? 1 : 0);
+    return getReachableTiles(state, selectedFighter, Math.max(1, selectedFighter.stats.m - slowed));
+  }, [reachableTiles, selectedFighter, state]);
+
+  const coverGuides = useMemo(() => {
+    if (!showCoverGuides || !selectedFighter) return [];
+    const spots = isDeployPhase ? deployTiles : reachableTiles;
+    const floor = new Map<string, { x: number; z: number }>();
+    spots.forEach((t) => {
+      const x = Math.round(t.x);
+      const z = Math.round(t.z);
+      floor.set(`${x},${z}`, { x, z });
+    });
+    return getCoverGuides(state, selectedFighter, [...floor.values()]);
+  }, [showCoverGuides, selectedFighter, isDeployPhase, deployTiles, reachableTiles, state]);
 
   const smokeTiles = useMemo(() => {
     if (!isPlayerControl || !selectedFighter || state.actionMode !== 'smoke') return [];
@@ -1470,6 +1493,14 @@ export function SkirmishView({
   }, [aiSpeed]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(COVER_GUIDES_KEY, showCoverGuides ? '1' : '0');
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [showCoverGuides]);
+
+  useEffect(() => {
     engineRef.current?.setCinematicCam(cinematicCam);
     try {
       window.localStorage.setItem(CINEMATIC_CAM_KEY, cinematicCam ? '1' : '0');
@@ -1524,6 +1555,15 @@ export function SkirmishView({
         const kind: HighlightTileSpec['kind'] =
           elev >= 2 ? 'move_elev2' : elev === 1 ? 'move_elev1' : 'move';
         highlights.push({ x: ix, z: iz, kind });
+      });
+      const farKeys = new Set<string>();
+      secondMoveTiles.forEach((r) => {
+        const x = Math.round(r.x);
+        const z = Math.round(r.z);
+        const key = `${x},${z}`;
+        if (moveFloorKeys.has(key) || farKeys.has(key)) return;
+        farKeys.add(key);
+        highlights.push({ x, z, kind: 'move_far' });
       });
       // Re-emphasize Overwatch traps on top of move tiles so danger stays unmistakable
       if (globalEnemyThreat) {
@@ -1581,6 +1621,7 @@ export function SkirmishView({
       }
     }
     engine.setHighlights(highlights);
+    engine.setCoverGuides(coverGuides);
 
     // 3D Line-of-Sight Laser, Blast/Template Footprint, Move Path Preview & Target Head Tracking
     let losSpec: LosPreviewSpec | null = null;
@@ -1653,6 +1694,8 @@ export function SkirmishView({
     isDeployPhase,
     deployTiles,
     reachableTiles,
+    secondMoveTiles,
+    coverGuides,
     smokeTiles,
     validShootTargets,
     chargeTargets,
@@ -3522,6 +3565,26 @@ export function SkirmishView({
 
           {/* Quick Display Toggles */}
           <div className="pt-2.5 border-t border-[#232c36] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
+                <Shield className="w-3.5 h-3.5 text-[#94a3b8]" />
+                Cover Markers
+              </span>
+              <button
+                onClick={() => {
+                  soundFX.playClick();
+                  setShowCoverGuides((v) => !v);
+                }}
+                aria-pressed={showCoverGuides}
+                className={`min-h-[32px] px-3 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap ${
+                  showCoverGuides
+                    ? 'bg-[#e89b2d] border-[#fde68a] text-[#0e1114]'
+                    : 'bg-[#1a222c] border-[#2c3846] text-[#94a3b8]'
+                }`}
+              >
+                {showCoverGuides ? 'On' : 'Off'}
+              </button>
+            </div>
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs text-[#cbd5e1]">
                 <Tag className="w-3.5 h-3.5 text-[#94a3b8]" />
@@ -5649,12 +5712,12 @@ export function SkirmishView({
                   } else if (effectiveSelectedWeapon?.category === 'Melee') {
                     hint = `${effectiveSelectedWeapon.name} is Melee — switch to a gun to Shoot, or use Fight (1 AP) / Charge (2 AP).`;
                   } else if (state.actionMode === 'move') {
-                    hint = 'Hover tiles for cover safety. Cyan = Ground · Green = Lv1 · Gold = Lv2 · Can leap 1-tile gantry gaps (I check).';
+                    hint = 'White bar = Full Cover from that side · Half shield = Half Cover · Cyan = Ground, Green = Lv1, Gold = Lv2 · Dashed = second Move · Can leap 1-tile gantry gaps (I check).';
                   } else if (state.actionMode === 'shoot' && validShootTargets.length === 0 && breachableDoors.length === 0) {
                     hint = `No clear targets in ${state.pitchBlack ? 'Pitch Black 6" / ' : ''}${effectiveSelectedWeapon ? effectiveSelectedWeapon.longRange * 2 : 0}" LOS — tap an enemy to inspect blocker.`;
                   }
                   return hint ? (
-                    <div className="text-[11px] text-[#e89b2d] bg-[#1a1f28] border border-[#2c3644] rounded-md px-2.5 py-1 truncate">
+                    <div className="text-[11px] text-[#e89b2d] bg-[#1a1f28] border border-[#2c3644] rounded-md px-2.5 py-1 line-clamp-3 sm:line-clamp-2">
                       {hint}
                     </div>
                   ) : null;
