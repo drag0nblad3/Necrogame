@@ -10,6 +10,7 @@ export interface ProceduralTextureSet {
   hazardAlbedo: THREE.CanvasTexture;
   hazardBump: THREE.CanvasTexture;
   sumpAlbedo: THREE.CanvasTexture;
+  hiveWindows: THREE.CanvasTexture;
   baseAlbedo: THREE.CanvasTexture;
   baseBump: THREE.CanvasTexture;
   pipeAlbedo: THREE.CanvasTexture;
@@ -718,88 +719,132 @@ export function getSurfaceTextureBank(maxAnisotropy = 4): SurfaceTextureBank {
 // ---------------------------------------------------------------------------
 // TERRAIN & ENVIRONMENT TEXTURES
 // ---------------------------------------------------------------------------
+/** Scatters soft stains and pits over a finished canvas so no two areas wear alike. */
+function weather(ctx: CanvasRenderingContext2D, rng: () => number, size: number, count: number) {
+  const tones = ['96,42,14', '8,7,6', '8,7,6', '70,60,48'];
+  for (let i = 0; i < count; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    const r = size * (0.015 + rng() * 0.075);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const tone = tones[i % tones.length];
+    g.addColorStop(0, `rgba(${tone},${0.16 + rng() * 0.2})`);
+    g.addColorStop(1, `rgba(${tone},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  for (let i = 0; i < count * 5; i++) {
+    ctx.fillStyle = rng() < 0.7 ? `rgba(6,5,5,${0.2 + rng() * 0.4})` : `rgba(170,160,145,${rng() * 0.2})`;
+    ctx.fillRect(rng() * size, rng() * size, 1 + rng() * 2, 1 + rng() * 2);
+  }
+}
+
+/** Four deck plates in a 2x2 sheet: tread plate, cracked ferrocrete, riveted patches and a drain grate. */
 function makeFloorCanvas(): HTMLCanvasElement {
+  const cell = 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = canvas.height = cell * 2;
   const ctx = canvas.getContext('2d')!;
   const rng = mulberry32(9001);
 
-  // Weathered dark iron deck plate
-  ctx.fillStyle = '#252c34';
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Grime, oil slicks, and rust blooms
-  for (let i = 0; i < 240; i++) {
-    const x = rng() * 256;
-    const y = rng() * 256;
-    const r = 4 + rng() * 22;
-    if (i % 4 === 0) {
-      ctx.fillStyle = 'rgba(116, 56, 24, 0.16)';
-    } else if (i % 4 === 1) {
-      ctx.fillStyle = 'rgba(9, 12, 16, 0.22)';
-    } else {
-      ctx.fillStyle = 'rgba(64, 78, 94, 0.14)';
-    }
+  const plate = (cx: number, cy: number, base: string, draw: () => void) => {
+    ctx.save();
+    ctx.translate(cx * cell, cy * cell);
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Heavy recessed tile expansion seam
-  ctx.strokeStyle = '#0e1217';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(4, 4, 248, 248);
-
-  // Inner chamfer highlight
-  ctx.strokeStyle = 'rgba(205, 220, 235, 0.13)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(10, 10, 236, 236);
-
-  // Central inspection hatch seam & recessed vent slots
-  ctx.strokeStyle = '#14191f';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(46, 46, 164, 164);
-
-  // Fine center cross-weld seam
-  ctx.strokeStyle = 'rgba(15, 20, 26, 0.45)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(128, 46);
-  ctx.lineTo(128, 210);
-  ctx.moveTo(46, 128);
-  ctx.lineTo(210, 128);
-  ctx.stroke();
-
-  // Industrial diamond tread
-  ctx.fillStyle = 'rgba(185, 202, 220, 0.18)';
-  for (let y = 26; y < 236; y += 28) {
-    for (let x = 26; x < 236; x += 28) {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(((x + y) % 56 === 0 ? 1 : -1) * (Math.PI / 4));
-      ctx.fillRect(-6, -1.8, 12, 3.6);
-      ctx.restore();
+    ctx.rect(0, 0, cell, cell);
+    ctx.clip();
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, cell, cell);
+    draw();
+    weather(ctx, rng, cell, 46);
+    // Black, filth-packed joint with a worn bright lip on two sides
+    ctx.strokeStyle = '#070808';
+    ctx.lineWidth = 11;
+    ctx.strokeRect(3, 3, cell - 6, cell - 6);
+    ctx.fillStyle = 'rgba(160,158,150,0.2)';
+    for (let k = 0; k < 9; k++) {
+      ctx.fillRect(10 + rng() * 200, 9, 8 + rng() * 26, 2);
+      ctx.fillRect(9, 10 + rng() * 200, 2, 8 + rng() * 26);
     }
-  }
+    ctx.restore();
+  };
+  const bolts = (pts: number[][]) =>
+    pts.forEach(([x, y]) => {
+      ctx.fillStyle = '#0b0c0d';
+      ctx.beginPath();
+      ctx.arc(x + 1, y + 1, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5c5a55';
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    });
 
-  // Heavy corner hex bolts
-  ctx.fillStyle = '#586676';
-  [
-    [20, 20],
-    [236, 20],
-    [20, 236],
-    [236, 236],
-    [56, 56],
-    [200, 56],
-    [56, 200],
-    [200, 200],
-  ].forEach(([cx, cy]) => {
-    ctx.beginPath();
-    ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
-    ctx.fill();
+  plate(0, 0, '#2b2d2f', () => {
+    for (let y = 26; y < 236; y += 20) {
+      for (let x = 26; x < 236; x += 20) {
+        // Tread worn flat where boots have crossed for centuries
+        ctx.fillStyle = `rgba(165,165,160,${0.05 + rng() * 0.2})`;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(((x + y) % 40 === 12 ? 1 : -1) * (Math.PI / 4));
+        ctx.fillRect(-6, -1.6, 12, 3.2);
+        ctx.restore();
+      }
+    }
+    bolts([[20, 20], [236, 20], [20, 236], [236, 236]]);
   });
-
+  plate(1, 0, '#38352f', () => {
+    for (let i = 0; i < 900; i++) {
+      ctx.fillStyle = rng() < 0.5 ? 'rgba(110,104,92,0.16)' : 'rgba(12,11,10,0.3)';
+      ctx.fillRect(rng() * cell, rng() * cell, 1 + rng() * 4, 1 + rng() * 4);
+    }
+    ctx.strokeStyle = '#090807';
+    for (let c = 0; c < 6; c++) {
+      let x = rng() * cell;
+      let y = rng() * cell;
+      let a = rng() * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      for (let k = 0; k < 9; k++) {
+        a += (rng() - 0.5) * 1.1;
+        x += Math.cos(a) * 20;
+        y += Math.sin(a) * 20;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineWidth = 1.5 + rng() * 2.5;
+      ctx.stroke();
+    }
+  });
+  plate(0, 1, '#27292c', () => {
+    [[14, 14, 128, 108, '#33322f'], [120, 96, 124, 146, '#3a2d23'], [26, 138, 82, 96, '#2f3335']].forEach(([x, y, w, h, c]) => {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect((x as number) + 4, (y as number) + 4, w as number, h as number);
+      ctx.fillStyle = c as string;
+      ctx.fillRect(x as number, y as number, w as number, h as number);
+      ctx.strokeStyle = 'rgba(140,130,115,0.25)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x as number, y as number, w as number, h as number);
+      const x0 = (x as number) + 10;
+      const y0 = (y as number) + 10;
+      const x1 = (x as number) + (w as number) - 10;
+      const y1 = (y as number) + (h as number) - 10;
+      bolts([[x0, y0], [x1, y0], [x0, y1], [x1, y1]]);
+    });
+  });
+  plate(1, 1, '#2a2c2e', () => {
+    ctx.fillStyle = '#17181a';
+    ctx.fillRect(34, 34, 188, 188);
+    for (let y = 44; y < 214; y += 17) {
+      ctx.fillStyle = '#040404';
+      ctx.fillRect(44, y, 168, 9);
+      ctx.fillStyle = 'rgba(150,142,130,0.2)';
+      ctx.fillRect(44, y + 9, 168, 2);
+    }
+    ctx.fillStyle = '#292a2b';
+    ctx.fillRect(122, 34, 12, 188);
+    bolts([[22, 22], [234, 22], [22, 234], [234, 234]]);
+  });
   return canvas;
 }
 
@@ -808,122 +853,142 @@ function makeGantryCanvas(): HTMLCanvasElement {
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
+  const rng = mulberry32(9007);
 
-  ctx.fillStyle = '#3a434d';
+  ctx.fillStyle = '#3b3a37';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Open mesh steel grating cutouts
-  ctx.fillStyle = '#0d1115';
-  for (let y = 18; y < 242; y += 18) {
-    for (let x = 18; x < 242; x += 18) {
-      ctx.fillRect(x, y, 11, 11);
+  // Open mesh grating, clogged with muck in places
+  for (let y = 18; y < 242; y += 15) {
+    for (let x = 18; x < 242; x += 15) {
+      ctx.fillStyle = rng() < 0.12 ? '#1d1813' : '#060606';
+      ctx.fillRect(x, y, 10, 10);
     }
   }
+  // One bolted repair plate over a rusted-out patch
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(142, 38, 80, 66);
+  ctx.fillStyle = '#403025';
+  ctx.fillRect(138, 34, 80, 66);
+  ctx.fillStyle = '#6d655a';
+  [[146, 42], [210, 42], [146, 92], [210, 92]].forEach(([x, y]) => ctx.fillRect(x - 2, y - 2, 5, 5));
 
-  // Diagonal structural cross-bar underneath
-  ctx.strokeStyle = '#4f5b68';
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(256, 256);
-  ctx.moveTo(256, 0);
-  ctx.lineTo(0, 256);
-  ctx.stroke();
-
-  // Heavy welded walkway frame
-  ctx.strokeStyle = '#6b7786';
-  ctx.lineWidth = 12;
+  // Welded walkway frame, paint gone at the edges
+  ctx.strokeStyle = '#57524a';
+  ctx.lineWidth = 14;
   ctx.strokeRect(6, 6, 244, 244);
-
-  // Rust edge wear
-  ctx.fillStyle = 'rgba(166, 78, 28, 0.24)';
-  ctx.fillRect(0, 0, 256, 22);
-  ctx.fillRect(0, 234, 256, 22);
-
+  ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(1, 1, 254, 254);
+  weather(ctx, rng, 256, 60);
   return canvas;
 }
 
+/** Ribbed wall bay with a pointed-arch recess, vent slats, rivets and centuries of rust. */
 function makeBulkheadCanvas(): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  const rng = mulberry32(9012);
+  ctx.scale(2, 2);
+
+  ctx.fillStyle = '#35342f';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let x = 0; x < 256; x += 32) {
+    ctx.fillStyle = x % 64 === 0 ? '#403e38' : '#2a2926';
+    ctx.fillRect(x, 0, 28, 256);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(x + 28, 0, 4, 256);
+  }
+
+  // Three pointed arches: buttress, shadowed recess, slats
+  const arch = (cx: number, half: number, top: number, bottom: number) => {
+    ctx.beginPath();
+    ctx.moveTo(cx - half, bottom);
+    ctx.lineTo(cx - half, top + half * 1.3);
+    ctx.quadraticCurveTo(cx - half * 0.85, top + half * 0.35, cx, top);
+    ctx.quadraticCurveTo(cx + half * 0.85, top + half * 0.35, cx + half, top + half * 1.3);
+    ctx.lineTo(cx + half, bottom);
+    ctx.closePath();
+  };
+  [48, 128, 208].forEach((cx) => {
+    ctx.fillStyle = '#4b483f';
+    arch(cx, 35, 32, 200);
+    ctx.fill();
+    ctx.fillStyle = '#0c0c0c';
+    arch(cx, 27, 46, 194);
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    for (let y = 62; y < 194; y += 13) {
+      ctx.fillStyle = '#23221f';
+      ctx.fillRect(cx - 27, y, 54, 7);
+      ctx.fillStyle = 'rgba(150,140,120,0.16)';
+      ctx.fillRect(cx - 27, y, 54, 1.4);
+    }
+    ctx.restore();
+    ctx.fillStyle = '#4b483f';
+    ctx.fillRect(cx - 2.5, 46, 5, 148);
+  });
+  ctx.fillStyle = '#6a6354';
+  for (let x = 12; x < 250; x += 16) {
+    [25, 205].forEach((y) => {
+      ctx.beginPath();
+      ctx.arc(x, y, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // Kick plate: hazard paint worn down to traces
+  ctx.fillStyle = '#2a2723';
+  ctx.fillRect(0, 212, 256, 44);
+  for (let x = -64; x < 320; x += 34) {
+    ctx.fillStyle = 'rgba(148,98,28,0.6)';
+    ctx.beginPath();
+    ctx.moveTo(x, 256);
+    ctx.lineTo(x + 17, 256);
+    ctx.lineTo(x + 42, 214);
+    ctx.lineTo(x + 25, 214);
+    ctx.closePath();
+    ctx.fill();
+  }
+  for (let i = 0; i < 150; i++) {
+    ctx.fillStyle = rng() < 0.6 ? 'rgba(34,30,26,0.9)' : 'rgba(84,38,16,0.6)';
+    ctx.fillRect(rng() * 256, 212 + rng() * 44, 2 + rng() * 9, 1 + rng() * 6);
+  }
+  ctx.fillStyle = '#1b1a18';
+  ctx.fillRect(0, 0, 256, 17);
+
+  // Rust weeping from every rivet and ledge
+  for (let i = 0; i < 90; i++) {
+    const x = rng() * 256;
+    const y = rng() < 0.5 ? 25 : rng() * 190;
+    const len = 20 + rng() * 90;
+    const g = ctx.createLinearGradient(0, y, 0, y + len);
+    const tone = rng() < 0.6 ? '104,44,16' : '8,7,6';
+    g.addColorStop(0, `rgba(${tone},0.6)`);
+    g.addColorStop(1, `rgba(${tone},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(x, y, 1 + rng() * 5, len);
+  }
+  weather(ctx, rng, 256, 70);
+  return canvas;
+}
+
+/** Hazard striping with most of the paint scraped, chipped or rusted away. */
+function makeHazardCanvas(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  const rng = mulberry32(9012);
-
-  ctx.fillStyle = '#373a3d';
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Heavy Zone Mortalis ribbed armor panels
-  for (let x = 0; x < 256; x += 32) {
-    ctx.fillStyle = x % 64 === 0 ? '#45494d' : '#2c3034';
-    ctx.fillRect(x, 0, 28, 256);
-  }
-
-  // Recessed gothic-industrial arch outline in center
-  ctx.strokeStyle = '#1b1d20';
-  ctx.lineWidth = 8;
-  ctx.strokeRect(36, 34, 184, 152);
-  ctx.fillStyle = '#262a2e';
-  ctx.fillRect(42, 40, 172, 140);
-
-  // Vent louvers inside recess
-  ctx.fillStyle = '#121518';
-  for (let y = 56; y < 164; y += 16) {
-    ctx.fillRect(58, y, 140, 8);
-  }
-
-  // Rivet line along top & mid flanges
-  ctx.fillStyle = '#6c7580';
-  for (let x = 18; x < 246; x += 24) {
-    ctx.beginPath();
-    ctx.arc(x, 26, 3, 0, Math.PI * 2);
-    ctx.arc(x, 198, 3, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Vertical rust drips & oil streaks
-  for (let i = 0; i < 65; i++) {
-    const x = rng() * 256;
-    const y = rng() * 190;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(138, 56, 20, 0.3)' : 'rgba(15, 18, 22, 0.28)';
-    ctx.fillRect(x, y, 3 + rng() * 8, 24 + rng() * 70);
-  }
-
-  // Bottom weathered hazard chevrons
-  ctx.fillStyle = '#d18a1d';
-  ctx.fillRect(0, 208, 256, 48);
-  ctx.fillStyle = '#16181a';
-  for (let x = -64; x < 320; x += 34) {
-    ctx.beginPath();
-    ctx.moveTo(x, 256);
-    ctx.lineTo(x + 17, 256);
-    ctx.lineTo(x + 42, 208);
-    ctx.lineTo(x + 25, 208);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Grime wash over hazard band
-  ctx.fillStyle = 'rgba(20, 16, 12, 0.24)';
-  ctx.fillRect(0, 208, 256, 48);
-
-  // Top heavy cap flange
-  ctx.fillStyle = '#1d2024';
-  ctx.fillRect(0, 0, 256, 20);
-
-  return canvas;
-}
-
-function makeHazardCanvas(): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d')!;
   const rng = mulberry32(9044);
+  ctx.save();
+  ctx.scale(2, 2);
 
-  ctx.fillStyle = '#d98f1e';
+  ctx.fillStyle = '#a06c1c';
   ctx.fillRect(0, 0, 128, 128);
-  ctx.fillStyle = '#16181b';
+  ctx.fillStyle = '#121212';
   for (let i = -128; i < 256; i += 32) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
@@ -933,12 +998,17 @@ function makeHazardCanvas(): HTMLCanvasElement {
     ctx.closePath();
     ctx.fill();
   }
-
-  // Scratches and rust speckles
-  for (let i = 0; i < 48; i++) {
-    ctx.fillStyle = 'rgba(42, 28, 18, 0.35)';
-    ctx.fillRect(rng() * 128, rng() * 128, 6, 3);
+  // Chips down to bare or rusted metal, clustered so some stretches stay legible
+  for (let c = 0; c < 26; c++) {
+    const cx = rng() * 128;
+    const cy = rng() * 128;
+    for (let i = 0; i < 16; i++) {
+      ctx.fillStyle = rng() < 0.55 ? '#2b2723' : rng() < 0.5 ? '#4a2412' : '#55514a';
+      ctx.fillRect(cx + (rng() - 0.5) * 22, cy + (rng() - 0.5) * 18, 1 + rng() * 6, 0.8 + rng() * 3.5);
+    }
   }
+  ctx.restore();
+  weather(ctx, rng, 256, 60);
   return canvas;
 }
 
@@ -949,25 +1019,47 @@ function makePipeCanvas(): HTMLCanvasElement {
   const ctx = canvas.getContext('2d')!;
   const rng = mulberry32(9055);
 
-  ctx.fillStyle = '#603e29';
+  ctx.fillStyle = '#54402f';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Ribbed industrial conduit rings
+  // Ribbed conduit rings with corroded lips
   for (let y = 0; y < 256; y += 32) {
-    ctx.fillStyle = '#3b2b22';
+    ctx.fillStyle = '#1f1812';
     ctx.fillRect(0, y, 256, 6);
-    ctx.fillStyle = 'rgba(215, 160, 110, 0.16)';
-    ctx.fillRect(0, y + 6, 256, 4);
+    ctx.fillStyle = 'rgba(190, 140, 96, 0.14)';
+    ctx.fillRect(0, y + 6, 256, 3);
   }
 
-  // Patina & corrosion blotches
-  for (let i = 0; i < 85; i++) {
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(34, 88, 72, 0.22)' : 'rgba(130, 52, 18, 0.24)';
+  // Patina, scale and corrosion blotches
+  for (let i = 0; i < 130; i++) {
+    ctx.fillStyle = i % 4 === 0 ? 'rgba(40, 74, 58, 0.22)' : i % 4 === 1 ? 'rgba(14, 11, 9, 0.35)' : 'rgba(112, 46, 18, 0.26)';
     ctx.beginPath();
-    ctx.arc(rng() * 256, rng() * 256, 6 + rng() * 18, 0, Math.PI * 2);
+    ctx.ellipse(rng() * 256, rng() * 256, 5 + rng() * 20, 3 + rng() * 9, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+  weather(ctx, rng, 256, 60);
+  return canvas;
+}
 
+/** Black sheet with sparse lit windows, for the emissive skin of the distant hive spires. */
+function makeHiveWindowsCanvas(): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const rng = mulberry32(9099);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let y = 8; y < 250; y += 9) {
+    if (rng() < 0.45) continue; // whole decks without power
+    let lit = false;
+    for (let x = 6; x < 250; x += 5) {
+      lit = rng() < (lit ? 0.55 : 0.035); // lights come in occupied clusters
+      if (!lit) continue;
+      const v = 0.15 + rng() * 0.6;
+      ctx.fillStyle = rng() < 0.12 ? `rgba(120,255,190,${v})` : `rgba(255,190,110,${v})`;
+      ctx.fillRect(x, y, 1.4, 2.6);
+    }
+  }
   return canvas;
 }
 
@@ -1033,6 +1125,21 @@ function makeSumpCanvas(sumpHex: number): HTMLCanvasElement {
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Scum and crust floating on the liquor, so the glow only shows through the cracks
+  for (let i = 0; i < 60; i++) {
+    const x = rng() * 256;
+    const y = rng() * 256;
+    const r = 8 + rng() * 26;
+    ctx.fillStyle = `rgba(9,8,6,${0.35 + rng() * 0.45})`;
+    ctx.beginPath();
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI * 2;
+      const rr = r * (0.55 + rng() * 0.5);
+      ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+    }
     ctx.fill();
   }
 
@@ -1105,6 +1212,7 @@ export function createProceduralTextures(
   const hazardAlbedo = configureColorTexture(hazardCanvas, maxAnisotropy, 2, 1);
   const hazardBump = configureDataTexture(deriveBumpFromCanvas(hazardCanvas, 1.25), maxAnisotropy, 2, 1);
   const sumpAlbedo = configureColorTexture(sumpCanvas, maxAnisotropy, 1, 1);
+  const hiveWindows = configureColorTexture(makeHiveWindowsCanvas(), maxAnisotropy, 2, 2);
   const baseAlbedo = configureColorTexture(baseCanvas, maxAnisotropy, 1, 1);
   const baseBump = configureDataTexture(deriveBumpFromCanvas(baseCanvas, 1.4), maxAnisotropy, 1, 1);
   const pipeAlbedo = configureColorTexture(pipeCanvas, maxAnisotropy, 1, 3);
@@ -1130,6 +1238,7 @@ export function createProceduralTextures(
     hazardAlbedo,
     hazardBump,
     sumpAlbedo,
+    hiveWindows,
     baseAlbedo,
     baseBump,
     pipeAlbedo,
@@ -1151,6 +1260,7 @@ export function createProceduralTextures(
       hazardAlbedo.dispose();
       hazardBump.dispose();
       sumpAlbedo.dispose();
+      hiveWindows.dispose();
       baseAlbedo.dispose();
       baseBump.dispose();
       pipeAlbedo.dispose();

@@ -922,6 +922,7 @@ export interface ArenaTile {
     | 'vat'
     | 'pillar'
     | 'fuel_barrel'
+    | 'rubble'
     | 'none';
 }
 
