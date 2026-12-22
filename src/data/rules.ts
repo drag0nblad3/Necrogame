@@ -636,7 +636,7 @@ export const ACTION_RULES_REFERENCE = [
   },
   {
     name: 'On Fire',
-    desc: 'A burning fighter rolls a D6 when they activate and needs 6+ to put the fire out. Friends in contact add +1 each and being Pinned or Seriously Injured adds +4. On a failure they take a Strength 3, AP -1 hit, run 2D6" in a random direction and their activation ends.',
+    desc: 'A burning fighter rolls a D6 when they activate and needs 6+ to put the fire out. Friends in contact add +1 each. Using both actions to drop and roll adds +4. On a failure they take a Strength 3, AP -1 hit, run 2D6" in a random direction and their activation ends.',
   },
   {
     name: 'Overwatch (Skill)',
@@ -684,7 +684,7 @@ export const ACTION_RULES_REFERENCE = [
   },
   {
     name: 'Pitch Black, Leaps & Falling',
-    desc: 'Pitch Black limits LOS to 3 tiles unless firing/burning or using Photo-Goggles. Knockback or Pinning on a ledge risks falling; 1-tile gantry gaps can be Leapt on Initiative.',
+    desc: 'In Pitch Black, fighters can only see 6" unless the target has fired or is burning, or the shooter has Photo-Goggles. A fighter Pinned or knocked back at an edge may fall. Gaps of one tile can be jumped with an Initiative test.',
   },
   {
     name: '3D Board Hazards (Fuel Barrels, Sump & Fragile Catwalks)',
@@ -696,11 +696,11 @@ export const ACTION_RULES_REFERENCE = [
   },
   {
     name: 'Exotic Beasts, Attachments, Bionics & Alignment',
-    desc: 'Handlers deploy 3D companion pets (Phyrr Cat, Sumpkroc, Cyber-Mastiff, Sheen Bird, Psychic Familiar, Cyber-Arachnid), Sights/Special Ammo, and Bionics/Cyberteknika that cure Lasting Injuries. Gangs operate as Law-Abiding (+20 Cr bounties) or Outlaw (-15% Black Market & +2 Rare Trade).',
+    desc: 'Handlers deploy 3D companion pets (Phyrr Cat, Sumpkroc, Cyber-Mastiff, Sheen Bird, Psychic Familiar, Cyber-Arachnid), Sights/Special Ammo, and Bionics/Cyberteknika that cure Lasting Injuries. Gangs operate as Law-Abiding (+20 Cr bounties) or Outlaw (-15% Black Market).',
   },
   {
     name: 'Nerve Tests & Blast Scatter',
-    desc: 'Standing allies within 3" (1.5 tiles) of a comrade going Seriously Injured or Out of Action must pass a Cool test or turn Broken. Missed Blast ordnance scatters 1–2 tiles in a random compass direction before detonating.',
+    desc: 'When a fighter is Seriously Injured or taken Out of Action, friends within 3" must pass a Cool test or become Broken. A Blast that misses lands in a random direction instead of on the target.',
   },
   {
     name: 'Stealth Sentries & Sector Alarm',
@@ -708,19 +708,23 @@ export const ACTION_RULES_REFERENCE = [
   },
   {
     name: 'Webbed, Blind & Insane Conditions',
-    desc: 'Webbed fighters cannot move or fight, may spend 1 AP to Struggle Free (or risk suffocation in the End Phase), and suffer Coup de Grâce. Blind fighters lose their Ready marker until End Phase. Insane fighters roll D6 madness at activation start until passing an End-Phase Cool check.',
+    desc: 'Webbed fighters cannot act. At the end of each round they roll an Injury die: 1–2 frees them, 3–5 they stay stuck, 6 takes them Out of Action. Blind fighters lose their activation until the end of the round. Insane fighters roll a D6 when they activate to see what they do, until they pass a Cool test at the end of a round.',
   },
   {
     name: 'D66 Lasting Injuries, Medical Escort & Captives',
-    desc: 'Out of Action fighters roll on the full D66 Lasting Injury table (11–66): 64–65 inflicts a Critical Injury requiring Medical Escort payment (or Camp Clinic/Rogue Doc) to stabilize; 66 is Memorable Death (weapons salvaged to Stash, automatic Leader succession). Victors can also capture downed rival fighters and sell them to the Guilders.',
+    desc: 'Fighters taken Out of Action roll a D66 after the battle. Most results mean time in Recovery or a weaker stat. A few give XP. 55–56 means Captured, 61–65 is a Critical Injury and 66 is death. A Critical Injury needs a doctor before the next battle is over, or the fighter dies. The doctor costs 2D6 x 10 credits, and then a D6 decides: 1 dies, 2–5 lives with another injury, 6 fully recovers.',
   },
   {
     name: 'Perils of the Warp & Psychic Deny',
-    desc: 'Manifesting a Wyrd Power rolls 2D6: double 1s cause a Warp Backlash hit & Insanity risk; double 6s Supercharge the power (+1 Dmg/AP) while also triggering Warp Backlash. Standing enemy Psykers within 18" (9 tiles) automatically contest with a 2D6 Willpower Deny roll.',
+    desc: 'Roll 2D6 against Willpower to use a Wyrd Power. Double 1 always fails and double 6 always works, but both cause Perils of the Warp: roll a D6. 1 hits everyone within 3" at Strength 3, 2–3 hits the psyker at Strength 4, 4 drives them Insane, 5 Pins them and 6 does nothing. Enemy psykers within 18" can block the power by rolling higher on their own 2D6.',
   },
   {
     name: 'Line-of-Fire Stray Shots & Graviton Wells',
-    desc: 'Missed ranged shots check intervening fighters standing directly along the firing line (4+ deflects the shot into them, friend or foe). Graviton Pulse impacts leave a 1-round 3D Gravity Well that doubles tile movement cost.',
+    desc: 'When a shot misses, anyone in the line of fire, or fighting the target, is hit on a D6 roll of 1–3, friend or foe. Graviton Pulse leaves a gravity well for one round that doubles the cost of moving through it.',
+  },
+  {
+    name: 'Experience & Advances',
+    desc: 'Fighters earn 1 XP for taking part, 1 for Seriously Injuring an enemy, 2 for taking one Out of Action, 1 more if that enemy is a Leader or Champion, and 1 for Rallying. XP buys better stats and skills. Each time the same stat goes up it costs 2 more, and skills outside your own skill sets cost more.',
   },
   {
     name: 'Leader & Champion Post-Battle Actions',

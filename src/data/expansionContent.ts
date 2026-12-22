@@ -940,7 +940,7 @@ export const VENATOR_LEGACIES: VenatorLegacyDef[] = [
   { houseId: 'goliath', name: 'Furnace-Born Legacy (Goliath)', shortTag: 'Goliath', bonusDesc: '+1 Injury survival & Concussion immunity.' },
   { houseId: 'vansaar', name: 'Archeotek Legacy (Van Saar)', shortTag: 'Van Saar', bonusDesc: '+2 Hit when Aiming & +1 Ammo reload.' },
   { houseId: 'delaque', name: 'Shadow-Spy Legacy (Delaque)', shortTag: 'Delaque', bonusDesc: 'Enemies suffer -1 Hit shooting you in Cover.' },
-  { houseId: 'squats', name: 'Ironhead Legacy (Squats)', shortTag: 'Squats', bonusDesc: 'Knockback immunity & 3+ Rapid Fire surges.' },
+  { houseId: 'squats', name: 'Ironhead Legacy (Squats)', shortTag: 'Squats', bonusDesc: 'Knockback immunity & may re-roll Rapid Fire dice that show only 1 hit.' },
 ];
 
 // ============================================================================
@@ -1309,7 +1309,7 @@ export const BRUTE_VARIANTS: Record<BruteVariantId, BruteVariantDef> = {
     defaultArmor: 'carapace',
     stats: { m: 2, ws: 3, bs: 4, s: 5, t: 5, w: 3, i: 5, a: 3, ld: 6, cl: 4, sv: 3 },
     passiveName: 'Precinct Riot Protocol',
-    passiveDesc: '3+ armored hull, immune to Pinning, and all attacks inflict Concussion (-1 AP) on hits.',
+    passiveDesc: '3+ armored hull, immune to Pinning, and all attacks inflict Concussion (Initiative 2 worse) on hits.',
     visualNote: 'Heavy dome-armored Precinct mech with twin shoulder riot-barrels, blue strobe beacon, and concussion ram.',
     namePool: ['Unit-404', 'Sanction-1', 'Gavel-Prime', 'Precinct-Rex', 'Warden-IX'],
   },
@@ -1379,7 +1379,7 @@ export const BRUTE_VARIANTS: Record<BruteVariantId, BruteVariantDef> = {
     defaultArmor: 'hazard_suit',
     stats: { m: 3, ws: 3, bs: 6, s: 6, t: 5, w: 3, i: 4, a: 3, ld: 7, cl: 4, sv: 4 },
     passiveName: 'Hypermorph Resilience',
-    passiveDesc: 'Reduces incoming multi-damage by 1 (True Grit), immune to Concussion & Pinning, and +1 Melee Damage.',
+    passiveDesc: 'Rolls one Injury die fewer when a hit causes more than one (True Grit), immune to Concussion & Pinning, and +1 Melee Damage.',
     visualNote: 'Hulking three-armed alien-hybrid mutant hoisting an industrial power hammer with chitinous ridge-back.',
     namePool: ['Hypermorph-1', 'Brood-Hulk', 'Sump-Titan', 'Gorg-Hybrid', 'Ruin-Kin'],
   },
